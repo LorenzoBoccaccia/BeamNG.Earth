@@ -293,7 +293,8 @@ def measure(name):
                 road_grades.append((float(np.abs(g).max()), gid))
     worst = max(road_grades) if road_grades else None
     self_gaps = [g for g in (_self_gap(v) for v in of_road.values()) if g is not None]
-    return {"min_self_gap": round(min(self_gaps), 2) if self_gaps else None, "site": name, "issue": SITES.get(name, (None,))[0], "interchange": _interchange_on(),
+    return {"site": name, "issue": SITES.get(name, (None,))[0], "interchange": _interchange_on(),
+            "min_self_gap": round(min(self_gaps), 2) if self_gaps else None,
             "road_max_grade": round(worst[0], 4) if worst else None, "road_max_grade_id": worst[1] if worst else None,
             "decks": decks,
             "max_grade": round(max(grades), 4) if grades else None,
