@@ -125,9 +125,11 @@ def footprint(network, sm, crossing, reach):
     half_u = float(network.members[mu].half) + _problem.CLEAR_PAD_M
     half_l = float(network.members[ml].half) + _problem.CLEAR_PAD_M
     s_u, s_l, need = sm.s[sm.of(pu)], sm.s[sm.of(pl)], float(lay.need)
+    m_u, m_l, ms = sm.member[sm.of(pu)], sm.member[sm.of(pl)], network.members
 
     def apart(ku, kl):
-        return reach.apart(pu, float(s_u[ku]), pl, float(s_l[kl]), need)
+        return _gsh._over(ms[int(m_u[ku])], ms[int(m_l[kl])]) == "i" and \
+            reach.apart(pu, float(s_u[ku]), pl, float(s_l[kl]), need)
     over, span = _walk(sm, pu, iu, pl, il, half_l, apart)
     under, _span = _walk(sm, pl, il, pu, iu, half_u, lambda kl, ku: apart(ku, kl))
     return Under(pu, pl, sorted(set(over) | {(ku, kl) for kl, ku in under}), span)
