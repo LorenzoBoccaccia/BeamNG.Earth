@@ -62,6 +62,20 @@ def test_a_bridge_over_a_road_clears_it_and_its_approaches_meet_the_ground():
     assert abs(_z(net, sm, sol, "under", y=-300.0) - 10.0) < 1e-5
 
 
+def test_a_deck_crossing_a_road_at_a_shallow_angle_clears_it_along_their_overlap():
+    # (#148: Kawazu's Nanadaru loop, a helix's turns crossing at a few degrees and lying 1-4 m apart along 100 m and
+    # more; held apart only within four half widths of where they cross, they solved 0.0-0.2 m apart along the rest)
+    deck = np.concatenate([_line(-400, 100, -200, 6, 31), _line(-200, 6, 200, -6, 81)[1:], _line(200, -6, 400, -100, 31)[1:]])
+    ms = [_m("w", _line(-600, 100, -400, 100)), _m("deck", deck, "deck", level=1.0), _m("e", _line(400, -100, 600, -100)),
+          _m("street", _line(-600, 0, 600, 0, 61))]
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    need = gsh.headroom(ms[3]) + gsh.deck_depth(float(np.hypot(*np.diff(deck, axis=0).T).sum()))
+    for x in (-150.0, -75.0, 0.0, 75.0, 150.0):
+        assert _z(net, sm, sol, "deck", x=x) - _z(net, sm, sol, "street", x=x) >= need - 1e-3, x
+
+
 def test_the_faster_line_moves_least():
     # (a road deck over a track: the clearance is made by the road. Under the deck the terrain is neither's, so the
     # track may dip a little there where that saves the road's ramps; off it, it stays on its terrain)

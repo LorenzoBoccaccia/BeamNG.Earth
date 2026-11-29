@@ -10,8 +10,9 @@ model that, the upper road is a deck over the tube instead, the ground under it 
   inside its tunnel: the mouth graded the ground to the floor 4 m in from the portal, under the street's half, and the
   street stood 0.5-2 m over its own ground, a 3.7 m step.
 - the cover over the tube's vault thinner than SOIL_M: the solve's upper less its lower less the clearance it needs.
-One decision per crossing of an upper road over a tube, taken on the least cover over the clearance's reach. The deck
-spans the lower road's half width and CLEAR_PAD_M either side, across the angle; one road's decks within MOUTH_M of
+One decision per crossing of an upper road over a tube, taken on the least cover over the clearance's footprint (the
+pairs the solve held apart: samples.Under). The deck spans the stretch of the upper road over the lower's carriageway
+(its line within the lower's half width and CLEAR_PAD_M: the footprint's span); one road's decks within MOUTH_M of
 each other are one (a strip of ground that short between two decks is no more modelled than the opening). A crossing
 belongs to the block whose core holds it (lo..hi), as its heights do."""
 import numpy as np
@@ -54,8 +55,8 @@ def find(net, sm, pr, z, lo=None, hi=None):
     """[(fid, xy_a, xy_b)] of the decks: the upper road's span over each tube it has no room to be a tunnel over."""
     from . import outputs
     spans = {}                  # (path, fid) -> [(s_a, s_b)]
-    for pa, ia, pb, ib, lay in sm.crossings:
-        if lay.upper is None:
+    for (pa, ia, pb, ib, lay), u in zip(sm.crossings, sm.under):
+        if u is None:
             continue
         (pu, iu, mu), (pl, il, ml) = ((pa, ia, lay.a), (pb, ib, lay.b)) if lay.upper == "a" else \
             ((pb, ib, lay.b), (pa, ia, lay.a))
@@ -68,17 +69,12 @@ def find(net, sm, pr, z, lo=None, hi=None):
         t1, t2 = _problem.tangent(sm, pu, iu), _problem.tangent(sm, pl, il)
         sin = max(_problem.MIN_SIN, abs(float(t1[0] * t2[1] - t1[1] * t2[0])))
         ou, ol = sm.off[pu], sm.off[pl]
-        # (the least cover over the clearance's reach, the pairs the solve held apart there)
-        ru = _problem._reach(sm, pu, iu, pl, il, float(mL.half) + _problem.CLEAR_PAD_M)
-        rl = _problem._reach(sm, pl, il, pu, iu, float(mU.half) + _problem.CLEAR_PAD_M)
-        cover = min(float(z[ou + iu] - z[ol + j]) for j in rl)
-        cover = min(cover, min(float(z[ou + j] - z[ol + il]) for j in ru)) - float(lay.need)
+        # (the least cover over the clearance's footprint, the pairs the solve held apart there)
+        cover = min(float(z[ou + a] - z[ol + b]) for a, b in u.pairs) - float(lay.need)
         gap = _to_portal(net, sm, pl, il) - float(mU.half) / sin
         if gap >= MOUTH_M and cover >= SOIL_M:
             continue
-        reach = (float(mL.half) + _problem.CLEAR_PAD_M) / sin
-        s0 = float(sm.s[ou + iu])
-        spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - reach, s0 + reach))
+        spans.setdefault((pu, outputs.fid_of(mU)), []).append(u.span)
     out = []
     for (p, fid), ss in sorted(spans.items(), key=lambda kv: (kv[0][0], kv[0][1])):
         ss.sort()

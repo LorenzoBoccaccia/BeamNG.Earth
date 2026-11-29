@@ -25,7 +25,6 @@ import numpy as np
 
 import gradeshapes as _gsh
 from . import network as _network
-from . import problem as _problem
 
 REF_KMH = 50.0              # km/h at which a metre of road a metre wide a metre off its terrain costs 1
 STACK_M = 8.0               # m along each line either side of a crossing at two layers where the terrain is neither's
@@ -123,17 +122,16 @@ def law_of(m, urban=False):
 
 
 def stacked(network, samples):
-    """bool (N,): the samples of a crossing at two layers, those its clearance holds (under or over the other's
-    carriageway: problem._reach) and STACK_M along their path past them."""
+    """bool (N,): the samples of a crossing at two layers, those its clearance holds (its footprint: samples.Under) and
+    STACK_M along their path past them."""
     out = np.zeros(len(samples), bool)
-    for pa, ia, pb, ib, lay in samples.crossings:
-        if lay.upper is None:
+    for u in samples.under:
+        if u is None:
             continue
-        for (p, i, m), (o, j, mo) in (((pa, ia, lay.a), (pb, ib, lay.b)), ((pb, ib, lay.b), (pa, ia, lay.a))):
+        for p, k in ((u.pu, [a for a, _b in u.pairs]), (u.pl, [b for _a, b in u.pairs])):
             sl = samples.of(p)
             s = samples.s[sl]
-            k = _problem._reach(samples, p, i, o, j, float(network.members[mo].half) + _problem.CLEAR_PAD_M)
-            out[sl.start + np.flatnonzero((s >= s[k[0]] - STACK_M) & (s <= s[k[-1]] + STACK_M))] = True
+            out[sl.start + np.flatnonzero((s >= s[min(k)] - STACK_M) & (s <= s[max(k)] + STACK_M))] = True
     return out
 
 

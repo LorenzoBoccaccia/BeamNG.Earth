@@ -36,6 +36,7 @@ The map gives these; the solve must meet every one exactly (#119).
 2. **Clearances.** Where two roads cross at different levels, the upper clears the lower by at least its headroom plus the upper's structure (`gradeshapes.clearance_need`):
    - The headroom is the lower road's mapped `maxheight` where it has one. A car park aisle (`service=parking_aisle`, Overture's subclass `parking_aisle`) without a sign has a car's 2.3 m (the user, #135: car parks are signed 2.0–2.3 m). Otherwise 4.0 m for a road and 6.0 m for a track. Each gets a 0.15 m margin on top.
    - The structure is a deck's depth by its span, a rail deck's 1.68 m, or a tunnel's 1.0 m cover.
+   - It holds wherever the two lie over each other, walked from the crossing along both: each sample of one within the other's half width (and 1.5 m) of its line, paired with the other's sample under it. Two roads crossing at a few degrees and running on over each other are held apart along the whole stretch, not only round the crossing; the walk stops where the map joins the two places too near to part them ("joined", below). Example: Kawazu's Nanadaru loop, a helix whose turns lie 1-4 m apart for 100 m and more (#148).
 3. **Grading laws.** Each road keeps its class's maximum grade and minimum vertical curve. A major road's vertical curve is the one it is driven over at its class's driving speed (`laws.DRIVE_KMH`, at most 0.2 g of lift). Each stretch is held to the laws of the road it is on, not to those of the fastest road its path joins (#133).
 
 ## 4. What is reconstructed
@@ -68,6 +69,7 @@ Each rule below reads a kind of map data; none is tied to a place.
 - **Each piece of a road is cut by its ranges** (ground, deck, tunnel) and holds only the map nodes on its own stretch (#133).
 - **Two pieces of one road at different levels meet end to end only,** never one's end on the other's middle (#133). Examples: a loop ramp over its own start (Pregerson); a spiral (Kawazu).
 - **A link's ground part is a link,** like its deck and tunnel (#133).
+- **A piece at another level is never a copy of another piece,** however near it lies (#148). Copies are one piece read from two map cells: same road, kind and level. Example: Kawazu's level-2 turn lies along its level-3 turn from end to end, and was dropped as its copy.
 
 ### Crossings
 
