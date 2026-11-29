@@ -278,6 +278,12 @@ def _named(chains, couplings, why, names, core):
             pa, ia, pb, ib, _kind, need = couplings[k][:6]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
             out.append("clearance %.2f m at (%.1f, %.1f): [%s] over [%s]" % (need, q[0], q[1], names[pa], names[pb]))
+        elif g[0] == "side":
+            k = next(j for j, w in enumerate(why) if w == g)
+            pa, ia, pb, ib, _kind, need = couplings[k][:6]
+            q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
+            out.append("lanes side by side within %.2f m at (%.1f, %.1f): [%s] and [%s]" % (-need, q[0], q[1],
+                                                                                             names[pa], names[pb]))
         else:
             c = chains[g[1]]
             xy = np.asarray(c["xy"])

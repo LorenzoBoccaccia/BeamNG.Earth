@@ -121,7 +121,8 @@ CORRIDOR_MIN_RH = 2.4       # m: a carriageway at least this wide (half): no pat
 # Overpass, Boston: a Storrow Drive ramp under it was raised 3.1 m to the ramp beside it once the deck's abutments rose
 # less for its maxheight signs, its 3.35 m sign left with no headroom, 2026-11-13). BNE_CORRIDOR_UNDER=off: as before.
                             # (a dual carriageway's halves on a hillside, BR-381's) each keep their own height
-# Two roads side by side at other levels (their heights more than WALL_CUT_M apart, within CORRIDOR_ANG_DEG of each
+# Two roads side by side at other levels (their heights farther apart than side_held_m: a drivable cross-fall between
+# them, #142; within CORRIDOR_ANG_DEG of each
 # other's direction, the lower road's core and its wall's band behind it, WALL_FLAT_M + WALL_T_M, reaching the higher
 # road's core) meet at one line (level_boundary): where a point lies as deep in one carriageway as in the other, the
 # painter's own law for carriageways overlapping at other levels (grade_points, #1083), or the lower road's core edge
@@ -7998,10 +7999,24 @@ def level_boundary(o, rh, h, rh_o, h_o, dz):
     near = o < h + h_o + WALL_FLAT_M + WALL_T_M         # (the lower road's core and band reach the other's core)
     mine = np.minimum((o + rh - rh_o) / 2.0, h)         # (the face, this road the lower: from its centre)
     theirs = np.minimum((o + rh_o - rh) / 2.0, h_o)     # (the face, the other the lower: from its centre)
-    face = np.where(near & (dz > WALL_CUT_M) & (mine > 0.0) & (o - mine - WALL_FLAT_M > 0.0), mine, np.nan)
+    held = side_held_m(o, rh, rh_o)
+    face = np.where(near & (dz > held) & (mine > 0.0) & (o - mine - WALL_FLAT_M > 0.0), mine, np.nan)
     fall = o - theirs
-    fall = np.where(near & (dz < -WALL_CUT_M) & (theirs > 0.0) & (fall > 0.0), fall, np.nan)
+    fall = np.where(near & (dz < -held) & (theirs > 0.0) & (fall > 0.0), fall, np.nan)
     return face, fall
+
+
+def side_held_m(o, rh, rh_o):
+    """The height difference (m) two roads side by side hold without a wall between them (arrays broadcast): o their
+    centre lines' offset, rh / rh_o their carriageway half widths. A drivable cross-fall (BANK_E_MAX) from centre to
+    centre, and the ground's blend (1:SLOPE_RUN) over the ground between their carriageways' edges. More, and the lower
+    road's wall stands at the line (level_boundary): each keeps its own lanes. The user (#142): roads whose lanes
+    overlap side by side stay within a drivable side slope of each other or get a wall, at any height difference.
+    Before, a wall stood only past WALL_CUT_M (2 m): Perth's trunk 9 m beside its slip road, the carriageways
+    overlapping, held 1.46 m under it, got none, and the slip road's height lay over half its lanes, a 2 m step; at
+    2.05 m it got its wall and passed. Pure."""
+    o, rh, rh_o = (np.asarray(v, np.float64) for v in (o, rh, rh_o))
+    return BANK_E_MAX * o + np.maximum(o - rh - rh_o, 0.0) / SLOPE_RUN
 
 
 def nearest_on_line(pts, line):

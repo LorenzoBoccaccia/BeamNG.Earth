@@ -1723,9 +1723,9 @@ class LevelWallsTest(unittest.TestCase):
         self.assertLess(float(np.abs(z[link] - 7.2).max()), 0.05, np.round(z, 2).tolist())
 
     def test_one_level_and_far_apart_unchanged(self):
-        """The link 1.5 m over the ramp (one level: WALL_CUT_M), or 30 m from it (their grounds clear of each other): no
-        line between them, the plans as they were."""
-        for gap, dz in ((9.3, 1.5), (30.0, 7.2)):
+        """The link 0.5 m over the ramp (within a drivable cross-fall of it, side_held_m: 0.74 m at 9.3 m), or 30 m from it
+        (their grounds clear of each other): no line between them, the plans as they were."""
+        for gap, dz in ((9.3, 0.5), (30.0, 7.2)):
             plans = self._pair(gap, dz)
             self.assertEqual(grading.level_walls(plans, [None, None]), 0)
             self.assertIsNone(plans[0][1].cut)
@@ -1740,8 +1740,18 @@ class LevelWallsTest(unittest.TestCase):
         face, fall = grading.level_boundary(9.3, 4.15, 5.15, 7.0, 8.0, -7.2)
         self.assertTrue(np.isnan(face))
         self.assertAlmostEqual(float(fall), 9.3 - 6.075)
-        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 1.5)).all())
+        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 0.5)).all())
         self.assertTrue(np.isnan(grading.level_boundary(30.0, 7.0, 8.0, 4.15, 5.15, 7.2)).all())
+
+    def test_overlapping_lanes_get_a_wall_under_two_metres(self):
+        """Perth (#142, the user): a trunk 9 m beside its slip road, the carriageways overlapping, held 1.46 m under it.
+        Under 2 m (WALL_CUT_M) it got no wall and the slip road's height lay over half its lanes, a 2 m step: now any
+        difference past a drivable cross-fall between them is a wall at the line."""
+        self.assertAlmostEqual(float(grading.side_held_m(9.0, 7.9, 5.15)), 0.72)
+        face, _fall = grading.level_boundary(9.0, 7.9, 8.9, 5.15, 6.15, 1.46)
+        self.assertTrue(np.isfinite(face))
+        # (two carriageways 20 m apart, 10 m of ground between their edges: the ground's 1:2 blend holds 5 m more)
+        self.assertAlmostEqual(float(grading.side_held_m(20.0, 5.0, 5.0)), 1.6 + 5.0)
 
 
 class AbutmentWallsTest(unittest.TestCase):
