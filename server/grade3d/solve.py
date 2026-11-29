@@ -168,11 +168,19 @@ def program(chains, couplings, why):
         V = n + m + np.arange(kv)
         rows.add(cols + [V], vals + [-1.0], np.zeros(kv), ("earth",))
         rows.add(cols + [V], [-x for x in vals] + [-1.0], np.zeros(kv), ("earth",))
-    eq = [k for k, c in enumerate(couplings) if c[4] == "eq"]
+    # (a join is hard (A_eq); one surface where two strips overlap at one level is a group, as a clearance is, so that a
+    # contradiction names it: its two rows z_a - z_b <= v and z_b - z_a <= -v)
+    eq = [k for k, c in enumerate(couplings) if c[4] == "eq" and why[k][0] != "level"]
+    lv = [k for k, c in enumerate(couplings) if c[4] == "eq" and why[k][0] == "level"]
     ge = [k for k, c in enumerate(couplings) if c[4] == "ge"]
     if ge:
         g = np.asarray(ge)
         rows.add([ab[g, 1], ab[g, 0]], [1.0, -1.0], [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
+    if lv:
+        g = np.asarray(lv)
+        v = np.array([float(couplings[k][5]) for k in lv])
+        rows.add([ab[g, 0], ab[g, 1]], [1.0, -1.0], v, [why[k] for k in lv])
+        rows.add([ab[g, 0], ab[g, 1]], [-1.0, 1.0], -v, [why[k] for k in lv])
     A, b = rows.matrix(ncol)
     if eq:
         e = np.asarray(eq)
@@ -278,6 +286,12 @@ def _named(chains, couplings, why, names, core):
             pa, ia, pb, ib, _kind, need = couplings[k][:6]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
             out.append("clearance %.2f m at (%.1f, %.1f): [%s] over [%s]" % (need, q[0], q[1], names[pa], names[pb]))
+        elif g[0] == "level":
+            k = next(j for j, w in enumerate(why) if w == g)
+            pa, ia, pb, _ib = couplings[k][:4]
+            q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
+            out.append("one surface at (%.1f, %.1f): [%s] and [%s], their strips overlapping at one level" % (
+                q[0], q[1], names[pa], names[pb]))
         else:
             c = chains[g[1]]
             xy = np.asarray(c["xy"])

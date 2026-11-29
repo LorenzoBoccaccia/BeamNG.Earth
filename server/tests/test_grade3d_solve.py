@@ -181,9 +181,10 @@ def test_problem_holds_joins_equal_and_clearances_over():
     ms = [_m("a", _line(0, 0, 200, 0)), _m("x", _line(100, -100, 100, 100), "deck", level=1.0),
           _m("t", _line(200, 0, 200, 80)), _m("u", _line(200, 0, 300, -50))]
     _net, _sm, _lw, pr = _pose(ms)
-    assert {w for w, _k in pr.why} == {"join", "clear"}
+    # (round the node of a, t and u their strips overlap at one level: one surface there, #155)
+    assert {w for w, _k in pr.why} == {"join", "clear", "level"}
     for c, (what, _k) in zip(pr.couplings, pr.why):
-        assert c[4] == ("eq" if what == "join" else "ge")
+        assert c[4] == ("ge" if what == "clear" else "eq")
     clear = [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "clear"]
     assert len(clear) >= 3 and len({c[3] for c in clear}) >= 3     # (the lower held along the deck's width)
 
@@ -217,3 +218,33 @@ def test_threads_that_solve_end_and_the_process_exits():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     got = subprocess.run([sys.executable, "-c", _THREADS_SCRIPT, here], capture_output=True, text=True, timeout=120)
     assert got.returncode == 0 and got.stdout.strip() == "ok", (got.returncode, got.stdout, got.stderr[-2000:])
+
+
+def test_a_road_lying_along_under_a_deck_is_held_under_it_across_the_whole_overlap():
+    # (#155: two strips along each other at two levels whose centre lines never cross, as the A23's busway under the
+    # motorway: the clearance holds wherever they overlap, not only where two lines cross. The busway's ends join
+    # nothing driven, so within 20 m of them its height is the map's unknown: layers' "open")
+    ms = [_m("w", _line(-700, 0, -300, 0, 41)), _m("deck", _line(-300, 0, 300, 0, 61), "deck", level=1.0),
+          _m("e", _line(300, 0, 700, 0, 41)), _m("bus", _line(-100, 3, 100, 3, 21))]
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    assert not any(lay.upper for *_x, lay in sm.crossings)              # (no line crosses another)
+    need = max(lay.need for *_x, lay in sm.strips if lay.upper is not None)
+    for x in np.linspace(-75.0, 75.0, 7):
+        assert _z(net, sm, sol, "deck", x=x) - _z(net, sm, sol, "bus", x=x) >= need - 1e-5
+    _held(got)
+
+
+def test_two_strips_overlapping_at_one_level_are_one_surface():
+    # (two streets 4 m apart, never joined, the terrain under them 8 m apart: where they overlap they are at one height)
+    ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
+    net, sm, _lw, pr, sol, got = _run(ms, lambda xy: 10.0 + 2.0 * xy[:, 1])
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    assert {w for w, _k in pr.why} == {"level"}
+    for x in np.linspace(-190.0, 190.0, 9):
+        assert abs(_z(net, sm, sol, "a", x=x) - _z(net, sm, sol, "b", x=x)) < 1e-5
+
+
+def test_a_path_s_own_samples_at_one_level_are_no_strips():
+    _net, sm, _lw, pr = _pose([_m("a", _line(-300, 0, 300, 0, 61))])
+    assert sm.strips == [] and pr.couplings == []
