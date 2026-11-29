@@ -52,6 +52,25 @@ def test_a_street_over_the_middle_of_a_deep_tube_is_a_tunnel():
     assert _decks(ms, hill) == []
 
 
+def _street(key, line, node):
+    return Member(key, np.asarray(line, np.float64), "ground", "secondary", None, 0.0, 4.0, None,
+                  frozenset({node[0]}), node_xy=(node,))
+
+
+def test_roads_joined_over_a_tube_are_decided_as_one_junction():
+    # (#142, the user: "solve as one junction not one road at a time". A street 7 m from the portal has no room to be a
+    # tunnel; a road leaving it at a node over the tube crosses 20 m from the portal under a hill's cover. Decided road
+    # by road, the street was a deck and the road beside it on the ground, a kink where they meet)
+    def hill(xy):
+        return 10.0 + 15.0 * np.clip(1.0 - np.abs(xy[:, 0] - 80.0) / 70.0, 0.0, 1.0)
+    street = _street("street", _line(-3, -200, -3, 200, 41), ("j", -3.0, 6.0))
+    joined = _street("road", [[-3.0, 6.0], [30.0, -40.0]], ("j", -3.0, 6.0))
+    apart = _street("road", [[3.0, 6.0], [36.0, -40.0]], ("k", 3.0, 6.0))
+    assert sorted(f for f, *_ in _decks(_tube(-600, 600, -10, 300) + [street, joined], hill)) == ["road", "street"]
+    # (the same road not joined to the street: its own decision, a tunnel under the hill)
+    assert sorted(f for f, *_ in _decks(_tube(-600, 600, -10, 300) + [street, apart], hill)) == ["street"]
+
+
 def test_a_thin_cover_is_a_deck():
     # (flat ground: the street held over the tube by the clearance alone, no soil over its vault)
     ms = _tube(-600, 600, -250, 250) + [_m("street", _line(0, -200, 0, 200))]

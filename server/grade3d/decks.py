@@ -10,10 +10,16 @@ model that, the upper road is a deck over the tube instead, the ground under it 
   inside its tunnel: the mouth graded the ground to the floor 4 m in from the portal, under the street's half, and the
   street stood 0.5-2 m over its own ground, a 3.7 m step.
 - the cover over the tube's vault thinner than SOIL_M: the solve's upper less its lower less the clearance it needs.
-One decision per crossing of an upper road over a tube, taken on the least cover over the clearance's reach. The deck
-spans the lower road's half width and CLEAR_PAD_M either side, across the angle; one road's decks within MOUTH_M of
-each other are one (a strip of ground that short between two decks is no more modelled than the opening). A crossing
-belongs to the block whose core holds it (lo..hi), as its heights do."""
+Each crossing of an upper road over a tube is read on the least cover over the clearance's reach. One decision for a
+junction over a tube (#142, the user: "take all ground level tunnel level and overpass level and solve as one junction
+not one road at a time"): the crossings over one tube of upper roads the map joins to each other there (a join of
+their paths within the two decks' spans and MOUTH_M) are one group, and where any of them has no room to be a tunnel,
+all of them are decks. Decided road by road, a crossing moved 1 m gave part of a junction decks and left the rest on
+the ground, kinks where they met (Suedtiroler Platz over the Guertel's tube, S1 Rautenweg's junction over its tunnel).
+The deck spans the lower road's half width and CLEAR_PAD_M either side, across the angle; one road's decks within
+MOUTH_M of each other are one (a strip of ground that short between two decks is no more modelled than the opening).
+A crossing belongs to the block whose core holds it (lo..hi), as its heights do; its group is read over the whole
+problem, so two blocks decide a junction on their seam alike."""
 import numpy as np
 
 from . import problem as _problem
@@ -54,6 +60,7 @@ def find(net, sm, pr, z, lo=None, hi=None):
     """[(fid, xy_a, xy_b)] of the decks: the upper road's span over each tube it has no room to be a tunnel over."""
     from . import outputs
     spans = {}                  # (path, fid) -> [(s_a, s_b)]
+    found = []                  # (upper path, its sample, lower path, q, reach, fid, needs a deck, in the core)
     for pa, ia, pb, ib, lay in sm.crossings:
         if lay.upper is None:
             continue
@@ -63,8 +70,7 @@ def find(net, sm, pr, z, lo=None, hi=None):
         if mU.kind not in UPPER or not _in_tube(mL):
             continue
         q = sm.xy[sm.of(pu)][iu]
-        if lo is not None and (np.any(q < lo) or np.any(q >= hi)):
-            continue
+        core = lo is None or not (np.any(q < lo) or np.any(q >= hi))
         t1, t2 = _problem.tangent(sm, pu, iu), _problem.tangent(sm, pl, il)
         sin = max(_problem.MIN_SIN, abs(float(t1[0] * t2[1] - t1[1] * t2[0])))
         ou, ol = sm.off[pu], sm.off[pl]
@@ -74,11 +80,36 @@ def find(net, sm, pr, z, lo=None, hi=None):
         cover = min(float(z[ou + iu] - z[ol + j]) for j in rl)
         cover = min(cover, min(float(z[ou + j] - z[ol + il]) for j in ru)) - float(lay.need)
         gap = _to_portal(net, sm, pl, il) - float(mU.half) / sin
-        if gap >= MOUTH_M and cover >= SOIL_M:
-            continue
         reach = (float(mL.half) + _problem.CLEAR_PAD_M) / sin
-        s0 = float(sm.s[ou + iu])
-        spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - reach, s0 + reach))
+        found.append((pu, iu, pl, q, reach, outputs.fid_of(mU), not (gap >= MOUTH_M and cover >= SOIL_M), core))
+    # (one decision for the upper roads the map joins to each other over one tube: a join of their paths near both)
+    par = list(range(len(found)))
+
+    def root(k):
+        while par[k] != k:
+            par[k] = par[par[k]]
+            k = par[k]
+        return k
+    by_path = {}
+    for k, f in enumerate(found):
+        by_path.setdefault(f[0], []).append(k)
+    for pa, ia, pb, ib in sm.joins:
+        if pa == pb or pa not in by_path or pb not in by_path:
+            continue
+        jq = sm.xy[sm.of(pa)][ia]
+        for x in by_path[pa]:
+            for y in by_path[pb]:
+                fx, fy = found[x], found[y]
+                if fx[2] != fy[2]:
+                    continue
+                if float(np.hypot(*(jq - fx[3]))) <= fx[4] + MOUTH_M and float(np.hypot(*(jq - fy[3]))) <= fy[4] + MOUTH_M:
+                    par[root(x)] = root(y)
+    decked = {root(k) for k, f in enumerate(found) if f[6]}
+    for k, (pu, iu, _pl, _q, reach, fid, _need, core) in enumerate(found):
+        if not core or root(k) not in decked:
+            continue
+        s0 = float(sm.s[sm.off[pu] + iu])
+        spans.setdefault((pu, fid), []).append((s0 - reach, s0 + reach))
     out = []
     for (p, fid), ss in sorted(spans.items(), key=lambda kv: (kv[0][0], kv[0][1])):
         ss.sort()
