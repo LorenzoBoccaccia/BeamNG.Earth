@@ -627,6 +627,7 @@ pub fn plan_pack<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyRe
                       has_widen: PyReadonlyArray1<'py, bool>, half: PyReadonlyArray1<'py, f64>,
                       road_half: PyReadonlyArray1<'py, f64>, rid: PyReadonlyArray1<'py, i64>,
                       rank: PyReadonlyArray1<'py, i64>, abut: PyReadonlyArray2<'py, bool>,
+                      abut_k: PyReadonlyArray2<'py, f64>,
                       steep: PyReadonlyArray1<'py, u8>, bbox: PyReadonlyArray2<'py, f64>,
                       cut: PyReadonlyArray2<'py, f64>, cut_off: PyReadonlyArray1<'py, i64>,
                       has_cut: PyReadonlyArray1<'py, bool>, dupe_m: f64,
@@ -634,7 +635,7 @@ pub fn plan_pack<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyRe
                       leg_shift: u32, span_m: f64, turn_deg: f64) -> PyResult<Bound<'py, PyDict>> {
     let p = Plans::read(&xy, &off, &z, "plan_pack")?;
     let inp = read_pack_in(p.n(), &bank, &bank_off, &has_bank, &widen, &widen_off, &has_widen, &half, &road_half, &rid,
-                           &rank, &abut, &steep, &bbox, &cut, &cut_off, &has_cut)?;
+                           &rank, &abut, &abut_k, &steep, &bbox, &cut, &cut_off, &has_cut)?;
     let k = PackConsts { dupe_m, cont_cos_min, cont_join, link_cos_min, abut_near, t_max, leg_shift, span_m, turn_deg };
     let res = py.detach(|| pack_core(&p, &inp, &k)).map_err(PyValueError::new_err)?;
     pack_dict(py, res)
@@ -643,6 +644,9 @@ pub fn plan_pack<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyRe
 /// A plan's cut row: a cutting's wall, top and top offset, left then right (grading.Plan.cut), then the fill walls' weights,
 /// left, right (gradebins).
 pub const NCUT: usize = 8;
+/// A segment's abd row: m back to a start abutment, m on to an end abutment, then each one's end line (PackIn.abut_k):
+/// gradebins' abut_d.
+pub const ABD_COLS: usize = 4;
 
 /// plan_pack's per-plan inputs read: the plans' banks (bank_off: plan j's bank_off[j]..bank_off[j + 1], has_bank[j]
 /// false: none), widens the same, cut rows the same, and their other arrays.
@@ -652,13 +656,14 @@ fn read_pack_in<'py>(np_: usize, bank: &PyReadonlyArray1<'py, f64>, bank_off: &P
                      widen_off: &PyReadonlyArray1<'py, i64>, has_widen: &PyReadonlyArray1<'py, bool>,
                      half: &PyReadonlyArray1<'py, f64>, road_half: &PyReadonlyArray1<'py, f64>,
                      rid: &PyReadonlyArray1<'py, i64>, rank: &PyReadonlyArray1<'py, i64>,
-                     abut: &PyReadonlyArray2<'py, bool>, steep: &PyReadonlyArray1<'py, u8>,
+                     abut: &PyReadonlyArray2<'py, bool>, abut_k: &PyReadonlyArray2<'py, f64>,
+                     steep: &PyReadonlyArray1<'py, u8>,
                      bbox: &PyReadonlyArray2<'py, f64>, cut: &PyReadonlyArray2<'py, f64>,
                      cut_off: &PyReadonlyArray1<'py, i64>, has_cut: &PyReadonlyArray1<'py, bool>)
                      -> PyResult<PackIn> {
-    let (bank, widen, half, road_half, rid, rank, abut, steep, bbox, cut, cut_off) =
+    let (bank, widen, half, road_half, rid, rank, abut, abut_k, steep, bbox, cut, cut_off) =
         (bank.as_array(), widen.as_array(), half.as_array(), road_half.as_array(), rid.as_array(), rank.as_array(),
-         abut.as_array(), steep.as_array(), bbox.as_array(), cut.as_array(), cut_off.as_array());
+         abut.as_array(), abut_k.as_array(), steep.as_array(), bbox.as_array(), cut.as_array(), cut_off.as_array());
     let offs_ok = |o: &PyReadonlyArray1<'py, i64>, len: usize, flags: &PyReadonlyArray1<'py, bool>| {
         let (o, f) = (o.as_array(), flags.as_array());
         o.len() == np_ + 1 && f.len() == np_ && o[0] == 0 && o[np_] as usize == len
@@ -667,6 +672,7 @@ fn read_pack_in<'py>(np_: usize, bank: &PyReadonlyArray1<'py, f64>, bank_off: &P
     if !offs_ok(bank_off, bank.len(), has_bank) || !offs_ok(widen_off, widen.len(), has_widen)
         || half.len() != np_ || road_half.len() != np_
         || rid.len() != np_ || rank.len() != np_ || abut.nrows() != np_ || abut.ncols() != 2 || steep.len() != np_
+        || abut_k.nrows() != np_ || abut_k.ncols() != 2 || abut_k.iter().any(|v| !v.is_finite())
         || bbox.nrows() != np_ || bbox.ncols() != 4 || cut.ncols() != NCUT || cut_off.len() != np_ + 1
         || has_cut.as_array().len() != np_ || cut_off.iter().any(|&o| o < 0 || o as usize > cut.nrows())
         || (1..cut_off.len()).any(|i| cut_off[i] < cut_off[i - 1]) {
@@ -694,6 +700,7 @@ fn read_pack_in<'py>(np_: usize, bank: &PyReadonlyArray1<'py, f64>, bank_off: &P
         rid: rid.iter().copied().collect(),
         rank: rank.iter().copied().collect(),
         abut: (0..np_).map(|j| [abut[[j, 0]], abut[[j, 1]]]).collect(),
+        abut_k: (0..np_).map(|j| [abut_k[[j, 0]], abut_k[[j, 1]]]).collect(),
         steep: steep.iter().copied().collect(),
         bbox: (0..np_).map(|j| [bbox[[j, 0]], bbox[[j, 1]], bbox[[j, 2]], bbox[[j, 3]]]).collect(),
     })
@@ -709,6 +716,9 @@ struct PackIn {
     rid: Vec<i64>,
     rank: Vec<i64>,
     abut: Vec<[bool; 2]>,
+    /// (plans, 2): each abutment end's end line, as m it lies further along the road (outward, onto the deck) per m to
+    /// the road's left (facing outward); 0 a square end (grading.Plan.abut_k, #187)
+    abut_k: Vec<[f64; 2]>,
     steep: Vec<u8>,
     bbox: Vec<[f64; 4]>,
 }
@@ -745,7 +755,7 @@ struct Row {
 /// plan_pack's work.
 fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String> {
     let np_ = p.n();
-    let PackIn { banks, widens, cuts, half, road_half, rid, rank, abut, steep, bbox } = inp;
+    let PackIn { banks, widens, cuts, half, road_half, rid, rank, abut, abut_k, steep, bbox } = inp;
     let PackConsts { dupe_m, cont_cos_min, cont_join, link_cos_min, abut_near, t_max, leg_shift, span_m, turn_deg } = *k;
     {
         // _dedupe_plan
@@ -966,10 +976,14 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
             }
         }
         let flags: Vec<[bool; 2]> = rows.iter().map(|r| abut[r.k]).collect();
+        let kap: Vec<[f64; 2]> = rows.iter().map(|r| abut_k[r.k]).collect();
         let mut lens: Vec<f64> = vec![f64::NAN; n];
         let mut has_len = vec![false; n];
-        let beyond = |nn: usize, e: usize, lens: &mut Vec<f64>, has_len: &mut Vec<bool>| -> f64 {
+        // (the nearest abutment end along the plans it goes on into, and that end's line, abut_k: the same whichever
+        // way the plans run, its outward direction the deck's)
+        let beyond = |nn: usize, e: usize, lens: &mut Vec<f64>, has_len: &mut Vec<bool>| -> (f64, f64) {
             let mut best = f64::INFINITY;
+            let mut best_k = 0.0;
             let mut todo = BinaryHeap::new();
             todo.push(Step(0.0, nn, e));
             let mut done: HashSet<(usize, usize)> = HashSet::new();
@@ -985,6 +999,7 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                         if flags[m][e2] {
                             if acc < best {
                                 best = acc;
+                                best_k = kap[m][e2];
                             }
                             continue;
                         }
@@ -1001,6 +1016,7 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                         if flags[m][1 - e2] {
                             if far < best {
                                 best = far;
+                                best_k = kap[m][1 - e2];
                             }
                         } else {
                             todo.push(Step(far, m, 1 - e2));
@@ -1008,17 +1024,24 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                     }
                 }
             }
-            if best < abut_near { best } else { f64::NAN }
+            if best < abut_near { (best, best_k) } else { (f64::NAN, 0.0) }
         };
         let mut ab = vec![0u8; ns];
-        let mut abd = vec![f64::NAN; ns * 2];
+        // (per segment: m along its road back to a start abutment, on to an end abutment (NaN: none within
+        // abut_near), then each one's end line (abut_k; 0 square or none))
+        let mut abd = vec![f64::NAN; ns * ABD_COLS];
+        for v in abd.chunks_mut(ABD_COLS) {
+            v[2] = 0.0;
+            v[3] = 0.0;
+        }
         let mut cutp = vec![f64::NAN; ns * NCUT];
         for r in 0..n {
             let mut offs = [f64::NAN; 2];
-            for (e, o) in offs.iter_mut().enumerate() {
-                *o = if flags[r][e] { 0.0 } else if goes_on[2 * r + e].is_some() {
+            let mut ks = [0.0f64; 2];
+            for e in 0..2 {
+                (offs[e], ks[e]) = if flags[r][e] { (0.0, kap[r][e]) } else if goes_on[2 * r + e].is_some() {
                     beyond(r, e, &mut lens, &mut has_len)
-                } else { f64::NAN };
+                } else { (f64::NAN, 0.0) };
             }
             if (offs[0].is_finite() || offs[1].is_finite()) && nseg[r] > 0 {
                 let s = arc(&rows[r].xy);
@@ -1028,7 +1051,8 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                         let to = s[k] + offs[0];
                         let near = to < abut_near;
                         ab[s0[r] + k] |= near as u8;
-                        abd[(s0[r] + k) * 2] = if near { to } else { f64::NAN };
+                        abd[(s0[r] + k) * ABD_COLS] = if near { to } else { f64::NAN };
+                        abd[(s0[r] + k) * ABD_COLS + 2] = if near { ks[0] } else { 0.0 };
                     }
                 }
                 if offs[1].is_finite() {
@@ -1036,7 +1060,8 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                         let to = last - s[k + 1] + offs[1];
                         let near = to < abut_near;
                         ab[s0[r] + k] |= near as u8;
-                        abd[(s0[r] + k) * 2 + 1] = if near { to } else { f64::NAN };
+                        abd[(s0[r] + k) * ABD_COLS + 1] = if near { to } else { f64::NAN };
+                        abd[(s0[r] + k) * ABD_COLS + 3] = if near { ks[1] } else { 0.0 };
                     }
                 }
             }
@@ -1133,6 +1158,7 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
                        has_widen: PyReadonlyArray1<'py, bool>, half: PyReadonlyArray1<'py, f64>,
                        road_half: PyReadonlyArray1<'py, f64>, rid: PyReadonlyArray1<'py, i64>,
                        rank: PyReadonlyArray1<'py, i64>, abut: PyReadonlyArray2<'py, bool>,
+                       abut_k: PyReadonlyArray2<'py, f64>,
                        steep: PyReadonlyArray1<'py, u8>, bbox: PyReadonlyArray2<'py, f64>,
                        cut: PyReadonlyArray2<'py, f64>, cut_off: PyReadonlyArray1<'py, i64>,
                        has_cut: PyReadonlyArray1<'py, bool>, wmax: PyReadonlyArray1<'py, f64>, weld: bool, trim: bool,
@@ -1142,7 +1168,7 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
     let p = Plans::read(&xy, &off, &z, "plan_merge")?;
     let n = p.n();
     let mut inp = read_pack_in(n, &bank, &bank_off, &has_bank, &widen, &widen_off, &has_widen, &half, &road_half, &rid,
-                               &rank, &abut, &steep, &bbox, &cut, &cut_off, &has_cut)?;
+                               &rank, &abut, &abut_k, &steep, &bbox, &cut, &cut_off, &has_cut)?;
     let wm = wmax.as_array();
     if wm.len() != n {
         return Err(PyValueError::new_err("plan_merge: mismatched plan arrays"));
@@ -1272,7 +1298,7 @@ fn pack_dict(py: Python<'_>, res: PackOut) -> PyResult<Bound<'_, PyDict>> {
             d.set_item("rid", ridv.into_pyarray(py))?;
             d.set_item("rk", rk.into_pyarray(py))?;
             d.set_item("ab", ab.into_pyarray(py))?;
-            d.set_item("abd", Array2::from_shape_vec((ns, 2), abd).unwrap().into_pyarray(py))?;
+            d.set_item("abd", Array2::from_shape_vec((ns, ABD_COLS), abd).unwrap().into_pyarray(py))?;
             d.set_item("cut", Array2::from_shape_vec((ns, NCUT), cutp).unwrap().into_pyarray(py))?;
             d.set_item("st", st.into_pyarray(py))?;
             d.set_item("lk", lk.into_pyarray(py))?;

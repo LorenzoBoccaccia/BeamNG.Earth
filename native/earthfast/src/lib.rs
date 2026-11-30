@@ -2217,7 +2217,8 @@ macro_rules! grade_segs {
 /// before it, bit 1 after it (a point past such an end takes the segment's line carried on, up to extrap m, not its
 /// end height: on a grade the ends' heights blended in made a washboard of the plan's vertex step, the Stelvio
 /// 2026-11-01); rk: a road's grading rank (grading.grade_rank: a lower one gives way over a higher one's core);
-/// abut_d (segments, 2): along its road to a start / end abutment, NaN: none.
+/// abut_d (segments, 4): along its road to a start / end abutment, NaN: none; then each one's end line (gradebins
+/// Segs.abut_d).
 #[pyfunction(signature = (px, pyy, base, a, b, za, zb, h, rh, rid, rk, abut, cut, ba, bb, steep, link, extrap, lift, slope_run, t_min, t_max, steep_run, steep_t_min, blend_r, bucket, wall_cut, wall_t, wall_flat, wall_ahead, fill_flat, sep, sep_from, sep_full, core_fade, side_fade, sharp_step, yield_ramp, rank_fade, rank_height_fade, abut_under, abut_d, width_delta=None))]
 #[allow(clippy::too_many_arguments)]
 fn grade_points<'py>(py: Python<'py>, px: PyReadonlyArray1<'py, f64>, pyy: PyReadonlyArray1<'py, f64>,
@@ -2240,6 +2241,9 @@ fn grade_points<'py>(py: Python<'py>, px: PyReadonlyArray1<'py, f64>, pyy: PyRea
     segs.width_delta = width_delta.as_ref().map(|d| d.as_array());
     if segs.width_delta.as_ref().is_some_and(|d| d.len() != segs.h.len()) {
         return Err(pyo3::exceptions::PyValueError::new_err("grade widths must match the segments"));
+    }
+    if segs.abut_d.ncols() != 4 || segs.abut_d.nrows() != segs.h.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("grade abut_d must be (segments, 4)"));
     }
     let (px, pyy, base) = (px.as_array(), pyy.as_array(), base.as_array());
     Ok(py.detach(|| gradebins::bucketed(px, pyy, base, &segs, &prm, None)).into_pyarray(py))
@@ -2273,6 +2277,9 @@ fn grade_points_binned<'py>(py: Python<'py>, px: PyReadonlyArray1<'py, f64>, pyy
     segs.width_delta = width_delta.as_ref().map(|d| d.as_array());
     if segs.width_delta.as_ref().is_some_and(|d| d.len() != segs.h.len()) {
         return Err(pyo3::exceptions::PyValueError::new_err("grade widths must match the segments"));
+    }
+    if segs.abut_d.ncols() != 4 || segs.abut_d.nrows() != segs.h.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err("grade abut_d must be (segments, 4)"));
     }
     let keep = keep.as_array();
     if keep.len() != segs.h.len() {
@@ -7883,6 +7890,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 642: LineNet shared by the process's threads (a lock inside: lines only ever added), arclens / boxes / points
     // 643: carriageway_profiles' soft laws: parameters (chains, 9), a comfortable grade and curve each paid for past it
     // 644: its soft bounds: parameters (chains, 10), a sample under its floor or over its roof paid for (w_bound)
-    m.add("VERSION", 644)?;
+    // 645: skewed abutment ends (#187): plan_pack / plan_merge take each plan end's end line (abut_k, (plans, 2)), the
+    // pack's abd (segments, 4) with each abutment's beside its distance; grade_points / grade_points_binned read it
+    // (gradebins: past an end measured to its line, the band carried on to it, skew_d)
+    m.add("VERSION", 645)?;
     Ok(())
 }

@@ -69,6 +69,9 @@ pub struct Segs<'a> {
     pub h: ArrayView1<'a, f64>, pub rh: ArrayView1<'a, f64>, pub rid: ArrayView1<'a, i64>, pub rk: ArrayView1<'a, i64>,
     pub abut: ArrayView1<'a, u8>, pub cut: ArrayView2<'a, f64>, pub ba: ArrayView1<'a, f64>,
     pub bb: ArrayView1<'a, f64>, pub steep: ArrayView1<'a, u8>, pub link: ArrayView1<'a, u8>,
+    /// (segments, 4): m along its road back to a start abutment and on to an end abutment (NaN: none), then each
+    /// one's end line: m it lies further along the road, outward onto the deck, per m to the road's left facing
+    /// outward (0: square; grading.Plan.abut_k, #187)
     pub abut_d: ArrayView2<'a, f64>,
 }
 
@@ -84,6 +87,10 @@ struct Seg {
     abut: bool, steep: bool, open: bool, tun: bool, link: u8, banked: bool, has_cut: bool, cut_reach: f64, ba: f64,
     bb: f64,
     cut: [f64; 6], fill: [f64; 2], da: f64, db: f64, far0: f64, far0_base: f64,
+    // (#187) each abutment's end line (abut_d's): ka at the start, kb at the end; ext_a / ext_b: the segment's own
+    // start / end is that skewed end, its band carried on to the line on the side it reaches past the vertex (skew_d);
+    // kmax: the most of those (its reach grows by it)
+    ka: f64, kb: f64, ext_a: bool, ext_b: bool, kmax: f64,
 }
 
 /// Distance from the wider endpoint edge to the interpolated edge at t.
@@ -109,13 +116,17 @@ fn prep(s: &Segs, i: usize, p: &Prm) -> Seg {
         .max(h + if p.sep { p.core_fade } else { 0.0 }) + 1e-6;
     let far0 = far0_base.max(h + if rk >= RANK_BUILT { p.rank_fade } else { 0.0 } + 1e-6);
     let l2 = abx * abx + aby * aby;
+    let (da, db, ka, kb) = (s.abut_d[[i, 0]], s.abut_d[[i, 1]], s.abut_d[[i, 2]], s.abut_d[[i, 3]]);
+    let ext_a = s.abut[i] != 0 && l2 > 1e-12 && da == 0.0 && ka != 0.0;
+    let ext_b = s.abut[i] != 0 && l2 > 1e-12 && db == 0.0 && kb != 0.0;
+    let kmax = (if ext_a { ka.abs() } else { 0.0 }).max(if ext_b { kb.abs() } else { 0.0 });
     Seg {
         width_delta: s.width_delta.as_ref().map_or(0.0, |d| d[i]),
         ax, ay, abx, aby, l2, lox: ax.min(bx), hix: ax.max(bx), loy: ay.min(by), hiy: ay.max(by), len: l2.sqrt(), ext: p.extrap / l2.sqrt(), za: s.za[i], zb: s.zb[i], h, rh, rid: s.rid[i], rk,
         abut: s.abut[i] != 0, steep: s.steep[i] & STEEP != 0, open: s.steep[i] & OPEN_TUNNEL != 0,
         tun: s.steep[i] & TUNNEL != 0,
         link: s.link[i], banked: s.ba[i] != 0.0 || s.bb[i] != 0.0,
-        has_cut, cut_reach, ba: s.ba[i], bb: s.bb[i], cut, fill, da: s.abut_d[[i, 0]], db: s.abut_d[[i, 1]], far0, far0_base,
+        has_cut, cut_reach, ba: s.ba[i], bb: s.bb[i], cut, fill, da, db, far0, far0_base, ka, kb, ext_a, ext_b, kmax,
     }
 }
 
@@ -124,12 +135,35 @@ fn prep(s: &Segs, i: usize, p: &Prm) -> Seg {
 /// (every point that far, not those a bucket of the batch's grid happened to take in, or the result depended on the
 /// batch, test_smooth_road_collision)
 fn reach(g: &Seg, pass: usize, p: &Prm) -> f64 {
-    if pass == 0 {
+    let r = if pass == 0 {
         (g.h + if p.sep { p.core_fade } else { 0.0 }).max(g.cut_reach).min(g.h + p.t_max)
             .max(if g.rk >= RANK_BUILT { g.h + p.rank_fade } else { 0.0 })
     } else {
         g.h + p.t_max
+    };
+    // (a skewed abutment end's band carried on to its end line: a point off it by r lies at most r * kmax past the
+    // vertex, so within r * (1 + kmax) of the segment; skew_d)
+    if g.kmax > 0.0 { r * (1.0 + g.kmax) } else { r }
+}
+
+/// (#187) A point's distance to segment g as the pairs read it (d: dist's, to the segment): past a skewed abutment end
+/// at the segment's own end (ext_a / ext_b), on the side its end line reaches on past the vertex, the band goes on to
+/// that line, the point's distance its offset from the road's line (the abutment's end runs along the road under the
+/// deck: the user's skewed abutments, #187). Everywhere else d.
+#[inline(always)]
+fn skew_d(g: &Seg, qx: f64, qy: f64, tu: f64, d: f64) -> f64 {
+    if !(g.ext_a || g.ext_b) {
+        return d;
     }
+    let along = tu * g.len;
+    let off = (qy * g.abx - qx * g.aby) / g.len;
+    if g.ext_b && along > g.len && along - g.len <= off * g.kb {
+        return off.abs();
+    }
+    if g.ext_a && along < 0.0 && along >= off * g.ka {
+        return off.abs();
+    }
+    d
 }
 
 /// One point's state over its pairs.
@@ -265,6 +299,11 @@ impl Lanes {
                 ts[j] = t;
                 ds[j] = (ddx * ddx + ddy * ddy).sqrt();
             }
+            if g.ext_a || g.ext_b {
+                for j in 0..m {
+                    ds[j] = skew_d(g, qxs[j], qys[j], tus[j], ds[j]);
+                }
+            }
         } else {
             for j in 0..m {
                 let (qx, qy) = (xs[j] - g.ax, ys[j] - g.ay);
@@ -345,14 +384,17 @@ fn target(g: &Seg, qx: f64, qy: f64, tu: f64, t: f64, along: f64, rh: f64, p: &P
         }
     }
     // m past a bridge abutment's end (abut_d: how far along the road it lies from this segment): over the deck
+    // (#187: m past its end line, along the road: a skewed end's line lies off * k further on at off m to the road's
+    // left, the abutment's end running along the road under the deck)
     let mut past = 0.0f64;
     if g.abut && g.l2 > 1e-12 {
         let len = g.len;
+        let off = if g.ka != 0.0 || g.kb != 0.0 { (qy * g.abx - qx * g.aby) / len } else { 0.0 };
         if g.da.is_finite() {
-            past = past.max(-along - g.da);
+            past = past.max(-along - g.da + if g.ka != 0.0 { off * g.ka } else { 0.0 });
         }
         if g.db.is_finite() {
-            past = past.max(along - len - g.db);
+            past = past.max(along - len - g.db - if g.kb != 0.0 { off * g.kb } else { 0.0 });
         }
     }
     // there falling away at abut_under, not held at the end's height (the core's round end reached half its width
@@ -409,12 +451,14 @@ fn pair0(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm) {
     if g.abut && g.rk >= 0 && car && d <= cr && g.rk > st.arank && g.l2 > 1e-12 {
         // (how far along the approach the point lies from its abutment end: only there, at the deck's end)
         let along = (qx * g.abx + qy * g.aby) / g.len;
+        // (to its end line: a skewed one's, #187)
+        let off = if g.ka != 0.0 || g.kb != 0.0 { (qy * g.abx - qx * g.aby) / g.len } else { 0.0 };
         let mut to_abut = f64::INFINITY;
         if g.da.is_finite() {
-            to_abut = to_abut.min((along + g.da).max(0.0));
+            to_abut = to_abut.min((along + g.da - if g.ka != 0.0 { off * g.ka } else { 0.0 }).max(0.0));
         }
         if g.db.is_finite() {
-            to_abut = to_abut.min((g.len - along + g.db).max(0.0));
+            to_abut = to_abut.min((g.len - along + g.db + if g.kb != 0.0 { off * g.kb } else { 0.0 }).max(0.0));
         }
         if to_abut <= ARANK_NEAR_M {
             st.arank = g.rk;
@@ -694,6 +738,7 @@ pub fn bucketed(px: ArrayView1<f64>, py: ArrayView1<f64>, base: ArrayView1<f64>,
                 let i1 = sk.partition_point(|&k| k <= row * nbx + cx1);
                 for idx in i0..i1.max(i0) {
                     let (qx, qy, tu, t, d) = dist(g, xs[idx], ys[idx]);
+                    let d = skew_d(g, qx, qy, tu, d);
                     // (the reach tests before the pair's target, banking and cutting lookups)
                     if pass == 0 {
                         if d > g.far0 {
