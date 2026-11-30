@@ -7564,10 +7564,12 @@ def lane_surface(px, py, pack, lift=0.0):
     realises it). Under a road plan's carriageway (road_half each side) the ground is its solved line, tilted by its
     bank, plus lift: share 1. Over its shoulder (to its core's half width, round past its ends as the grading's core)
     the share falls to 0, the grading round it taking over. A covered tube's section (PLAN_TUNNEL) and what is no road
-    (a railway's bed) hold nothing. An end onto a bridge (Plan.abut) is no round end: the road ends at its abutment's
-    end line (square, or along the road under a deck the solve made, Plan.abut_k), carried on to that line where it
-    reaches past the end's vertex (gradebins' skew_d), and nothing past it is the road's: its round end reached 5 m over
-    the SR17's deck at Popoli into the lanes of Via Aldo Moro under it, its surface 5.8 m over theirs (#187).
+    (a railway's bed) hold nothing. Past an end onto a bridge (Plan.abut), beyond its end line (square, or along the road
+    under a deck the solve made, Plan.abut_k), the round end is over the deck: it gives way where another road's core
+    reaches (the road the deck spans) and holds the point where none does (the metres between the plan's end and its
+    deck's). It reached 5 m over the SR17's deck at Popoli into the lanes of Via Aldo Moro under it, its surface 5.8 m
+    over theirs (#187); dropped at every bridge's end, the roads met their decks over a fall (17 of 31 drivability sites
+    worse, the Vienna lids 8 to 21 points).
     Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
     its level (within LANE_UNDER_M): those the solve has not made one surface yet (#155), the surface going from one to
     the other across the overlap (each weighted by how deep in its core the point lies, so it is continuous at every
@@ -7635,13 +7637,7 @@ def _lane_pick(px, py, segs, lift):
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
     a, b, za, zb, h, rh, rid, ba, bb, ends, links, abut, abd = segs
-    # (a segment whose own end is a skewed abutment end (Plan.abut_k): its band carried on past the vertex to the end
-    # line, its pairs' reach grown with it, as gradebins' skew_d and reach)
-    ka, kb = abd[:, 2], abd[:, 3]
-    ext_a = abut & (abd[:, 0] == 0.0) & (ka != 0.0)
-    ext_b = abut & (abd[:, 1] == 0.0) & (kb != 0.0)
-    kmax = np.maximum(np.where(ext_a, np.abs(ka), 0.0), np.where(ext_b, np.abs(kb), 0.0))
-    P, S = _lane_pairs(px, py, a, b, h * (1.0 + kmax))
+    P, S = _lane_pairs(px, py, a, b, h)
     if not len(P):
         return None
     abx, aby = b[S, 0] - a[S, 0], b[S, 1] - a[S, 1]
@@ -7650,16 +7646,15 @@ def _lane_pick(px, py, segs, lift):
     t = (qx * abx + qy * aby) / (ln * ln)
     tc = np.clip(t, 0.0, 1.0)
     d = np.hypot(qx - tc * abx, qy - tc * aby)
-    # (an end onto a bridge ends the road at its end line: past it nothing is the road's (no round end over the deck,
-    # gradebins' "no carriageway past an abutment end"), and a skewed one's band reaches on to it past the vertex, #187)
+    # (past an end onto a bridge, beyond its end line (square, or along the road under a deck the solve made:
+    # Plan.abut_k), the point is over the deck: there the road's round end gives way to any other road's core that
+    # reaches it (the road the deck spans), and holds it, as before, where none does: #187)
     along = t * ln
     side = (qy * abx - qx * aby) / ln
-    to_line = (ext_a[S] & (along < 0.0) & (along >= side * ka[S])) | (ext_b[S] & (along > ln) & (along - ln <= side * kb[S]))
-    d = np.where(to_line, np.abs(side), d)
     da, db = abd[S, 0], abd[S, 1]
     with np.errstate(invalid="ignore"):
-        past = np.maximum(np.where(np.isfinite(da), -along - da + side * ka[S], -np.inf),
-                          np.where(np.isfinite(db), along - ln - db - side * kb[S], -np.inf))
+        past = np.maximum(np.where(np.isfinite(da), -along - da + side * abd[S, 2], -np.inf),
+                          np.where(np.isfinite(db), along - ln - db - side * abd[S, 3], -np.inf))
     over_deck = abut[S] & (past > 0.0)
     # (the core and carriageway on the point's side end at the road's line, as gradebins' hs = min(h, cwall) on the
     # same side of the segment; beside the segment, inside its line, the point is the road's own, #173: not round past
@@ -7671,9 +7666,15 @@ def _lane_pick(px, py, segs, lift):
     line = np.where((qy * abx - qx * aby) > 0.0, ends[S, 0], ends[S, 1])
     hs = np.where(np.isfinite(line), np.minimum(h[S], line), h[S])
     rs = np.minimum(rh[S], hs)
-    on = (d <= hs) & ~over_deck
+    on = d <= hs
     if not on.any():
         return None
+    # (over a deck: dropped where a pair not over a deck reaches the point: another road's, the road the deck spans, or
+    # its own beside its line)
+    ground = on & ~over_deck
+    reached = np.zeros(len(px), bool)
+    reached[P[ground]] = True
+    on &= ~(over_deck & reached[P])
     beside = ((t >= 0.0) | ((links[S] & 1) > 0)) & ((t <= 1.0) | ((links[S] & 2) > 0))
     held = np.isfinite(line) & beside
     P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held = (P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on],

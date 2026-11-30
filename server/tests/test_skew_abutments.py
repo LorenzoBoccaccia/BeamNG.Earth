@@ -37,26 +37,44 @@ def test_the_skew_is_along_the_road_under_the_deck():
     assert abs(grading.abut_skew((0.0, 1.0), (0.01, 1.0))) <= np.sqrt(1 - 0.25 ** 2) / 0.25 + 1e-9
 
 
-def test_lanes_end_along_the_end_line():
-    p = _approach(grading.abut_skew((0.0, 1.0), LINE))
-    pack = grading.PlanPack([p])
-    pts = np.array([[-3.0, 2.0], [3.0, -2.0], [0.0, 3.0], [0.0, -10.0]])
-    surf, share = grading.lane_surface(pts[:, 0], pts[:, 1], pack)
-    # (west of the line, 2 m past the vertex: still the road's, on to its end line 4 m on)
-    assert share[0] == 1.0 and abs(surf[0] - 10.0) < 1e-9
-    # (east, 2 m before the vertex but 2 m past the line: the deck's, no lane of the road)
-    assert share[1] == 0.0
-    # (on its line 3 m past the end: no round end over the deck)
-    assert share[2] == 0.0
-    assert share[3] == 1.0
+def _under(k):
+    """The road the deck spans: 5 m lower, along LINE through (4.8, 6.4) (6.5 m past the approach's end along its own
+    line, 5.2 m from it square to LINE), its carriageway 4 m each side, its core 5.5 m; with the approach (end line k)."""
+    u = np.array(LINE)
+    mid = np.array([4.8, 6.4])
+    xy = np.stack([mid - 40.0 * u, mid + 40.0 * u])
+    q = grading.Plan(xy, np.full(2, 5.0), 5.5, road_half=4.0)
+    q.rank, q.rid = 100, 2
+    return [_approach(k), q]
 
 
-def test_a_square_end_has_no_round_end_over_the_deck():
-    pack = grading.PlanPack([_approach(0.0)])
-    pts = np.array([[-3.0, 2.0], [3.0, -2.0], [0.0, 3.0]])
-    surf, share = grading.lane_surface(pts[:, 0], pts[:, 1], pack)
-    assert share[0] == 0.0 and share[2] == 0.0
-    assert share[1] == 1.0 and abs(surf[1] - 10.0) < 1e-9
+def test_a_round_end_over_a_deck_holds_where_no_other_road_reaches():
+    pts = np.array([[-3.0, 2.0], [0.0, 3.0], [3.0, -2.0]])
+    for k in (0.0, grading.abut_skew((0.0, 1.0), LINE)):
+        surf, share = grading.lane_surface(pts[:, 0], pts[:, 1], grading.PlanPack([_approach(k)]))
+        assert (share > 0.0).all() and np.allclose(surf, 10.0), (k, share, surf)
+
+
+def test_the_road_under_the_deck_keeps_its_lanes_past_the_end_line():
+    for k in (0.0, grading.abut_skew((0.0, 1.0), LINE)):
+        plans = _under(k)
+        # (its centre line, 2 m off it either way, all within the approach's round end of 7 m)
+        u = np.array(LINE)
+        n = np.array([-u[1], u[0]])
+        pts = np.array([[4.8, 6.4]]) + np.array([[0.0], [2.0], [-2.0]]) * n - 3.0 * u
+        pts = pts[np.hypot(pts[:, 0], pts[:, 1]) < 7.0]
+        assert len(pts)
+        surf, share = grading.lane_surface(pts[:, 0], pts[:, 1], grading.PlanPack(plans))
+        assert np.allclose(surf, 5.0) and (share == 1.0).all(), (k, pts, surf, share)
+
+
+def test_on_the_skewed_side_the_road_under_wins_where_the_square_end_reached():
+    # (east of the approach, 1 m before its vertex but past its skewed end line: within the lower road's core)
+    k = grading.abut_skew((0.0, 1.0), LINE)
+    pt = np.array([[3.0, -1.0]])
+    plans = _under(k)
+    surf, share = grading.lane_surface(pt[:, 0], pt[:, 1], grading.PlanPack(plans))
+    assert abs(surf[0] - 5.0) < 1e-9, surf
 
 
 def test_the_ground_follows_the_end_line():
