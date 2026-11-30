@@ -43,8 +43,9 @@ BUILD_SLOW_S = 20.0         # s: a block's network build this long is logged as 
 @dataclass
 class Block:
     """A solved block: core (lo, hi); prof {(fid, mode): (a (m, 2), b (m, 2), za (m,), zb (m,))} the segments of its
-    pieces where it solved them; seconds; diagnostics (the solve's); decks [(fid, xy_a, xy_b)] the roads on the ground
-    it makes decks over the tubes under them (decks.find), of the crossings in its core."""
+    pieces where it solved them; seconds; diagnostics (the solve's); decks [(fid, xy_a, xy_b, line_a, line_b)] the
+    roads on the ground it makes decks over the tubes under them (decks.find: each end's line along the road under it),
+    of the crossings in its core."""
     core: tuple
     prof: dict
     seconds: float
@@ -231,17 +232,18 @@ def _tangents(xy):
 
 
 def decks_at(planner, fid, pts):
-    """[(xy_a, xy_b)] of road fid's decks (decks.find) the blocks hold around the points pts (n, 2: where it crosses a
-    tube), each block solved if it is not yet; each crossing's from the block whose core holds it."""
+    """[(xy_a, xy_b, line_a, line_b)] of road fid's decks (decks.find: each end's line along the road under it) the
+    blocks hold around the points pts (n, 2: where it crosses a tube, or a deck's end), each block solved if it is not
+    yet; each crossing's from the block whose core holds it."""
     pts = np.asarray(pts, np.float64).reshape(-1, 2)
     if not len(pts):
         return []
     need = sorted({b for q in pts for b in blocks_over(q, q)})
     out = []
     for bx, by in need:
-        for f, a, b in block(planner, bx, by).decks:
-            if f == fid and not any(np.allclose(a, a2) and np.allclose(b, b2) for a2, b2 in out):
-                out.append((a, b))
+        for f, a, b, la, lb in block(planner, bx, by).decks:
+            if f == fid and not any(np.allclose(a, d[0]) and np.allclose(b, d[1]) for d in out):
+                out.append((a, b, la, lb))
     return out
 
 

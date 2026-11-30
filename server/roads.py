@@ -7848,6 +7848,9 @@ NARROW_HOOK = None      # grading sets it (the 3D solve's shoulders, #161): hook
                         # right (k,)) or None] per line of a deck (deck True) or of a road on the ground: m its band is
                         # narrowed by on its left and right there (its band less what fits: grade3d.shoulders), in the
                         # line's own direction, NaN where the solve has none
+DECK_ENDS_HOOK = None   # grading sets it (the 3D solve's decks over tubes, #187): hook(frame, fid, xy (k, 2)) -> [line
+                        # (2,) or None] per point (a deck part's ends, frame ENU): the end line (unit, frame) of the deck
+                        # the solve made of road fid whose end lies there, along the road under it; None: square
 TUNNEL_Z_HOOK = None    # grading sets it (BNE_SHAPES): hook(frame, lines, fids) -> [z (k,) or None] per tunnel line: the
                         # road's height its interchange's shape solved (TunnelProfiles._shaped), in the frame's up metres
 SHAPED_PORTALS = False      # grading sets it (the 3D solve, BNE_GRADE3D): a shaped tunnel's portals at the shape's height
@@ -12692,6 +12695,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
                     phase=lanesections.phase(*got[0]) if got else 0., cut=cut)
         return section_lines(ex, *got[0], spec, pts, frame, lon, left_hand, country, ws) if got else ex
     cut_of = cut_fn(frame, True)                # (each side's slab where its shoulder fits after the solve, #161)
+    skew_of = skew_fn(frame)                    # (a solved deck's ends along the road under it, #187)
 
     if bridges is not None:
         margin = DECK_CONTEXT_M if context_m is None else float(context_m)
@@ -12786,7 +12790,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
         if not covered:
             return _deck_chunks(got, exact, bridges._ground, depth, walks, shift_of, width_of, context_m,
                                 marks_of=marks_of, shapes=shapes, sheet_wide=wide, sheet_marks=sheet_marks,
-                                profiled=pf, cut_of=cut_of)
+                                profiled=pf, cut_of=cut_of, skew_of=skew_of)
         if wide is not None:
             wide = [d for d in wide if _sheet_key(d[0], d[2]) not in covered]
         ordinary, by_group = [], {}
@@ -12808,7 +12812,8 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
             return _deck_chunks([got[i] for i in indices], exact, bridges._ground, depth, walks, shift_of,
                                 width_of, context_m, marks_of=marks_of, shapes=[shapes[i] for i in indices]
                                 if shapes is not None else None, sheet_wide=wide, sheet_marks=sheet_marks,
-                                profiled=pf, surface_cuts=cuts, camber=[camber[i] for i in indices], cut_of=cut_of)
+                                profiled=pf, surface_cuts=cuts, camber=[camber[i] for i in indices], cut_of=cut_of,
+                                skew_of=skew_of)
         for indices, cuts in by_group.values():
             face_chunks.extend(chunks_for(indices, cuts))
         return chunks_for(ordinary) + face_chunks
@@ -12847,7 +12852,8 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
             z = np.maximum(_smooth_pinned(z, DECK_STEP, grading.SIGMA_M), g)
         decks.append((fid, spec, np.c_[xy, z], lon))
     return _deck_chunks(decks, exact, ground, walks=walks, shift_of=shift_of, width_of=width_of,
-                        context_m=context_m, marks_of=marks_of, sheet_marks=sheet_marks, cut_of=cut_of)
+                        context_m=context_m, marks_of=marks_of, sheet_marks=sheet_marks, cut_of=cut_of,
+                        skew_of=skew_of)
 
 
 DECK_CONTEXT_M = 24.0   # m around a tile its bridges' decks are passed as context (roadmesh.deck: whether an edge has
@@ -13326,6 +13332,42 @@ def fit_known():
     """Whether this process reads the 3D solve's shoulders (NARROW_HOOK with a plan store): what cut_fn cuts depends on
     it, so a cache of what is drawn from it keys on it (paintlist.road_segments)."""
     return NARROW_HOOK is not None and NARROW_HOOK(None, [], [], False) is not None
+
+
+def skew_fn(frame):
+    """skew_of(fid, pts (k, 2+)) -> (start, end): the end lines (unit (2,), frame ENU) of deck part fid's first and last
+    points, where the deck is one the 3D solve made of road fid over a tube (DECK_ENDS_HOOK, grade3d.decks): along the
+    road under it, as a skew bridge's abutment (the user's "skewed abutments", #187); None each end that is square (a
+    mapped deck's ends are the map's)."""
+    def skew_of(fid, pts):
+        hook = DECK_ENDS_HOOK
+        xy = np.asarray(pts, np.float64)
+        if hook is None or len(xy) < 2:
+            return (None, None)
+        got = hook(frame, fid, xy[[0, -1], :2])
+        return tuple(None if g is None else np.asarray(g, np.float64) for g in got)
+    return skew_of
+
+
+def _skew_tag(ch, line, sk):
+    """(#187) A deck chunk ch whose first / last node is its part's start / end (line: the part's line in the chunk's
+    frame) takes that end's line from sk (skew_of's) as its skewed end ("sk0" / "sk1": unit, toward the chunk's left
+    there; roadmesh.skew_ends: its slab's, surface's and parapets' end rows along it). In place."""
+    if sk is None or (sk[0] is None and sk[1] is None):
+        return
+    c = np.asarray(ch["n"], np.float64)
+    line = np.asarray(line, np.float64)
+    if len(c) < 2 or len(line) < 2:
+        return
+    for e, at, nxt in ((0, 0, 1), (1, -1, -2)):
+        for d, pat in ((sk[0], 0), (sk[1], -1)):
+            if d is None or float(dnp.hypot(*(c[at, :2] - line[pat, :2]))) > 0.05:
+                continue
+            t = c[at, :2] - c[nxt, :2] if e == 1 else c[nxt, :2] - c[at, :2]
+            d = np.asarray(d, np.float64)
+            if float(d[0] * -t[1] + d[1] * t[0]) < 0.0:
+                d = -d
+            ch[f"sk{e}"] = [round(float(d[0]), 6), round(float(d[1]), 6)]
 
 
 def cut_fn(frame, deck):
@@ -14061,7 +14103,7 @@ def _camber_partners(decks, walks=None, shift_of=None):
 
 def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of=None, width_of=None, context_m=None,
                  marks_of=None, shapes=None, sheet_wide=None, sheet_marks=None, profiled=None, surface_cuts=None,
-                 camber=None, cut_of=None):
+                 camber=None, cut_of=None, skew_of=None):
     """Deck + line chunks of bridge parts [(fid, spec, pts (k, 3), lon)] clipped to the box `exact`, and their decks
     within context_m (default DECK_CONTEXT_M) as "ctx" chunks (not drawn: build_tile's caller hands them to roadmesh.deck).
     ground_fn(xy) -> heights: a part's ends on the ground are its abutments (each deck chunk's "abut" points: the
@@ -14074,7 +14116,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     the tile, deck_pads' skip (_sheet_marks). profiled (BNE_ROADSHAPE=profile, P3b): the part ids at their chain's
     joint profile (its sheet couplings held there: no tile-time pins). camber: per deck part the fids of the longer parts it
     joins (_camber_partners over all the parts of the window: the caller's, when it hands this a share of them); each
-    chunk carries them as "cj" (roadmesh.camber_joints)."""
+    chunk carries them as "cj" (roadmesh.camber_joints). skew_of(fid, pts) -> (start, end) (skew_fn): a deck the 3D
+    solve made over a tube ends along the road under it, its end chunks' skewed ends (_skew_tag, #187)."""
     import rampmerges, roadmarkings
     def geometry(fid, spec, pts):
         sh = shift_of(fid, pts) if shift_of else None
@@ -14088,6 +14131,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     walks = walks or {}
     if camber is None:
         camber = _camber_partners(decks, walks, shift_of)
+    # (each part's end lines: a deck the 3D solve made over a tube ends along the road under it, #187)
+    skews = [skew_of(fid, pts) if skew_of is not None else (None, None) for fid, _sp, pts, _lon in decks]
     out = []
     abut = {}
     ends = [(i, e, np.asarray(pts, np.float64)[e, :2]) for i, (_, _, pts, _) in enumerate(decks) if len(pts) >= 2
@@ -14168,6 +14213,7 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                     if shp is not None:
                         ch["kr"] = True
                         _deck_shape_ends(ch, frame_line, shp, False)
+                    _skew_tag(ch, frame_line, skews[i])
                     if roadshape.PROFILE_BUILT:
                         _part_ends(ch, frame_line)
                     if fid in joint_profiles:
@@ -14230,6 +14276,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                             _deck_shape_ends(ch, line, shp, True)
                             if bank is not None:    # (roadmesh: its slab, surface, girders and parapets tilted)
                                 ch["bk"] = [round(float(v), 5) for v in _bank_on(pts, bank, ch["n"])[0]]
+                        if look.get("deck"):
+                            _skew_tag(ch, line, skews[i])
                         if ch["m"] == DECK_CONCRETE["m"]:    # (its tile two lanes wide: DECK_CONCRETE_TILE_M)
                             ch["tu"] = round(max(1.0, w / DECK_CONCRETE_TILE_M), 3)
                         if look.get("deck"):

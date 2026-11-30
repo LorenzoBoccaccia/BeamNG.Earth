@@ -110,7 +110,8 @@ class BlockCacheTest(unittest.TestCase):
         blk = Block((np.array([0.0, 0.0]), np.array([1500.0, 1500.0])),
                     {("w1", "set"): (a, b, np.array([1.0, 1.5]), np.array([1.5, 2.0])),
                      ("w2", "deck"): (a[:1], b[:1], np.array([7.0]), np.array([7.5]))},
-                    3.5, {"status": "Solved", "rows": 12}, [("w1", np.array([1.0, 2.0]), np.array([3.0, 4.0]))])
+                    3.5, {"status": "Solved", "rows": 12}, [("w1", np.array([1.0, 2.0]), np.array([3.0, 4.0]),
+                                                             np.array([0.6, 0.8]), np.array([1.0, 0.0]))])
         with tempfile.TemporaryDirectory() as d:
             pc = plancache.PlanCache(d, "t")
             self.assertTrue(pc.block_store("3_4", -1, 2, blk))
@@ -123,8 +124,8 @@ class BlockCacheTest(unittest.TestCase):
         np.testing.assert_array_equal(back.core[1], blk.core[1])
         self.assertEqual(back.diagnostics, blk.diagnostics)
         self.assertEqual(back.seconds, 3.5)
-        (f, p, q), = back.decks
+        (f, p, q, la, lb), = back.decks
         self.assertEqual(f, "w1")
-        np.testing.assert_array_equal(np.r_[p, q], [1.0, 2.0, 3.0, 4.0])
+        np.testing.assert_array_equal(np.r_[p, q, la, lb], [1.0, 2.0, 3.0, 4.0, 0.6, 0.8, 1.0, 0.0])
 
 

@@ -1699,6 +1699,8 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
     # (each deck end with its layer and width: a ground ribbon's end takes the edges of a deck end of its own layer and
     # a like width only; the nearest of any kind gave a ground centre line (0.12 m) the deck asphalt's 7.1 m edges at
     # a Pittsburgh bridge's end, GitHub #739)
+    # (and whether that end is skewed, its chunk's "sk0" / "sk1": a deck the 3D solve made over a tube ends along the
+    # road under it, #187; the ground's rows it passes are clamped to it as a shaped deck's are)
     deck_abuts = []
     for r, _c in rbc + (ribbon_pairs(list(context)) if context else []):
         if r[5] is not None:
@@ -1706,7 +1708,8 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
             if len(l_d) >= 2:
                 for e in (0, -1):
                     deck_abuts.append(((l_d[e] + r_d[e]) * 0.5, l_d[e].copy(), r_d[e].copy(), r[4],
-                                       float(dnp.hypot(*(l_d[e] - r_d[e])))))
+                                       float(dnp.hypot(*(l_d[e] - r_d[e]))),
+                                       _c.get("sk0" if e == 0 else "sk1") is not None))
 
     ab_pts = np.array([a[0] for a in deck_abuts], np.float64) if deck_abuts else np.zeros((0, 2), np.float64)
     ab_layer = [a[3] for a in deck_abuts]
@@ -1744,15 +1747,15 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
                         left[0], right[0] = l_ab, r_ab
                     else:
                         left[0], right[0] = r_ab, l_ab
-                    if _roadshape.DECKS:            # (a skewed deck end: the ground's rows it passes clamped to it)
-                        _weld_clamp(left, right, 0)
+                    if _roadshape.DECKS or deck_abuts[hit0][5]:     # (a skewed deck end: the ground's rows it passes
+                        _weld_clamp(left, right, 0)                 # clamped to it)
                 if hit1 is not None:
                     _, l_ab, r_ab = deck_abuts[hit1][:3]
                     if (dnp.hypot(*(left[-1] - l_ab)) + dnp.hypot(*(right[-1] - r_ab))) <= (dnp.hypot(*(left[-1] - r_ab)) + dnp.hypot(*(right[-1] - l_ab))):
                         left[-1], right[-1] = l_ab, r_ab
                     else:
                         left[-1], right[-1] = r_ab, l_ab
-                    if _roadshape.DECKS:
+                    if _roadshape.DECKS or deck_abuts[hit1][5]:
                         _weld_clamp(left, right, -1)
                 new_rbc.append(((left, right, v, m, layer, fz), c))
             else:

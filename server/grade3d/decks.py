@@ -1,6 +1,6 @@
 """Step 8 of the 3D solve: a road on the ground over a tube, a tunnel or a deck (#119, the user 2026-11-27).
 
-    find(network, samples, problem, z, lo, hi) -> [(fid, xy_a (2,), xy_b (2,))]
+    find(network, samples, problem, z, lo, hi) -> [(fid, xy_a (2,), xy_b (2,), line_a (2,), line_b (2,))]
 
 Where a road the map has on the ground crosses over a road or track the map puts in a tunnel, the tube is a tunnel by
 default: the ground over it is the upper road's lid, the tube's hole cut through it. Where the terrain has no room to
@@ -13,7 +13,12 @@ model that, the upper road is a deck over the tube instead, the ground under it 
 One decision per crossing of an upper road over a tube, taken on the least cover over the clearance's reach. The deck
 spans the lower road's half width and CLEAR_PAD_M either side, across the angle; one road's decks within MOUTH_M of
 each other are one (a strip of ground that short between two decks is no more modelled than the opening). A crossing
-belongs to the block whose core holds it (lo..hi), as its heights do."""
+belongs to the block whose core holds it (lo..hi), as its heights do.
+Each end of a deck runs along the road or track under it (line_a, line_b: that member's unit direction at the crossing
+the end belongs to), as a skew bridge's abutment does: the deck's centre line is as long as its reach, its ends' lines
+parallel to the road under them, at its half width and CLEAR_PAD_M from its line (the user's "skewed abutments",
+#187). Square ends at a 39 degree crossing left one corner of each approach's end 2.4 m inside the lanes of Via Aldo Moro
+under the SR17 at Popoli, the approach's ground a 5 m cliff there."""
 import numpy as np
 
 from . import problem as _problem
@@ -78,16 +83,18 @@ def find(net, sm, pr, z, lo=None, hi=None):
             continue
         reach = (float(mL.half) + _problem.CLEAR_PAD_M) / sin
         s0 = float(sm.s[ou + iu])
-        spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - reach, s0 + reach))
+        line = np.asarray(t2, np.float64)
+        spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - reach, s0 + reach, line))
     out = []
     for (p, fid), ss in sorted(spans.items(), key=lambda kv: (kv[0][0], kv[0][1])):
-        ss.sort()
-        merged = [list(ss[0])]
-        for a, b in ss[1:]:
+        ss.sort(key=lambda v: (v[0], v[1]))
+        merged = [[ss[0][0], ss[0][1], ss[0][2], ss[0][2]]]      # (s_a, s_b, line_a, line_b)
+        for a, b, line in ss[1:]:
             if a - merged[-1][1] < MOUTH_M:
-                merged[-1][1] = max(merged[-1][1], b)
+                if b > merged[-1][1]:
+                    merged[-1][1], merged[-1][3] = b, line
             else:
-                merged.append([a, b])
-        for a, b in merged:
-            out.append((fid, _at(sm, p, a), _at(sm, p, b)))
+                merged.append([a, b, line, line])
+        for a, b, la, lb in merged:
+            out.append((fid, _at(sm, p, a), _at(sm, p, b), la / np.hypot(*la), lb / np.hypot(*lb)))
     return out

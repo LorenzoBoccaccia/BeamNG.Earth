@@ -38,10 +38,25 @@ def test_a_street_by_the_portal_is_a_deck():
     # (the street 3 m from the west portal: no room for the opening between them)
     ms = _tube(-600, 600, -10, 300) + [_m("street", _line(-3, -200, -3, 200))]
     got = _decks(ms, lambda xy: np.full(len(xy), 10.0))
-    (fid, a, b), = got
+    (fid, a, b, la, lb), = got
     assert fid == "street"
     ys = sorted([a[1], b[1]])
     assert ys[0] < -4.0 and ys[1] > 4.0 and abs(a[0] + 3) < 1e-6 and abs(b[0] + 3) < 1e-6
+    # (each end along the road under it, #187)
+    for line in (la, lb):
+        assert abs(abs(line[0]) - 1.0) < 1e-6 and abs(line[1]) < 1e-6
+
+
+def test_a_skewed_crossing_ends_along_the_road_under_it():
+    # (the street crossing the tube at 45 degrees by its portal: the deck's centre line reaches (half + pad) / sin either
+    # side, its ends' lines along the tube's road, not square to the street, #187)
+    ms = _tube(-600, 600, -10, 300) + [_m("street", _line(-200, -200, 200, 200))]
+    (fid, a, b, la, lb), = _decks(ms, lambda xy: np.full(len(xy), 10.0))
+    assert fid == "street"
+    for line in (la, lb):
+        assert abs(abs(line[0]) - 1.0) < 1e-6 and abs(line[1]) < 1e-6
+    reach = (4.0 + problem.CLEAR_PAD_M) / np.sin(np.radians(45.0))
+    assert abs(float(np.hypot(*(b - a))) - 2 * reach) < 0.5
 
 
 def test_a_street_over_the_middle_of_a_deep_tube_is_a_tunnel():
@@ -55,5 +70,5 @@ def test_a_street_over_the_middle_of_a_deep_tube_is_a_tunnel():
 def test_a_thin_cover_is_a_deck():
     # (flat ground: the street held over the tube by the clearance alone, no soil over its vault)
     ms = _tube(-600, 600, -250, 250) + [_m("street", _line(0, -200, 0, 200))]
-    (fid, _a, _b), = _decks(ms, lambda xy: np.full(len(xy), 10.0))
+    (fid, _a, _b, _la, _lb), = _decks(ms, lambda xy: np.full(len(xy), 10.0))
     assert fid == "street"
