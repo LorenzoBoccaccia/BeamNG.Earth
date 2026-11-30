@@ -350,9 +350,15 @@ impl BoxGrid {
 }
 
 /// A Plan's bbox (grading.Plan / set_widen): its vertices' extent grown by half + t_max, or by half + the most it
-/// widens + t_max when it widens.
-fn plan_bbox(xy: &[[f64; 2]], half: f64, wmax: Option<f64>, t_max: f64) -> [f64; 4] {
+/// widens + t_max when it widens; that times 1 + kmax (abut_kmax) with a skewed abutment end (grading._plan_box).
+fn abut_kmax(abut: [bool; 2], k: [f64; 2]) -> f64 {
+    (if abut[0] { k[0].abs() } else { 0.0 }).max(if abut[1] { k[1].abs() } else { 0.0 })
+}
+
+fn plan_bbox(xy: &[[f64; 2]], half: f64, wmax: Option<f64>, t_max: f64, kmax: f64) -> [f64; 4] {
     let pad = match wmax { None => half + t_max, Some(w) => half + w + t_max };
+    // (a skewed abutment end's band reaches past its vertex by up to kmax per m off its line: gradebins reach, #187)
+    let pad = if kmax > 0.0 { pad * (1.0 + kmax) } else { pad };
     let (mut x0, mut y0, mut x1, mut y1) = (xy[0][0], xy[0][1], xy[0][0], xy[0][1]);
     for q in &xy[1..] {
         x0 = nmin(x0, q[0]);
@@ -404,8 +410,9 @@ type Over = Vec<Option<(Vec<[f64; 2]>, Vec<f64>, TrimAt)>>;
 
 /// plan_trim_mouths' work: (trimmed plans, the end trimmed of each, every plan's new line and heights); boxes updated.
 #[allow(clippy::too_many_arguments)]
-fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], rank: &[i64], boxes: &mut [[f64; 4]],
-             widens: &[Option<Vec<f64>>], reach: f64, ramp_m: f64, t_max: f64) -> (Vec<usize>, Vec<usize>, Over) {
+fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], abut_k: &[[f64; 2]], rank: &[i64],
+             boxes: &mut [[f64; 4]], widens: &[Option<Vec<f64>>], reach: f64, ramp_m: f64, t_max: f64)
+             -> (Vec<usize>, Vec<usize>, Over) {
     let n = p.n();
     {
         let longs: Vec<bool> = (0..n).map(|j| p.xy(j).len() >= 2).collect();
@@ -525,7 +532,9 @@ fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], ran
                     },
                     None => None,
                 };
-                let nb = plan_bbox(&nxy, half[i], wm, t_max);
+                // (the end trimmed no abutment any more: grading.merge_plan_set's)
+                let km = abut_kmax([abut[i][0] && e != 0, abut[i][1] && e != 1], abut_k[i]);
+                let nb = plan_bbox(&nxy, half[i], wm, t_max, km);
                 let inside = (0..4).all(|c| if c < 2 { nb[c] >= boxes[i][c] } else { nb[c] <= boxes[i][c] });
                 boxes[i] = nb;
                 if !inside {
@@ -796,7 +805,7 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 Some(c) => Some(c.iter().zip(&seg_ok).filter(|(_, &ok)| ok).map(|(r, _)| *r).collect::<Vec<_>>()),
                 None => None,
             };
-            let bb = plan_bbox(&nxy, half[j], None, t_max);
+            let bb = plan_bbox(&nxy, half[j], None, t_max, abut_kmax(abut[j], abut_k[j]));
             // (bk[keep] of its own bank: an IndexError past its end)
             let pick = |v: &Option<Vec<f64>>| -> Result<Vec<f64>, String> {
                 match v {
@@ -1190,7 +1199,8 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
                     for j in 0..n {
                         if changed[j] {
                             // (a welded plan is a new Plan: its box from its line, set_widen's)
-                            inp.bbox[j] = plan_bbox(p.xy(j), inp.half[j], wmax[j], t_max);
+                            inp.bbox[j] = plan_bbox(p.xy(j), inp.half[j], wmax[j], t_max,
+                                                    abut_kmax(inp.abut[j], inp.abut_k[j]));
                         }
                     }
                     welded = changed;
@@ -1202,7 +1212,8 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
         let (mut out_i, mut out_e) = (Vec::new(), Vec::new());
         let mut q = None;
         if trim {
-            let (oi, oe, over) = trim_core(&p, &inp.half, &inp.road_half, &inp.abut, &inp.rank, &mut inp.bbox,
+            let (oi, oe, over) = trim_core(&p, &inp.half, &inp.road_half, &inp.abut, &inp.abut_k, &inp.rank,
+                                           &mut inp.bbox,
                                            &inp.widens, reach, ramp_m, t_max);
             if !oi.is_empty() {
                 // (the trimmed plans' lines in the plans packed; their cuttings dropped)
