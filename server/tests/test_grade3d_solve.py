@@ -496,6 +496,19 @@ def test_two_decks_merging_into_their_node_are_one_deck_s_pavement_while_their_l
         assert abs(sol.z[sm.of(pa)][ia] - zb) <= 1e-6, (sm.xy[sm.of(pa)][ia], sol.z[sm.of(pa)][ia], zb)
 
 
+def test_a_deck_turning_off_another_is_held_by_their_join_alone():
+    # (#270, Gravelly Hill's car park: a 15 m ramp leaving its level's deck square, held to it 0.3-0.7 m from their
+    # node, had to leave at the deck's grade and could not drop to the road it lands on: no answer. Inside the node's
+    # own place the join holds the two; a hold there is a grade, not a step between slabs side by side)
+    ms = [_m("w", _line(-200, 0, 0, 0, 41), "deck", level=1.0), _m("e", _line(0, 0, 200, 0, 41), "deck", level=1.0),
+          _m("ramp", _line(0, 0, 0, -15, 6), "deck", level=1.0)]
+    _net, sm, _lw, pr = _pose(ms)
+    xy = [sm.xy[sm.of(c[0])][c[1]] for c in _ground_rows(pr, "pavement")]
+    assert all(np.hypot(*p) >= 8.0 - 1e-6 for p in xy), xy
+    _net, sm, _lw, pr = _pose(_merging_decks(), _merging_terrain)
+    assert _ground_rows(pr, "pavement")             # (two decks side by side into their node still are one)
+
+
 def test_decks_of_two_map_levels_are_never_one_pavement():
     # (#270: Gravelly Hill's car park, its level 1 and level 2 decks and the ramps between them 0.9 m apart in plan:
     # held at one height they contradicted the clearance of one level over the other, and the block had no answer)

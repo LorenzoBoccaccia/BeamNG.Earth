@@ -201,14 +201,18 @@ def shared_ground(network, sm):
     its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it, the bridges it climbs to 0.6 g steeper.
     Only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging: its number
     is the row's last): two roads merely passing near each other are not one junction. And on one pavement all the way
-    into that join, the node too (pavement: both on the ground, or both on decks of one map level): the ground past a deck or a tunnel
-    is not its node's (two decks meeting at one node at Prague, their ground approaches side by side 35 m before it,
-    were held to each other at their abutments), nor is a deck or a tunnel leaving a node a ground road's pavement
-    (problem.shared: DC's Capitol Crossing). Two decks the map joins are one deck's pavement into their node as two
-    roads on the ground are one ground's (#270: Gravelly Hill's M6 carriageways merging on their viaduct, held by
-    nothing, stood 0.4-0.9 m apart for 50 m side by side, and a truck in the lower one's lane struck the other's deck,
-    whose lanes overlapped its own). Which of them hold (not where one passes over the other) is the problem's
-    (problem.pose)."""
+    into that join, the node too (pavement: both on the ground, or both on decks of one map level): the ground past a
+    deck or a tunnel is not its node's (two decks meeting at one node at Prague, their ground approaches side by side
+    35 m before it, were held to each other at their abutments), nor is a deck or a tunnel leaving a node a ground
+    road's pavement (problem.shared: DC's Capitol Crossing). Two decks the map joins are one deck's pavement into their
+    node as two roads on the ground are one ground's (#270: Gravelly Hill's M6 carriageways merging on their viaduct,
+    held by nothing, stood 0.4-0.9 m apart for 50 m side by side, and a truck in the lower one's lane struck the other's
+    deck, whose lanes overlapped its own), side by side only: outside their node's own place (the join nearer than
+    their two lanes' half widths), which the join holds. A deck turning off another there runs across it, not beside
+    it, and a hold there is the other's grade forced on it (Gravelly Hill's car park: a 15 m ramp leaving its level's
+    deck square, held to it 0.3-0.7 m from their node, could no longer drop to the road it lands on, which the deck
+    clears 6.35 m a metre from the ramp's foot). Which of them hold (not where one passes over the other) is the
+    problem's (problem.pose)."""
     from scipy.spatial import cKDTree
     if len(sm.s) < 2 or not sm.joins:
         return []
@@ -234,6 +238,15 @@ def shared_ground(network, sm):
     into = _merging(sm, a, b, stretch)
     ok = np.isin(stretch, np.fromiter(into, np.int64, len(into)))
     a, b, stretch = a[ok], b[ok], stretch[ok]
+    deck = pave[a] != GROUND                            # (a deck's, side by side only: out of the node's own place)
+    if deck.any():
+        near = np.full(len(a), np.inf)
+        for k in np.flatnonzero(deck).tolist():
+            for ja, jb in into[int(stretch[k])]:
+                near[k] = min(near[k], float(np.hypot(*(sm.xy[a[k]] - sm.xy[ja]))),
+                              float(np.hypot(*(sm.xy[a[k]] - sm.xy[jb]))))
+        ok = ~deck | (near >= lane[a] + lane[b])
+        a, b, stretch = a[ok], b[ok], stretch[ok]
     if not len(a):
         return []
     j, t, d = _foot(sm, pid, a, b)
