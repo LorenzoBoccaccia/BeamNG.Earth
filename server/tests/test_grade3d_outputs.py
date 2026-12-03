@@ -44,7 +44,7 @@ def _solved(ms, elev=lambda xy: 10.0 + xy[:, 0] * 0.01):
     net = network.build(ms)
     lay = layers.order(net)
     sm = samples.sample(net, lay)
-    g = ground.smooth(sm, ground.read(elev, sm))
+    g = ground.smooth(net, sm, ground.read(elev, net, sm))
     lw = laws.lay(net, sm, g)
     sol = solve.solve(problem.pose(net, sm, lw))
     return net, sm, sol.z, outputs.profiles(net, sm, sol.z)

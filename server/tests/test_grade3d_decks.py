@@ -22,7 +22,7 @@ def setup_function(_f):
 def _decks(ms, elev):
     net = network.build(ms)
     sm = samples.sample(net, layers.order(net))
-    g = ground.smooth(sm, ground.read(elev, sm))
+    g = ground.smooth(net, sm, ground.read(elev, net, sm))
     pr = problem.pose(net, sm, laws.lay(net, sm, g))
     z = solve.solve(pr).z
     return decks.find(net, sm, pr, z)

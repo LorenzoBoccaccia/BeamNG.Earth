@@ -170,9 +170,9 @@ def main(argv=None):
         t = clock("samples", "sample", t, samples=len(sm), joins=len(sm.joins), crossings=len(sm.crossings),
                   steps_m="%.2f-%.2f" % (sm.h[sm.h > 0].min(), sm.h.max()))
     if "ground" in steps:
-        raw = ground.read(ground.planner_elev(planner), sm)
+        raw = ground.read(ground.planner_elev(planner), whole, sm)
         t = clock("ground", "read", t, samples=len(raw), range="%.0f-%.0f m" % (raw.min(), raw.max()))
-        g = ground.smooth(sm, raw)
+        g = ground.smooth(whole, sm, raw)
         t = clock("ground", "smooth", t, moved_p99="%.2f m" % np.percentile(np.abs(g - raw), 99),
                   moved_max="%.2f m" % np.abs(g - raw).max())
     if "laws" in steps:

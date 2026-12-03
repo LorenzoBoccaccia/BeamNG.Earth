@@ -26,7 +26,7 @@ def _pose(ms, elev=lambda xy: np.full(len(xy), 10.0)):
     net = network.build(ms)
     lay = layers.order(net)
     sm = samples.sample(net, lay)
-    g = ground.smooth(sm, ground.read(elev, sm))
+    g = ground.smooth(net, sm, ground.read(elev, net, sm))
     lw = laws.lay(net, sm, g)
     return net, sm, lw, problem.pose(net, sm, lw)
 

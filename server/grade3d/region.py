@@ -111,7 +111,7 @@ def _posed(planner, bx, by):
         log.warning("grading: 3D block (%d, %d) of region %s: its network of %d members took %.1f s to build",
                     bx, by, planner.region, len(ms), time.perf_counter() - t1)
     sm = samples.sample(net, layers.order(net))
-    g = ground.smooth(sm, ground.read(ground.planner_elev(planner), sm))
+    g = ground.smooth(net, sm, ground.read(ground.planner_elev(planner), net, sm))
     pr = problem.pose(net, sm, laws.lay(net, sm, g))
     return c0, c1, ms, net, sm, pr, solve.block_of(pr, sm, c0, c1, reach)
 
