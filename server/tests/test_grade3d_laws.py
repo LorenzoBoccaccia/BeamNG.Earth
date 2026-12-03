@@ -101,16 +101,46 @@ def test_a_deck_and_a_tunnel_cost_nothing_to_move():
     assert np.all(lw.w[sm.of(p)][(x > 0.5) & (x < 99)] > 0.0)
 
 
-def test_where_two_lines_are_stacked_the_terrain_is_neithers():
-    # (a deck over a street: the street's samples under the deck, and STACK_M past it, cost nothing to move)
-    ms = [_m("w", _line(-300, 0, -60, 0)), _m("deck", _line(-60, 0, 60, 0, 13), "deck", level=1.0),
-          _m("e", _line(60, 0, 300, 0)), _m("st", _line(0, -300, 0, 300, 61))]
+def test_where_two_earth_lines_are_stacked_the_terrain_is_neithers():
+    # (two ground roads one over the other, no structure: the heightmap has one height there and does not say whose)
+    ms = [_m("over", _line(-300, 0, 300, 0, 61), level=1.0), _m("st", _line(0, -300, 0, 300, 61))]
     net, sm, lw = _lay(ms)
     st = _p(net, "st")
     y = sm.xy[sm.of(st), 1]
     w = lw.w[sm.of(st)]
     assert np.all(w[np.abs(y) <= 4.0 + laws.STACK_M] == 0.0)
     assert np.all(w[np.abs(y) > 4.0 + 1.5 + laws.STACK_M + 10.0] > 0.0)
+
+
+def _deck_over_street(elev=None):
+    ms = [_m("w", _line(-300, 0, -60, 0)), _m("deck", _line(-60, 0, 60, 0, 13), "deck", level=1.0),
+          _m("e", _line(60, 0, 300, 0)), _m("st", _line(0, -300, 0, 300, 61))]
+    return _lay(ms, elev)
+
+
+def test_a_street_under_a_deck_costs_its_earthwork_against_its_terrain_read_across_the_deck():
+    # (#375, the user: moving the ground costs more than moving the overpass. Boston's Bowker merge cut the primaries
+    # under it 2.8 m, free there; the heightmap under a deck may be the deck's own: a surface model's 8 m hump)
+    def hump(xy):
+        return 10.0 + np.where((np.abs(xy[:, 0]) <= 60.0) & (np.abs(xy[:, 1]) <= 6.0), 8.0, 0.0)
+    net, sm, lw = _deck_over_street(hump)
+    st = _p(net, "st")
+    assert np.all(lw.w[sm.of(st)] > 0.0)
+    assert np.allclose(lw.t[sm.of(st)], 10.0)
+    deck = [str(m.key) for m in net.members].index("deck")
+    assert np.all(lw.w[sm.member == deck] == 0.0)          # (the deck's height is free)
+
+
+def test_a_tunnel_s_entry_is_held_at_its_terrain():
+    # (#375, the user: "tunnel entry need to be pinned at height, moving them on height risk too much")
+    ms = [_m("w", _line(-300, 0, -50, 0, 26)), _m("tube", _line(-50, 0, 50, 0, 11), "tunnel", level=-1.0),
+          _m("e", _line(50, 0, 300, 0, 26))]
+    net, sm, lw = _lay(ms, lambda xy: 10.0 + 0.01 * xy[:, 0])
+    pinned = np.flatnonzero(np.isfinite(lw.pin))
+    assert len(pinned) >= 2
+    assert np.all(np.abs(np.abs(sm.xy[pinned, 0]) - 50.0) <= 10.0 + 1e-6), sm.xy[pinned]
+    assert np.allclose(lw.pin[pinned], lw.t[pinned])
+    assert {net.members[int(sm.member[i])].kind for i in pinned} == {"ground"}
 
 
 def test_a_road_may_follow_ground_steeper_than_its_grade():
@@ -124,6 +154,7 @@ def test_a_road_may_follow_ground_steeper_than_its_grade():
 def test_the_chain_is_what_the_solve_reads():
     net, sm, lw = _lay([_m("a", _line(0, 0, 200, 0))])
     ch = lw.chain(sm, 0)
-    assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "step"}
+    assert set(ch) == {"t", "w", "kmh", "pin", "xy", "ds", "glim", "R", "step"}
+    assert len(ch["kmh"]) == len(ch["pin"]) == len(sm)
     assert len(ch["t"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12

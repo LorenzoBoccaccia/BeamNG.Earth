@@ -490,3 +490,40 @@ def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
     slip = sm.of(1)
     d = sm.xy[slip][:, 1]
     assert np.abs(sol.z[slip] - whole.z[slip])[(d > 0.5) & (d <= 4.0)].max() < 0.05
+
+
+def test_a_tunnel_s_entries_hold_their_height():
+    # (#375, the user: "tunnel entry need to be pinned at height, moving them on height risk too much": a tube through
+    # a 20 m hill, its approaches on ground 10 m and 12 m, the entries where the terrain is)
+    ms = [_m("w", _line(-400, 0, -60, 0, 35)), _m("tube", _line(-60, 0, 60, 0, 13), "tunnel", level=-1.0),
+          _m("e", _line(60, 0, 400, 0, 35))]
+
+    def hill(xy):
+        x = xy[:, 0]
+        return np.where(np.abs(x) < 60.0, 30.0, np.where(x < 0, 10.0, 12.0))
+    net, sm, lw, pr, sol, got = _run(ms, hill)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    pinned = np.flatnonzero(np.isfinite(lw.pin))
+    assert len(pinned) >= 2
+    assert np.allclose(sol.z[pinned], lw.t[pinned], atol=1e-6)
+
+
+def test_bending_costs_by_speed_and_far_under_moving_the_ground():
+    # (#375: raising and bending the structure comes before moving the ground; the faster line bends least, as it
+    # moves least)
+    ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
+          _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
+    _net, _sm, _lw, pr = _pose(ms)
+    c, *_rest, n = solve.program(pr.chains, pr.couplings, pr.why)
+    slow = [dict(ch, kmh=np.full(len(ch["t"]), 30.0)) for ch in pr.chains]
+    fast = [dict(ch, kmh=np.full(len(ch["t"]), 120.0)) for ch in pr.chains]
+    cs, cf = solve.program(slow, pr.couplings, pr.why)[0], solve.program(fast, pr.couplings, pr.why)[0]
+    w = np.concatenate([ch["w"] for ch in pr.chains])
+    m = int((w > 0).sum())
+    vs, vf = cs[n + 2 * m:], cf[n + 2 * m:]
+    bend = vs != vf
+    assert bend.sum() > 0 and bend.sum() % 2 == 0
+    assert np.allclose(vf[bend] / vs[bend], (120.0 / 30.0) ** 2)
+    # (a sample's grade changing by 0.1 at 120 km/h costs under a tenth of the median sample moved a metre)
+    assert 0.1 * vf[bend].max() < 0.1 * np.median(w[w > 0])

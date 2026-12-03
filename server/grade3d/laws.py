@@ -51,7 +51,8 @@ EARTH_KINDS = ("ground", "rail")
 class Laws:
     """Per sample (N,): urban (a track's sample in a city, cities; False for roads); by the member it lies on (and its
     city): grade (its steepest), R (its vertical curve's least radius, m), kmh; t (its terrain), w (what a metre off it
-    costs; 0: nothing), glim (the grade allowed from it to the next sample of its path; 0 at a path's last)."""
+    costs; 0: nothing), glim (the grade allowed from it to the next sample of its path; 0 at a path's last), pin (the
+    height it is held at, a tunnel's entry; nan: free)."""
     grade: np.ndarray
     R: np.ndarray
     kmh: np.ndarray
@@ -59,14 +60,16 @@ class Laws:
     t: np.ndarray
     w: np.ndarray
     glim: np.ndarray
+    pin: np.ndarray = None
 
     def chain(self, samples, p):
-        """Path p's law as the solve reads it: t, w, xy (its samples' places), ds (m between its samples), glim (per
-        segment), R (per sample), step."""
+        """Path p's law as the solve reads it: t, w, kmh, pin, xy (its samples' places), ds (m between its samples),
+        glim (per segment), R (per sample), step."""
         sl = samples.of(p)
         ds = np.maximum(np.diff(samples.s[sl]), 1e-3)
-        return dict(t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=self.R[sl].copy(), step=float(samples.h[p]))
+        pin = np.full(sl.stop - sl.start, np.nan) if self.pin is None else self.pin[sl]
+        return dict(t=self.t[sl], w=self.w[sl], kmh=self.kmh[sl], pin=pin, xy=samples.xy[sl], ds=ds,
+                    glim=self.glim[sl][:len(ds)], R=self.R[sl].copy(), step=float(samples.h[p]))
 
 
 def road_length_near(network, xy, r=URBAN_R_M):
@@ -170,18 +173,74 @@ def law_of(m, urban=False):
     return grade, (rad if dr is None else max(rad, dr)), kmh
 
 
-def stacked(network, samples):
-    """bool (N,): the samples of a crossing at two layers, those its clearance holds (under or over the other's
-    carriageway: problem._reach) and STACK_M along their path past them."""
+def _crossed(network, samples, keep):
+    """bool (N,): the samples of the crossings at two layers keep(upper member, lower member) takes ("both" sides or
+    the "lower"'s; None: not this one), those its clearance holds (under or over the other's carriageway:
+    problem._reach) and STACK_M along their path past them."""
     out = np.zeros(len(samples), bool)
     for pa, ia, pb, ib, lay in samples.crossings:
         if lay.upper is None:
             continue
+        up, low = (lay.a, lay.b) if lay.upper == "a" else (lay.b, lay.a)
+        side = keep(network.members[up], network.members[low])
+        if not side:
+            continue
         for (p, i, m), (o, j, mo) in (((pa, ia, lay.a), (pb, ib, lay.b)), ((pb, ib, lay.b), (pa, ia, lay.a))):
+            if side == "lower" and m != low:
+                continue
             sl = samples.of(p)
             s = samples.s[sl]
             k = _problem._reach(samples, p, i, o, j, float(network.members[mo].half) + _problem.CLEAR_PAD_M)
             out[sl.start + np.flatnonzero((s >= s[k[0]] - STACK_M) & (s <= s[k[-1]] + STACK_M))] = True
+    return out
+
+
+def stacked(network, samples):
+    """bool (N,): the samples of a crossing at two layers of two earth lines (no structure in it: the map has two ground
+    roads, or a road and a track, one over the other), STACK_M past them: the heightmap has one height there and does
+    not say whose. They cost nothing. A structure in a crossing says whose: its earth line pays (#375)."""
+    return _crossed(network, samples,
+                    lambda up, low: "both" if up.kind in EARTH_KINDS and low.kind in EARTH_KINDS else None)
+
+
+def under_deck(network, samples):
+    """bool (N,): the samples of an earth line a deck crosses over (its clearance's reach, STACK_M past it), whose
+    terrain is read across from either side (bridged): the heightmap under a deck may be the deck's own (#375)."""
+    return _crossed(network, samples, lambda up, low: "lower" if up.kind in ("deck", "rail_deck")
+                    and low.kind in EARTH_KINDS else None)
+
+
+def bridged(samples, t, mask):
+    """t with each run of mask's samples along a path read across, linearly in s, from its samples either side (a run
+    at a path's end: from the one side); a path all in mask keeps its own."""
+    t = t.copy()
+    for p in range(len(samples.h)):
+        sl = samples.of(p)
+        m = mask[sl]
+        if not m.any() or m.all():
+            continue
+        s, tt = samples.s[sl], t[sl]
+        t[sl] = np.where(m, np.interp(s, s[~m], tt[~m]), tt)
+    return t
+
+
+def portals(network, samples):
+    """bool (N,): the samples a tunnel's entry is held at: an earth line's sample next to a tunnel's along its path, or
+    joined to a tunnel's (the user, #375: "tunnel entry need to be pinned at height, moving them on height risk too
+    much")."""
+    kind = np.array([m.kind for m in network.members], dtype=object)[samples.member]
+    tube, earth = kind == "tunnel", np.isin(kind, EARTH_KINDS)
+    out = np.zeros(len(samples), bool)
+    for p in range(len(samples.h)):
+        sl = samples.of(p)
+        tb = tube[sl]
+        out[sl] |= earth[sl] & (np.r_[tb[1:], False] | np.r_[False, tb[:-1]])
+    for pa, ia, pb, ib in samples.joins:
+        a = int(samples.off[pa]) + int(ia) % int(samples.off[pa + 1] - samples.off[pa])
+        b = int(samples.off[pb]) + int(ib) % int(samples.off[pb + 1] - samples.off[pb])
+        for x, y in ((a, b), (b, a)):
+            if earth[x] and tube[y]:
+                out[x] = True
     return out
 
 
@@ -197,6 +256,8 @@ def lay(network, samples, ground):
     for p in cities(network):           # (a track's city: where each of its samples is)
         urban[samples.of(p)] = city_at(network, p, samples.s[samples.of(p)])
     earth = np.isin(kind[samples.member], EARTH_KINDS) & ~stacked(network, samples)
+    t = bridged(samples, t, under_deck(network, samples) & earth)
+    pin = np.where(portals(network, samples), t, np.nan)
     for p, path in enumerate(network.paths):
         sl = samples.of(p)
         key = list(zip(samples.member[sl].tolist(), urban[sl].tolist()))
@@ -218,7 +279,7 @@ def lay(network, samples, ground):
         own = np.abs(g[i1] - g[i0]) / np.maximum(s[i1] - s[i0], 1e-3)
         seg = np.maximum(grade[sl][:-1], grade[sl][1:])
         glim[sl.start:sl.stop - 1] = np.maximum(seg, np.where(on[:-1] & on[1:], own, 0.0))
-    return Laws(grade, R, kmh, urban, t, w, glim)
+    return Laws(grade, R, kmh, urban, t, w, glim, pin)
 
 
 def summary(laws):
