@@ -481,7 +481,8 @@ def _merging_terrain(xy):
 def test_two_decks_merging_into_their_node_are_one_deck_s_pavement_while_their_lanes_overlap():
     # (#270: Gravelly Hill's M6 carriageways merging on their viaduct, held by nothing, stood 0.4-0.9 m apart for 50 m
     # side by side, and a truck in the lower one's lane struck the other's deck, their lanes overlapping; held by a
-    # cost, 0.48 m apart where the lean allowed 0.25: held, as a clearance is. Without it, 4.9 m past the lean here)
+    # cost, 0.48 m apart where the lean allowed 0.25; held to that lean, 0.21 m apart, a pitched truck struck the other:
+    # one height, held as a clearance is. Without it, 4.9 m apart here)
     net, sm, _lw, pr, sol, got = _run(_merging_decks(), _merging_terrain)
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     _held(got)

@@ -20,6 +20,8 @@ and the clearances), every coupling a constraint.
   ("pavement", k)): between two decks nothing is graded, so a metre past the lean is a step in the lanes, which a
   truck strikes (Gravelly Hill's M6 carriageways merging on their viaduct, 0.4-0.9 m apart for 50 m); like a
   clearance it is never bent, and where the decks' laws cannot hold it the block's contradiction names it.
+  (Unmerged, #270: held to the lean they still stood 0.21 m apart there and a pitched truck struck the other slab by
+  0.13 m; held at one height, Gravelly Hill's service decks had no answer and Boston's Bowker ramps steepened.)
 - A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve: its samples
   are too close for one."""
 from dataclasses import dataclass, field
@@ -180,9 +182,8 @@ def shared(network, samples, laws, couplings):
     (samples.PAVEMENTS: both on the ground, or both on decks, #270): a deck or a tunnel leaving the node is no ground
     road's pavement (its part is made to leave it: held to the road beside it, DC's Capitol Crossing motorway stayed at
     the street's level past its portal, its trench across a street, a 9.6 m step, #230). Two decks are one deck's
-    pavement as two ground roads are one ground's, held ("lean", the module doc): no grading leans between two slabs.
-    Gravelly Hill's merging M6 decks, held by a cost, kept 0.48 m of step where the lean allowed 0.25: a metre less
-    of it cost less than the approaches' earth."""
+    pavement as two ground roads are one ground's, held ("lean", the module doc): no grading leans between two slabs. Gravelly Hill's merging M6 decks, held by a cost, kept 0.48 m of step where the lean allowed
+    0.25: a metre less of it cost less than the approaches' earth."""
     from . import laws as _laws
     from . import samples as _samples
     if not samples.shared:
