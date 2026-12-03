@@ -158,3 +158,15 @@ def test_the_chain_is_what_the_solve_reads():
     assert len(ch["kmh"]) == len(ch["pin"]) == len(sm)
     assert len(ch["t"]) == len(ch["lo"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12
+
+
+def test_a_road_over_a_tunnel_costs_its_earthwork_against_its_terrain_read_across_the_tube():
+    # (#375, Vienna's S1 at Rautenweg: its links lie on the tube's roof, the heightmap 5 m lower in the tube's trench)
+    def trench(xy):
+        return 10.0 - np.where((np.abs(xy[:, 1]) <= 8.0) & (np.abs(xy[:, 0]) <= 60.0), 5.0, 0.0)
+    ms = [_m("w", _line(-300, 0, -60, 0)), _m("tube", _line(-60, 0, 60, 0, 13), "tunnel", level=-1.0),
+          _m("e", _line(60, 0, 300, 0)), _m("st", _line(0, -300, 0, 300, 61))]
+    net, sm, lw = _lay(ms, trench)
+    st = _p(net, "st")
+    assert np.all(lw.w[sm.of(st)] > 0.0)
+    assert np.allclose(lw.t[sm.of(st)], 10.0)
