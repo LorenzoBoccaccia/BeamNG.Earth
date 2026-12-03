@@ -132,7 +132,7 @@ def test_a_street_under_a_deck_costs_its_earthwork_against_its_terrain_read_acro
 
 
 def test_a_tunnel_s_entry_is_held_at_its_terrain():
-    # (#375, the user: "tunnel entry need to be pinned at height, moving them on height risk too much")
+    # (#375, the user: "entry height is where the tunnel begins and is pinned to terrain height")
     ms = [_m("w", _line(-300, 0, -50, 0, 26)), _m("tube", _line(-50, 0, 50, 0, 11), "tunnel", level=-1.0),
           _m("e", _line(50, 0, 300, 0, 26))]
     net, sm, lw = _lay(ms, lambda xy: 10.0 + 0.01 * xy[:, 0])
@@ -140,7 +140,7 @@ def test_a_tunnel_s_entry_is_held_at_its_terrain():
     assert len(pinned) >= 2
     assert np.all(np.abs(np.abs(sm.xy[pinned, 0]) - 50.0) <= 10.0 + 1e-6), sm.xy[pinned]
     assert np.allclose(lw.pin[pinned], lw.t[pinned])
-    assert {net.members[int(sm.member[i])].kind for i in pinned} == {"ground"}
+    assert {net.members[int(sm.member[i])].kind for i in pinned} == {"tunnel"}
 
 
 def test_a_road_may_follow_ground_steeper_than_its_grade():

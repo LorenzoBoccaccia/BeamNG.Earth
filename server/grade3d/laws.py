@@ -225,21 +225,22 @@ def bridged(samples, t, mask):
 
 
 def portals(network, samples):
-    """bool (N,): the samples a tunnel's entry is held at: an earth line's sample next to a tunnel's along its path, or
-    joined to a tunnel's (the user, #375: "tunnel entry need to be pinned at height, moving them on height risk too
-    much")."""
+    """bool (N,): the samples where a tunnel begins, held at their terrain (the user, #375: "entry height is where the
+    tunnel begins and is pinned to terrain height; we curve the road from there"): a tunnel's sample next to another
+    kind's along its path, or joined to one (a road on the ground, or an overpass running on into it: graded, the whole
+    of it, to the mouth)."""
     kind = np.array([m.kind for m in network.members], dtype=object)[samples.member]
-    tube, earth = kind == "tunnel", np.isin(kind, EARTH_KINDS)
+    tube = kind == "tunnel"
     out = np.zeros(len(samples), bool)
     for p in range(len(samples.h)):
         sl = samples.of(p)
         tb = tube[sl]
-        out[sl] |= earth[sl] & (np.r_[tb[1:], False] | np.r_[False, tb[:-1]])
+        out[sl] |= tb & (np.r_[~tb[1:], False] | np.r_[False, ~tb[:-1]])
     for pa, ia, pb, ib in samples.joins:
         a = int(samples.off[pa]) + int(ia) % int(samples.off[pa + 1] - samples.off[pa])
         b = int(samples.off[pb]) + int(ib) % int(samples.off[pb + 1] - samples.off[pb])
         for x, y in ((a, b), (b, a)):
-            if earth[x] and tube[y]:
+            if tube[x] and not tube[y]:
                 out[x] = True
     return out
 

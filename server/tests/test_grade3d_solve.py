@@ -527,3 +527,17 @@ def test_bending_costs_by_speed_and_far_under_moving_the_ground():
     assert np.allclose(vf[bend] / vs[bend], (120.0 / 30.0) ** 2)
     # (a sample's grade changing by 0.1 at 120 km/h costs under a tenth of the median sample moved a metre)
     assert 0.1 * vf[bend].max() < 0.1 * np.median(w[w > 0])
+
+
+def test_tunnel_entries_that_cannot_hold_are_named():
+    # (two tubes 12 m apart either side of a gully, their entries' terrain 17 m apart: Casagranda's, #375)
+    ms = [_m("w", _line(-400, 0, -66, 0, 30)), _m("t1", _line(-66, 0, -6, 0, 13), "tunnel", level=-1.0),
+          _m("gap", _line(-6, 0, 6, 0, 4)), _m("t2", _line(6, 0, 66, 0, 13), "tunnel", level=-1.0),
+          _m("e", _line(66, 0, 400, 0, 30))]
+
+    def gully(xy):
+        x = xy[:, 0]
+        return np.where(x < 0, 100.0, 83.0)
+    _net, _sm, _lw, pr = _pose(ms, gully)
+    names = solve.conflict(pr)
+    assert any(t.startswith("tunnel entries of") for t in names), names
