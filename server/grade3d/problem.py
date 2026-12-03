@@ -16,12 +16,11 @@ and the clearances), every coupling a constraint.
   pavement between them leaning that much); more is earth moved between the two, which costs as the earthwork does (
   "near": never a contradiction). So how far from the node each road is on the junction's ground depends on that grade
   and on how far the two move apart there. Not on a stretch where one passes over the other (a clearance of the two).
-  Two decks the map joins, side by side into their node, are one deck's pavement the same way, held (#270, "lean",
-  ("pavement", k)): between two decks nothing is graded, so a metre past the lean is a step in the lanes, which a
-  truck strikes (Gravelly Hill's M6 carriageways merging on their viaduct, 0.4-0.9 m apart for 50 m); like a
-  clearance it is never bent, and where the decks' laws cannot hold it the block's contradiction names it.
-  (Unmerged, #270: held to the lean they still stood 0.21 m apart there and a pitched truck struck the other slab by
-  0.13 m; held at one height, Gravelly Hill's service decks had no answer and Boston's Bowker ramps steepened.)
+  Two decks of one map level the map joins, side by side into their node, are one deck's pavement, held at one height
+  (#270, "lean" of 0, ("pavement", k)): between two slabs nothing is graded, so any difference is a step in the lanes,
+  which a truck strikes (Gravelly Hill's M6 carriageways merging on their viaduct, 0.4-0.9 m apart for 50 m; held to
+  the ground's lean, 0.21 m apart still, a pitched truck struck the other slab). Like a clearance it is never bent,
+  and where the decks' laws cannot hold it the block's contradiction names it.
 - A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve: its samples
   are too close for one."""
 from dataclasses import dataclass, field
@@ -179,11 +178,12 @@ def shared(network, samples, laws, couplings):
     share (their lanes' half widths less the distance between their lines), at the faster's speed (laws.REF_KMH's
     scale, as a sample's own earthwork). A stretch one of whose samples a clearance of the two paths holds (couplings: "ge") is
     left out whole: one passes over the other there, and the clearance holds them. Roads on one pavement only
-    (samples.PAVEMENTS: both on the ground, or both on decks, #270): a deck or a tunnel leaving the node is no ground
+    (samples.pavement: both on the ground, or both on decks of one map level, #270): a deck or a tunnel leaving the node is no ground
     road's pavement (its part is made to leave it: held to the road beside it, DC's Capitol Crossing motorway stayed at
     the street's level past its portal, its trench across a street, a 9.6 m step, #230). Two decks are one deck's
-    pavement as two ground roads are one ground's, held ("lean", the module doc): no grading leans between two slabs. Gravelly Hill's merging M6 decks, held by a cost, kept 0.48 m of step where the lean allowed
-    0.25: a metre less of it cost less than the approaches' earth."""
+    pavement as two ground roads are one ground's, held at one height ("lean" of 0, the module doc): no grading leans
+    between two slabs (Gravelly Hill's merging M6 decks, held by a cost, kept 0.48 m of step where the lean allowed 0.25:
+    a metre less of it cost less than the approaches' earth)."""
     from . import laws as _laws
     from . import samples as _samples
     if not samples.shared:
@@ -213,8 +213,8 @@ def shared(network, samples, laws, couplings):
         weight = span * wide * (kmh / _laws.REF_KMH) ** 2
         if weight <= 0:
             continue
-        if _samples.PAVEMENTS[k] == "deck":
-            out.append(((pa, ia, pb, jb, "lean", JUNCTION_GRADE * d, float(t)), c))
+        if k != _samples.GROUND:
+            out.append(((pa, ia, pb, jb, "lean", 0.0, float(t)), c))
         else:
             out.append(((pa, ia, pb, jb, "near", JUNCTION_GRADE * d, float(weight), float(t)), c))
     return out

@@ -491,8 +491,18 @@ def test_two_decks_merging_into_their_node_are_one_deck_s_pavement_while_their_l
     assert rows and not _ground_rows(pr)
     assert {(c[0], c[2]) for c in rows} >= {(net.at[key.index("a")][0], net.at[key.index("b")][0])}
     for pa, ia, pb, jb, _k, lean, t in rows:
+        assert lean == 0.0
         zb = (1 - t) * sol.z[sm.of(pb)][jb] + t * sol.z[sm.of(pb)][min(jb + 1, sm.of(pb).stop - sm.of(pb).start - 1)]
-        assert abs(sol.z[sm.of(pa)][ia] - zb) <= lean + 1e-6, (sm.xy[sm.of(pa)][ia], sol.z[sm.of(pa)][ia], zb, lean)
+        assert abs(sol.z[sm.of(pa)][ia] - zb) <= 1e-6, (sm.xy[sm.of(pa)][ia], sol.z[sm.of(pa)][ia], zb)
+
+
+def test_decks_of_two_map_levels_are_never_one_pavement():
+    # (#270: Gravelly Hill's car park, its level 1 and level 2 decks and the ramps between them 0.9 m apart in plan:
+    # held at one height they contradicted the clearance of one level over the other, and the block had no answer)
+    ms = _merging_decks()
+    ms[3] = ms[3]._replace(level=2.0)
+    _net, _sm, _lw, pr = _pose(ms, _merging_terrain)
+    assert not _ground_rows(pr, "pavement")
 
 
 def test_two_decks_pavement_is_held_in_blocks_and_named_when_it_cannot_hold():

@@ -174,12 +174,18 @@ def _foot(sm, pid, a, b):
     return j, t, d
 
 
-PAVEMENTS = ("ground", "deck")     # the kinds two roads share one pavement on into their node (shared_ground)
+GROUND = 0      # pavement(): the ground's; a deck's is above it, a tunnel's or a track's -1
 
 
 def pavement(network):
-    """(members,) int: the index in PAVEMENTS of each member's kind, -1 for any other (a tunnel, a track)."""
-    return np.array([PAVEMENTS.index(m.kind) if m.kind in PAVEMENTS else -1 for m in network.members], np.int64)
+    """(members,) int: the pavement each member is on, the one two roads share into their node (shared_ground): GROUND
+    for a road on the ground, one of its own for the decks of each map level (1 + the level's rank among the decks'),
+    -1 for any other (a tunnel, a track). The decks of two levels are never one pavement: the map stacks them (#270:
+    Gravelly Hill's car park, its level 1 and level 2 decks and the ramps between them 0.9 m apart in plan, held at one
+    height, contradicted the clearance of one level over the other)."""
+    lv = sorted({float(m.level) for m in network.members if m.kind == "deck"})
+    return np.array([GROUND if m.kind == "ground" else 1 + lv.index(float(m.level)) if m.kind == "deck" else -1
+                     for m in network.members], np.int64)
 
 
 def shared_ground(network, sm):
@@ -195,7 +201,7 @@ def shared_ground(network, sm):
     its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it, the bridges it climbs to 0.6 g steeper.
     Only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging: its number
     is the row's last): two roads merely passing near each other are not one junction. And on one pavement all the way
-    into that join, the node too (pavement: both on the ground, or both on decks): the ground past a deck or a tunnel
+    into that join, the node too (pavement: both on the ground, or both on decks of one map level): the ground past a deck or a tunnel
     is not its node's (two decks meeting at one node at Prague, their ground approaches side by side 35 m before it,
     were held to each other at their abutments), nor is a deck or a tunnel leaving a node a ground road's pavement
     (problem.shared: DC's Capitol Crossing). Two decks the map joins are one deck's pavement into their node as two
