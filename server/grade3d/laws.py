@@ -218,27 +218,6 @@ def stacked(network, samples):
                     else "upper" if up.kind in EARTH_KINDS and low.kind == "tunnel" else None)
 
 
-def under_deck(network, samples):
-    """bool (N,): the samples of an earth line a deck crosses over (its clearance's reach, STACK_M past it), whose
-    terrain is read across from either side (bridged): the heightmap under a deck may be the deck's own (#375)."""
-    return _crossed(network, samples, lambda up, low: "lower" if up.kind in ("deck", "rail_deck")
-                    and low.kind in EARTH_KINDS else None)
-
-
-def bridged(samples, t, mask):
-    """t with each run of mask's samples along a path read across, linearly in s, from its samples either side (a run
-    at a path's end: from the one side); a path all in mask keeps its own."""
-    t = t.copy()
-    for p in range(len(samples.h)):
-        sl = samples.of(p)
-        m = mask[sl]
-        if not m.any() or m.all():
-            continue
-        s, tt = samples.s[sl], t[sl]
-        t[sl] = np.where(m, np.interp(s, s[~m], tt[~m]), tt)
-    return t
-
-
 def portals(network, samples):
     """bool (N,): the samples where a tunnel begins, held at their terrain (the user, #375: "entry height is where the
     tunnel begins and is pinned to terrain height; we curve the road from there"): a tunnel's sample next to another
@@ -273,7 +252,6 @@ def lay(network, samples, ground, shore=None):
     for p in cities(network):           # (a track's city: where each of its samples is)
         urban[samples.of(p)] = city_at(network, p, samples.s[samples.of(p)])
     earth = np.isin(kind[samples.member], EARTH_KINDS) & ~stacked(network, samples)
-    t = bridged(samples, t, under_deck(network, samples) & earth)
     pin = np.where(portals(network, samples), t, np.nan)
     for p, path in enumerate(network.paths):
         sl = samples.of(p)

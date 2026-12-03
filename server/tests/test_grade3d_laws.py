@@ -118,15 +118,13 @@ def _deck_over_street(elev=None):
     return _lay(ms, elev)
 
 
-def test_a_street_under_a_deck_costs_its_earthwork_against_its_terrain_read_across_the_deck():
+def test_a_street_under_a_deck_costs_its_earthwork_against_its_terrain():
     # (#375, the user: moving the ground costs more than moving the overpass. Boston's Bowker merge cut the primaries
-    # under it 2.8 m, free there; the heightmap under a deck may be the deck's own: a surface model's 8 m hump)
-    def hump(xy):
-        return 10.0 + np.where((np.abs(xy[:, 0]) <= 60.0) & (np.abs(xy[:, 1]) <= 6.0), 8.0, 0.0)
-    net, sm, lw = _deck_over_street(hump)
+    # under it 2.8 m, free there)
+    net, sm, lw = _deck_over_street(lambda xy: 10.0 + 0.01 * xy[:, 1])
     st = _p(net, "st")
     assert np.all(lw.w[sm.of(st)] > 0.0)
-    assert np.allclose(lw.t[sm.of(st)], 10.0)
+    assert np.allclose(lw.t[sm.of(st)], 10.0 + 0.01 * sm.xy[sm.of(st), 1])
     deck = [str(m.key) for m in net.members].index("deck")
     assert np.all(lw.w[sm.member == deck] == 0.0)          # (the deck's height is free)
 
