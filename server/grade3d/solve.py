@@ -39,9 +39,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import linprog
 
-TIE = 1.0e-3                # of the median sample's cost: per m of path and unit of grade change, at REF_KMH (the
-#                             curvature's cost, by speed as the earthwork's: far under a metre of ground moved, #375)
-REF_KMH = 50.0              # (laws.REF_KMH)
+TIE = 1.0e-3                # of the median sample's cost: per m of path and unit of grade change
 TIE_FREE = 1.0e-6           # of the median sample's cost: per m a free piece's mean height lies off its ground's (_free)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
@@ -144,7 +142,7 @@ def program(chains, couplings, why):
     cost = np.flatnonzero(w > 0)
     m = len(cost)
     # (the curves' samples: every inner sample of a path whose member has a vertical curve, at its member's radius)
-    mid, a_ds, b_ds, rad, p_of, spd = [], [], [], [], [], []
+    mid, a_ds, b_ds, rad, p_of = [], [], [], [], []
     for p, c in enumerate(chains):
         k = len(c["t"])
         if k < 3:
@@ -159,14 +157,11 @@ def program(chains, couplings, why):
         b_ds.append(ds[1:][on])
         rad.append(r[on])
         p_of.append(np.full(len(on), p))
-        kmh = np.asarray(c.get("kmh", np.full(k, REF_KMH)), np.float64)[1:-1][on]
-        spd.append(np.where(kmh > 0, kmh, REF_KMH))
     mid = np.concatenate(mid) if mid else np.zeros(0, np.int64)
     a_ds = np.concatenate(a_ds) if a_ds else np.zeros(0)
     b_ds = np.concatenate(b_ds) if b_ds else np.zeros(0)
     rad = np.concatenate(rad) if rad else np.zeros(0)
     p_of = np.concatenate(p_of) if p_of else np.zeros(0, np.int64)
-    spd = np.concatenate(spd) if spd else np.zeros(0)
     kv = len(mid)
     free = _free(couplings, off, ab, n, w)
     P0, Q0 = n, n + m
@@ -227,7 +222,7 @@ def program(chains, couplings, why):
     A, b = rows.matrix(ncol)
     A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
     unit = float(np.median(w[cost])) if m else 1.0
-    tie = TIE * unit * (a_ds + b_ds) / 2.0 * (spd / REF_KMH) ** 2
+    tie = TIE * unit * (a_ds + b_ds) / 2.0
     c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit),
               [float(couplings[k][6]) for k in near]]
     # (a sample's floor, laws.lay's lo: the sea's, by its terrain; -inf none)
@@ -514,7 +509,7 @@ def _chains_of(problem, b):
     chains = []
     for p, a, e in b.runs:
         ch = dict(problem.chains[p])
-        for key in ("t", "w", "xy", "R", "lo", "kmh", "pin"):
+        for key in ("t", "w", "xy", "R", "lo", "pin"):
             if key in ch:
                 ch[key] = np.asarray(ch[key])[a:e + 1]
         for key in ("ds", "glim"):

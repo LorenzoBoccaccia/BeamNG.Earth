@@ -12,9 +12,10 @@ both its samples lie on the terrain, is allowed there.
 
 Per sample, its earthwork: the terrain it lies on (its smoothed ground) and what a metre off it costs, its length times
 its carriageway's width times (its speed / REF_KMH)^2, so the faster line moves least. A deck, a rail deck and a tunnel
-cost nothing: they span or bore. Nor does a sample where two lines are stacked (a crossing at two layers, STACK_M along
-each either side): the heightmap has one height there and does not say whose, the square over a tunnel's trough or the
-trough under the square.
+cost nothing: they span or bore. Nor does a sample where two earth lines are stacked (a crossing at two layers with no
+structure, STACK_M along each either side): the heightmap has one height there and does not say whose. Nor a line on a
+tunnel's cover: the cover is the tunnel's (the square over a tunnel's trough). A road under a deck pays against its
+heightmap: moving the ground costs more than moving the overpass, which raises and bends first (the user, #375).
 
 Per sample, its floor: a road or a track on the ground by the sea is never under it. The sea's WaterBlock tiles flood
 their whole square, and the tiles keep a square whole where it is mostly sea: seatiles splits the tiles away from a road
@@ -76,12 +77,12 @@ class Laws:
     pin: np.ndarray = None
 
     def chain(self, samples, p):
-        """Path p's law as the solve reads it: t, w, kmh, pin, xy (its samples' places), ds (m between its samples),
-        glim (per segment), R (per sample), lo (per sample), step."""
+        """Path p's law as the solve reads it: t, w, pin, xy (its samples' places), ds (m between its samples), glim (per
+        segment), R (per sample), lo (per sample), step."""
         sl = samples.of(p)
         ds = np.maximum(np.diff(samples.s[sl]), 1e-3)
         pin = np.full(sl.stop - sl.start, np.nan) if self.pin is None else self.pin[sl]
-        return dict(t=self.t[sl], w=self.w[sl], kmh=self.kmh[sl], pin=pin, xy=samples.xy[sl], ds=ds,
+        return dict(t=self.t[sl], w=self.w[sl], pin=pin, xy=samples.xy[sl], ds=ds,
                     glim=self.glim[sl][:len(ds)], R=self.R[sl].copy(), lo=self.lo[sl], step=float(samples.h[p]))
 
 

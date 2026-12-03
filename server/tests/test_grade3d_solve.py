@@ -509,24 +509,18 @@ def test_a_tunnel_s_entries_hold_their_height():
     assert np.allclose(sol.z[pinned], lw.t[pinned], atol=1e-6)
 
 
-def test_bending_costs_by_speed_and_far_under_moving_the_ground():
-    # (#375: raising and bending the structure comes before moving the ground; the faster line bends least, as it
-    # moves least)
+def test_bending_costs_far_under_moving_the_ground():
+    # (#375: raising and bending the structure comes before moving the ground)
     ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
           _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
     _net, _sm, _lw, pr = _pose(ms)
     c, *_rest, n = solve.program(pr.chains, pr.couplings, pr.why)
-    slow = [dict(ch, kmh=np.full(len(ch["t"]), 30.0)) for ch in pr.chains]
-    fast = [dict(ch, kmh=np.full(len(ch["t"]), 120.0)) for ch in pr.chains]
-    cs, cf = solve.program(slow, pr.couplings, pr.why)[0], solve.program(fast, pr.couplings, pr.why)[0]
     w = np.concatenate([ch["w"] for ch in pr.chains])
     m = int((w > 0).sum())
-    vs, vf = cs[n + 2 * m:], cf[n + 2 * m:]
-    bend = vs != vf
-    assert bend.sum() > 0 and bend.sum() % 2 == 0
-    assert np.allclose(vf[bend] / vs[bend], (120.0 / 30.0) ** 2)
-    # (a sample's grade changing by 0.1 at 120 km/h costs under a tenth of the median sample moved a metre)
-    assert 0.1 * vf[bend].max() < 0.1 * np.median(w[w > 0])
+    bend = c[n + 2 * m:]
+    bend = bend[bend > 0]
+    # (a sample's grade changing by 0.1 costs under a tenth of the median sample moved a metre)
+    assert len(bend) and 0.1 * bend.max() < 0.1 * np.median(w[w > 0])
 
 
 def test_tunnel_entries_that_cannot_hold_are_named():
