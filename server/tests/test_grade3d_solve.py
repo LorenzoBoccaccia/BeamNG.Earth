@@ -492,23 +492,6 @@ def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
     assert np.abs(sol.z[slip] - whole.z[slip])[(d > 0.5) & (d <= 4.0)].max() < 0.05
 
 
-def test_a_tunnel_s_entries_hold_their_height():
-    # (#375, the user: "tunnel entry need to be pinned at height, moving them on height risk too much": a tube through
-    # a 20 m hill, its approaches on ground 10 m and 12 m, the entries where the terrain is)
-    ms = [_m("w", _line(-400, 0, -60, 0, 35)), _m("tube", _line(-60, 0, 60, 0, 13), "tunnel", level=-1.0),
-          _m("e", _line(60, 0, 400, 0, 35))]
-
-    def hill(xy):
-        x = xy[:, 0]
-        return np.where(np.abs(x) < 60.0, 30.0, np.where(x < 0, 10.0, 12.0))
-    net, sm, lw, pr, sol, got = _run(ms, hill)
-    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
-    _held(got)
-    pinned = np.flatnonzero(np.isfinite(lw.pin))
-    assert len(pinned) >= 2
-    assert np.allclose(sol.z[pinned], lw.t[pinned], atol=1e-6)
-
-
 def test_bending_costs_far_under_moving_the_ground():
     # (#375: raising and bending the structure comes before moving the ground)
     ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
@@ -521,20 +504,6 @@ def test_bending_costs_far_under_moving_the_ground():
     bend = bend[bend > 0]
     # (a sample's grade changing by 0.1 costs under a tenth of the median sample moved a metre)
     assert len(bend) and 0.1 * bend.max() < 0.1 * np.median(w[w > 0])
-
-
-def test_tunnel_entries_that_cannot_hold_are_named():
-    # (two tubes 12 m apart either side of a gully, their entries' terrain 17 m apart: Casagranda's, #375)
-    ms = [_m("w", _line(-400, 0, -66, 0, 30)), _m("t1", _line(-66, 0, -6, 0, 13), "tunnel", level=-1.0),
-          _m("gap", _line(-6, 0, 6, 0, 4)), _m("t2", _line(6, 0, 66, 0, 13), "tunnel", level=-1.0),
-          _m("e", _line(66, 0, 400, 0, 30))]
-
-    def gully(xy):
-        x = xy[:, 0]
-        return np.where(x < 0, 100.0, 83.0)
-    _net, _sm, _lw, pr = _pose(ms, gully)
-    names = solve.conflict(pr)
-    assert any(t.startswith("tunnel entries of") for t in names), names
 
 
 def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():

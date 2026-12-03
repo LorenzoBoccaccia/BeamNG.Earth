@@ -129,18 +129,6 @@ def test_a_street_under_a_deck_costs_its_earthwork_against_its_terrain():
     assert np.all(lw.w[sm.member == deck] == 0.0)          # (the deck's height is free)
 
 
-def test_a_tunnel_s_entry_is_held_at_its_terrain():
-    # (#375, the user: "entry height is where the tunnel begins and is pinned to terrain height")
-    ms = [_m("w", _line(-300, 0, -50, 0, 26)), _m("tube", _line(-50, 0, 50, 0, 11), "tunnel", level=-1.0),
-          _m("e", _line(50, 0, 300, 0, 26))]
-    net, sm, lw = _lay(ms, lambda xy: 10.0 + 0.01 * xy[:, 0])
-    pinned = np.flatnonzero(np.isfinite(lw.pin))
-    assert len(pinned) >= 2
-    assert np.all(np.abs(np.abs(sm.xy[pinned, 0]) - 50.0) <= 10.0 + 1e-6), sm.xy[pinned]
-    assert np.allclose(lw.pin[pinned], lw.t[pinned])
-    assert {net.members[int(sm.member[i])].kind for i in pinned} == {"tunnel"}
-
-
 def test_a_road_may_follow_ground_steeper_than_its_grade():
     net, sm, lw = _lay([_m("a", _line(0, 0, 400, 0, 41), cls="motorway", kmh=110)],
                        lambda xy: 10.0 + 0.2 * xy[:, 0])                   # (a 20 % slope under a motorway)
@@ -152,8 +140,7 @@ def test_a_road_may_follow_ground_steeper_than_its_grade():
 def test_the_chain_is_what_the_solve_reads():
     net, sm, lw = _lay([_m("a", _line(0, 0, 200, 0))])
     ch = lw.chain(sm, 0)
-    assert set(ch) == {"t", "w", "pin", "xy", "ds", "glim", "R", "lo", "step"}
-    assert len(ch["pin"]) == len(sm)
+    assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "lo", "step"}
     assert len(ch["t"]) == len(ch["lo"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12
 

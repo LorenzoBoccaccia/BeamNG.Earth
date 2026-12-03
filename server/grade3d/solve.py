@@ -211,14 +211,6 @@ def program(chains, couplings, why):
         allow = np.array([float(couplings[k][5]) for k in near])
         rows.add([ab[g, 0], j0, j1, E], [1.0, -(1.0 - tt), -tt, -1.0], allow, ("earth",))
         rows.add([ab[g, 0], j0, j1, E], [-1.0, 1.0 - tt, tt, -1.0], allow, ("earth",))
-    pin = np.concatenate([np.asarray(c_.get("pin", np.full(len(c_["t"]), np.nan)), np.float64) for c_ in chains]) \
-        if chains else np.zeros(0)
-    held = np.flatnonzero(np.isfinite(pin))
-    if len(held):
-        # (a tunnel's entry at its terrain, laws.portals: two rows, the path's own group, named when it cannot hold)
-        p_at = np.searchsorted(off, held, side="right") - 1
-        rows.add([held], [1.0], pin[held], [("portal", int(p)) for p in p_at])
-        rows.add([held], [-1.0], -pin[held], [("portal", int(p)) for p in p_at])
     A, b = rows.matrix(ncol)
     A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
     unit = float(np.median(w[cost])) if m else 1.0
@@ -314,13 +306,6 @@ def _named(chains, couplings, why, names, core):
             pa, ia, pb, ib, _kind, need = couplings[k][:6]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
             out.append("clearance %.2f m at (%.1f, %.1f): [%s] over [%s]" % (need, q[0], q[1], names[pa], names[pb]))
-        elif g[0] == "portal":
-            c = chains[g[1]]
-            pin = np.asarray(c["pin"], np.float64)
-            at = np.flatnonzero(np.isfinite(pin))
-            xy = np.asarray(c["xy"])[at]
-            out.append("tunnel entries of [%s] at their terrain: %s" % (names[g[1]], ", ".join(
-                "%.2f m at (%.1f, %.1f)" % (pin[i], q[0], q[1]) for i, q in zip(at.tolist(), xy))))
         else:
             c = chains[g[1]]
             xy = np.asarray(c["xy"])
@@ -509,9 +494,8 @@ def _chains_of(problem, b):
     chains = []
     for p, a, e in b.runs:
         ch = dict(problem.chains[p])
-        for key in ("t", "w", "xy", "R", "lo", "pin"):
-            if key in ch:
-                ch[key] = np.asarray(ch[key])[a:e + 1]
+        for key in ("t", "w", "xy", "R", "lo"):
+            ch[key] = np.asarray(ch[key])[a:e + 1]
         for key in ("ds", "glim"):
             ch[key] = np.asarray(ch[key])[a:e]
         chains.append(ch)

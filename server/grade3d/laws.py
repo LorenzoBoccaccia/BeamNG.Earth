@@ -64,8 +64,7 @@ class Laws:
     """Per sample (N,): urban (a track's sample in a city, cities; False for roads); by the member it lies on (and its
     city): grade (its steepest), R (its vertical curve's least radius, m), kmh; t (its terrain), w (what a metre off it
     costs; 0: nothing), glim (the grade allowed from it to the next sample of its path; 0 at a path's last), lo (the
-    least height it may have, the sea's floor; -inf: none), pin (the height it is held at, a tunnel's entry; nan:
-    free)."""
+    least height it may have, the sea's floor; -inf: none)."""
     grade: np.ndarray
     R: np.ndarray
     kmh: np.ndarray
@@ -74,16 +73,14 @@ class Laws:
     w: np.ndarray
     glim: np.ndarray
     lo: np.ndarray
-    pin: np.ndarray = None
 
     def chain(self, samples, p):
-        """Path p's law as the solve reads it: t, w, pin, xy (its samples' places), ds (m between its samples), glim (per
+        """Path p's law as the solve reads it: t, w, xy (its samples' places), ds (m between its samples), glim (per
         segment), R (per sample), lo (per sample), step."""
         sl = samples.of(p)
         ds = np.maximum(np.diff(samples.s[sl]), 1e-3)
-        pin = np.full(sl.stop - sl.start, np.nan) if self.pin is None else self.pin[sl]
-        return dict(t=self.t[sl], w=self.w[sl], pin=pin, xy=samples.xy[sl], ds=ds,
-                    glim=self.glim[sl][:len(ds)], R=self.R[sl].copy(), lo=self.lo[sl], step=float(samples.h[p]))
+        return dict(t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
+                    R=self.R[sl].copy(), lo=self.lo[sl], step=float(samples.h[p]))
 
 
 def road_length_near(network, xy, r=URBAN_R_M):
@@ -219,27 +216,6 @@ def stacked(network, samples):
                     else "upper" if up.kind in EARTH_KINDS and low.kind == "tunnel" else None)
 
 
-def portals(network, samples):
-    """bool (N,): the samples where a tunnel begins, held at their terrain (the user, #375: "entry height is where the
-    tunnel begins and is pinned to terrain height; we curve the road from there"): a tunnel's sample next to another
-    kind's along its path, or joined to one (a road on the ground, or an overpass running on into it: graded, the whole
-    of it, to the mouth)."""
-    kind = np.array([m.kind for m in network.members], dtype=object)[samples.member]
-    tube = kind == "tunnel"
-    out = np.zeros(len(samples), bool)
-    for p in range(len(samples.h)):
-        sl = samples.of(p)
-        tb = tube[sl]
-        out[sl] |= tb & (np.r_[~tb[1:], False] | np.r_[False, ~tb[:-1]])
-    for pa, ia, pb, ib in samples.joins:
-        a = int(samples.off[pa]) + int(ia) % int(samples.off[pa + 1] - samples.off[pa])
-        b = int(samples.off[pb]) + int(ib) % int(samples.off[pb + 1] - samples.off[pb])
-        for x, y in ((a, b), (b, a)):
-            if tube[x] and not tube[y]:
-                out[x] = True
-    return out
-
-
 def lay(network, samples, ground, shore=None):
     """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4); shore (N,)
     bool: the samples by the sea (region.shore; None: none)."""
@@ -253,7 +229,6 @@ def lay(network, samples, ground, shore=None):
     for p in cities(network):           # (a track's city: where each of its samples is)
         urban[samples.of(p)] = city_at(network, p, samples.s[samples.of(p)])
     earth = np.isin(kind[samples.member], EARTH_KINDS) & ~stacked(network, samples)
-    pin = np.where(portals(network, samples), t, np.nan)
     for p, path in enumerate(network.paths):
         sl = samples.of(p)
         key = list(zip(samples.member[sl].tolist(), urban[sl].tolist()))
@@ -280,7 +255,7 @@ def lay(network, samples, ground, shore=None):
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
     dry &= np.zeros(N, bool) if shore is None else np.asarray(shore, bool)
     lo[dry] = np.minimum(t[dry], _seatiles.SEA_E + _grading.UNDER_SEA_M)
-    return Laws(grade, R, kmh, urban, t, w, glim, lo, pin)
+    return Laws(grade, R, kmh, urban, t, w, glim, lo)
 
 
 def summary(laws):
