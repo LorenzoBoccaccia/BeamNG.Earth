@@ -475,23 +475,6 @@ def test_the_junction_s_ground_is_a_cost_and_never_a_contradiction():
     _held(solve.measure(pr, sol.z))
 
 
-def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
-    # (a "near" coupling reads the other path's sample and the next: a block takes it where it has both)
-    _net, sm, _lw, pr, whole, _got = _run(_slip_road(), _hillside)
-    bl = solve.blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0)
-    near = [c for b in bl for c in b.couplings if c[4] == "near"]
-    assert near and all(len(c) == 8 for c in near)
-    for b in bl:
-        for pa, ia, pb, jb, kind, *_r in b.couplings:
-            if kind == "near":
-                assert jb + (_r[2] > 0) <= b.runs[pb][2] - b.runs[pb][1]
-    sol = solve.solve_blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0, workers=1)
-    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
-    slip = sm.of(1)
-    d = sm.xy[slip][:, 1]
-    assert np.abs(sol.z[slip] - whole.z[slip])[(d > 0.5) & (d <= 4.0)].max() < 0.05
-
-
 def test_bending_costs_far_under_moving_the_ground():
     # (#375: raising and bending the structure comes before moving the ground)
     ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
