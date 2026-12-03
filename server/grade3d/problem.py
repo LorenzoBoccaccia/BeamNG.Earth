@@ -16,6 +16,10 @@ and the clearances), every coupling a constraint.
   pavement between them leaning that much); more is earth moved between the two, which costs as the earthwork does (
   "near": never a contradiction). So how far from the node each road is on the junction's ground depends on that grade
   and on how far the two move apart there. Not on a stretch where one passes over the other (a clearance of the two).
+  Two decks the map joins, side by side into their node, are one deck's pavement the same way, held (#270, "lean",
+  ("pavement", k)): between two decks nothing is graded, so a metre past the lean is a step in the lanes, which a
+  truck strikes (Gravelly Hill's M6 carriageways merging on their viaduct, 0.4-0.9 m apart for 50 m); like a
+  clearance it is never bent, and where the decks' laws cannot hold it the block's contradiction names it.
 - A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve: its samples
   are too close for one."""
 from dataclasses import dataclass, field
@@ -34,9 +38,10 @@ class Problem:
     """chains: [dict] one per path (laws.chain); couplings: [(chain a, sample i, chain b, sample j, kind, value)], kind
     "eq" (z_a = z_b) or "ge" (z_a - z_b >= value), or (chain a, sample i, chain b, sample j, "near", value, weight, t):
     |z_a - z_b's between its samples j and j + 1 at t of the way| is at most value for nothing, each metre more costing
-    weight (the junctions' ground); why: [(what, index)] one per coupling: ("join", k) of samples.joins, ("clear", k) of
-    samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b, ("ground", k) of
-    samples.shared; names: one per path, what it is made of (a contradiction is named by them)."""
+    weight (the junctions' ground), or (chain a, sample i, chain b, sample j, "lean", value, t): the same held (two
+    decks' one pavement); why: [(what, index)] one per coupling: ("join", k) of samples.joins, ("clear", k) of
+    samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b, ("ground", k) and ("pavement",
+    k) of samples.shared; names: one per path, what it is made of (a contradiction is named by them)."""
     chains: list
     couplings: list = field(default_factory=list)
     why: list = field(default_factory=list)
@@ -162,7 +167,7 @@ def pose(network, samples, laws):
         (pu, iu), (pl, il) = ((pa, ia), (pb, ib)) if lay.upper == "a" else ((pb, ib), (pa, ia))
         add((pu, iu, pl, il, "ge", float(lay.need)), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     for k, (c, w) in enumerate(shared(network, samples, laws, pr.couplings)):
-        add(c, ("ground", k))
+        add(c, ("pavement" if c[4] == "lean" else "ground", k))
     return pr
 
 
@@ -171,13 +176,18 @@ def shared(network, samples, laws, couplings):
     earth between the two roads there, the metres of path the sample stands for times the width their travel lanes
     share (their lanes' half widths less the distance between their lines), at the faster's speed (laws.REF_KMH's
     scale, as a sample's own earthwork). A stretch one of whose samples a clearance of the two paths holds (couplings: "ge") is
-    left out whole: one passes over the other there, and the clearance holds them. Roads on the ground only: a deck
-    or a tunnel leaving the node is no ground (its part is made to leave it: held to the road beside it, DC's Capitol
-    Crossing motorway stayed at the street's level past its portal, its trench across a street, a 9.6 m step, #230)."""
+    left out whole: one passes over the other there, and the clearance holds them. Roads on one pavement only
+    (samples.PAVEMENTS: both on the ground, or both on decks, #270): a deck or a tunnel leaving the node is no ground
+    road's pavement (its part is made to leave it: held to the road beside it, DC's Capitol Crossing motorway stayed at
+    the street's level past its portal, its trench across a street, a 9.6 m step, #230). Two decks are one deck's
+    pavement as two ground roads are one ground's, held ("lean", the module doc): no grading leans between two slabs.
+    Gravelly Hill's merging M6 decks, held by a cost, kept 0.48 m of step where the lean allowed 0.25: a metre less
+    of it cost less than the approaches' earth."""
     from . import laws as _laws
+    from . import samples as _samples
     if not samples.shared:
         return []
-    ground = np.array([m.kind == "ground" for m in network.members])
+    pave = _samples.pavement(network)
     held = set()
     for pa, ia, pb, ib, kind, *_r in couplings:
         if kind == "ge":
@@ -191,14 +201,19 @@ def shared(network, samples, laws, couplings):
         if c in stacked:
             continue
         sa, sb = samples.of(pa), samples.of(pb)
-        if not (ground[samples.member[sa][ia]] and ground[samples.member[sb][jb]]
-                and ground[samples.member[sb][min(sb.stop - sb.start - 1, jb + 1)]]):
+        k = int(pave[samples.member[sa][ia]])
+        if k < 0 or int(pave[samples.member[sb][jb]]) != k \
+                or int(pave[samples.member[sb][min(sb.stop - sb.start - 1, jb + 1)]]) != k:
             continue
         s = samples.s[sa]
         span = (s[min(len(s) - 1, ia + 1)] - s[max(0, ia - 1)]) / 2.0
         wide = max(0.0, float(lane[samples.member[sa][ia]] + lane[samples.member[sb][jb]]) - d)
         kmh = max(float(laws.kmh[sa][ia]), float(laws.kmh[sb][jb]))
         weight = span * wide * (kmh / _laws.REF_KMH) ** 2
-        if weight > 0:
+        if weight <= 0:
+            continue
+        if _samples.PAVEMENTS[k] == "deck":
+            out.append(((pa, ia, pb, jb, "lean", JUNCTION_GRADE * d, float(t)), c))
+        else:
             out.append(((pa, ia, pb, jb, "near", JUNCTION_GRADE * d, float(weight), float(t)), c))
     return out

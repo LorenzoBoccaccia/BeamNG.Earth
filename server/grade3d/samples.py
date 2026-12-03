@@ -174,6 +174,14 @@ def _foot(sm, pid, a, b):
     return j, t, d
 
 
+PAVEMENTS = ("ground", "deck")     # the kinds two roads share one pavement on into their node (shared_ground)
+
+
+def pavement(network):
+    """(members,) int: the index in PAVEMENTS of each member's kind, -1 for any other (a tunnel, a track)."""
+    return np.array([PAVEMENTS.index(m.kind) if m.kind in PAVEMENTS else -1 for m in network.members], np.int64)
+
+
 def shared_ground(network, sm):
     """[(path a, sample a, path b, sample j, t, d, stretch)]: the junctions' ground (#230, the user: "road leading to
     junctions should not be fixed separatedly we should expand junction ground road grading, up to a distance variable
@@ -186,28 +194,37 @@ def shared_ground(network, sm):
     slip road's graded core is 16 m wide at Boston's Storrow Drive for 2.4 m of lanes, and the trunk at the foot of
     its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it, the bridges it climbs to 0.6 g steeper.
     Only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging: its number
-    is the row's last): two roads merely passing near each other are not one junction. And on the ground all the way
-    into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two decks
-    meeting at one node at Prague, their ground approaches side by side 35 m before it, were held to each other at
-    their abutments). Which of them hold (not where one passes over the other) is the problem's (problem.pose)."""
+    is the row's last): two roads merely passing near each other are not one junction. And on one pavement all the way
+    into that join, the node too (pavement: both on the ground, or both on decks): the ground past a deck or a tunnel
+    is not its node's (two decks meeting at one node at Prague, their ground approaches side by side 35 m before it,
+    were held to each other at their abutments), nor is a deck or a tunnel leaving a node a ground road's pavement
+    (problem.shared: DC's Capitol Crossing). Two decks the map joins are one deck's pavement into their node as two
+    roads on the ground are one ground's (#270: Gravelly Hill's M6 carriageways merging on their viaduct, held by
+    nothing, stood 0.4-0.9 m apart for 50 m side by side, and a truck in the lower one's lane struck the other's deck,
+    whose lanes overlapped its own). Which of them hold (not where one passes over the other) is the problem's
+    (problem.pose)."""
     from scipy.spatial import cKDTree
     if len(sm.s) < 2 or not sm.joins:
         return []
     pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
     lane = np.array([float(m.lane) for m in network.members])[sm.member]
-    ground = np.array([m.kind == "ground" for m in network.members])[sm.member]
+    pave = pavement(network)[sm.member]
     pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
-    ok = (pid[a] != pid[b]) & ground[a] & ground[b]
+    ok = (pid[a] != pid[b]) & (pave[a] >= 0) & (pave[a] == pave[b])
     a, b = a[ok], b[ok]
     ok = _to_line(sm, pid, a, b) < lane[a] + lane[b]
     a, b = a[ok], b[ok]
     if not len(a):
         return []
-    stretch = _stretches(sm, pid, a, b)
+    stretch, base = np.zeros(len(a), np.int64), 0     # (each pavement's stretches its own: a deck's never runs on into
+    for k in np.unique(pave[a]).tolist():               # the ground, Prague's)
+        sel = pave[a] == k
+        stretch[sel] = _stretches(sm, pid, a[sel], b[sel]) + base
+        base = int(stretch[sel].max()) + 1
     into = _merging(sm, a, b, stretch)
     ok = np.isin(stretch, np.fromiter(into, np.int64, len(into)))
     a, b, stretch = a[ok], b[ok], stretch[ok]

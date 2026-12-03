@@ -431,8 +431,8 @@ def test_only_roads_on_the_ground_are_a_junction_s_ground():
     assert "ground" not in {w for w, _k in pr.why}
 
 
-def _ground_rows(pr):
-    return [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "ground"]
+def _ground_rows(pr, what="ground"):
+    return [c for c, (w, _k) in zip(pr.couplings, pr.why) if w == what]
 
 
 def test_the_junction_s_ground_ends_where_the_travel_lanes_part_whatever_width_the_roads_are_built_to():
@@ -454,12 +454,55 @@ def _twin_approaches(kind):
 
 def test_the_ground_past_a_deck_is_not_its_node_s_ground():
     # (Prague: two decks meeting at one node, their ground approaches side by side 35 m before it, held to each other
-    # at their abutments: the decks' ends 0.2 m apart there, each bridge 1.3 g steeper onto its deck)
-    _net, _sm, _lw, pr = _pose(_twin_approaches("deck"))
+    # at their abutments: the decks' ends 0.2 m apart there, each bridge 1.3 g steeper onto its deck. The decks
+    # themselves are one deck's pavement into the node, #270; their ground approaches are not)
+    _net, sm, _lw, pr = _pose(_twin_approaches("deck"))
     assert not _ground_rows(pr)
+    xs = [float(sm.xy[sm.of(c[0])][c[1]][0]) for c in _ground_rows(pr, "pavement")]
+    assert xs and min(xs) >= -40.0 - 1e-6           # (on the decks only)
     _net, sm, _lw, pr = _pose(_twin_approaches("ground"))
     xs = [float(sm.xy[sm.of(c[0])][c[1]][0]) for c in _ground_rows(pr)]
     assert xs and min(xs) < -150.0                  # (on the ground all the way to the node, they are)
+
+
+def _merging_decks():
+    """Two decks converging on one node at (0, 0) from 12 m apart, their ground approaches' terrain at 14 m and 6 m, and a
+    road on from the node on 10 m ground."""
+    return [_m("a0", _line(-400, 6, -200, 6, 41)), _m("a", _line(-200, 6, 0, 0, 41), "deck", level=1.0),
+            _m("b0", _line(-400, -6, -200, -6, 41)), _m("b", _line(-200, -6, 0, 0, 41), "deck", level=1.0),
+            _m("on", _line(0, 0, 300, 0, 61))]
+
+
+def _merging_terrain(xy):
+    y = np.asarray(xy, np.float64)[:, 1]
+    return np.where(y > 4.5, 14.0, np.where(y < -4.5, 6.0, 10.0))
+
+
+def test_two_decks_merging_into_their_node_are_one_deck_s_pavement_while_their_lanes_overlap():
+    # (#270: Gravelly Hill's M6 carriageways merging on their viaduct, held by nothing, stood 0.4-0.9 m apart for 50 m
+    # side by side, and a truck in the lower one's lane struck the other's deck, their lanes overlapping; held by a
+    # cost, 0.48 m apart where the lean allowed 0.25: held, as a clearance is. Without it, 4.9 m past the lean here)
+    net, sm, _lw, pr, sol, got = _run(_merging_decks(), _merging_terrain)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    key = [str(m.key) for m in net.members]
+    rows = _ground_rows(pr, "pavement")
+    assert rows and not _ground_rows(pr)
+    assert {(c[0], c[2]) for c in rows} >= {(net.at[key.index("a")][0], net.at[key.index("b")][0])}
+    for pa, ia, pb, jb, _k, lean, t in rows:
+        zb = (1 - t) * sol.z[sm.of(pb)][jb] + t * sol.z[sm.of(pb)][min(jb + 1, sm.of(pb).stop - sm.of(pb).start - 1)]
+        assert abs(sol.z[sm.of(pa)][ia] - zb) <= lean + 1e-6, (sm.xy[sm.of(pa)][ia], sol.z[sm.of(pa)][ia], zb, lean)
+
+
+def test_two_decks_pavement_is_held_in_blocks_and_named_when_it_cannot_hold():
+    net, sm, _lw, pr, whole, _got = _run(_merging_decks(), _merging_terrain)
+    bl = solve.blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0)
+    assert any(c[4] == "lean" for b in bl for c in b.couplings)
+    sol = solve.solve_blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0, workers=1)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    k = next(i for i, (w, _k) in enumerate(pr.why) if w == "pavement")
+    text = solve._named([c for c in pr.chains], pr.couplings, pr.why, pr.names, [pr.why[k]])
+    assert len(text) == 1 and text[0].startswith("one deck's pavement")
 
 
 def test_the_junction_s_ground_is_a_cost_and_never_a_contradiction():

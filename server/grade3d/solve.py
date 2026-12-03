@@ -132,7 +132,8 @@ def program(chains, couplings, why):
     """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n), x = [z (n), p, q
     (m each: z - t = p - q at the samples that cost, the earthwork's p + q), vp, vq (k each: the grade change at each
     curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|), e (a "near"
-    coupling's metres past its value: the junctions' ground, problem.shared)]; groups one per A_ub row. Each |.| of a sample is two parts of one equality row, not a column over two rows: the dual simplex's basis is
+    coupling's metres past its value: the junctions' ground, problem.shared)]; a "lean" coupling (two decks' one
+    pavement) is two rows held, no column; groups one per A_ub row. Each |.| of a sample is two parts of one equality row, not a column over two rows: the dual simplex's basis is
     a row each, and Yokohama's block of 4,142 members took 25.4 s on 330,912 rows with them as two rows each, 3.3 s on
     126,816 and 85,281 equalities as parts (#216). The same cost: the least sum of two parts is the |.|."""
     off, ab = _flat(chains, couplings)
@@ -211,6 +212,16 @@ def program(chains, couplings, why):
         allow = np.array([float(couplings[k][5]) for k in near])
         rows.add([ab[g, 0], j0, j1, E], [1.0, -(1.0 - tt), -tt, -1.0], allow, ("earth",))
         rows.add([ab[g, 0], j0, j1, E], [-1.0, 1.0 - tt, tt, -1.0], allow, ("earth",))
+    lean = [k for k, c in enumerate(couplings) if c[4] == "lean"]
+    if lean:
+        # (|z_a - ((1 - t) z_j + t z_j+1)| <= its value, held: two decks' one pavement, problem.shared)
+        g = np.asarray(lean)
+        tt = np.array([float(couplings[k][6]) for k in lean])
+        j0 = ab[g, 1]
+        j1 = j0 + (tt > 0)
+        allow = np.array([float(couplings[k][5]) for k in lean])
+        rows.add([ab[g, 0], j0, j1], [1.0, -(1.0 - tt), -tt], allow, [why[k] for k in lean])
+        rows.add([ab[g, 0], j0, j1], [-1.0, 1.0 - tt, tt], allow, [why[k] for k in lean])
     A, b = rows.matrix(ncol)
     A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
     unit = float(np.median(w[cost])) if m else 1.0
@@ -334,6 +345,12 @@ def _named(chains, couplings, why, names, core):
             pa, ia, pb, ib, _kind, need = couplings[k][:6]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
             out.append("clearance %.2f m at (%.1f, %.1f): [%s] over [%s]" % (need, q[0], q[1], names[pa], names[pb]))
+        elif g[0] == "pavement":
+            k = next(j for j, w in enumerate(why) if w == g)
+            pa, ia, pb, _jb, _kind, lean = couplings[k][:6]
+            q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
+            out.append("one deck's pavement (%.2f m apart at most) at (%.1f, %.1f): [%s] and [%s]" % (
+                lean, q[0], q[1], names[pa], names[pb]))
         else:
             c = chains[g[1]]
             xy = np.asarray(c["xy"])
@@ -487,7 +504,8 @@ def block_of(problem, samples, c0, c1, reach, path_of=None):
         fa, fb = samples.off[c[0]] + c[1] % n_a, samples.off[c[2]] + c[3] % n_b
         if run_of[fa] < 0 or run_of[fb] < 0:
             continue
-        if c[4] == "near" and c[7] > 0 and (fb + 1 >= len(run_of) or run_of[fb + 1] != run_of[fb]):
+        if ((c[4] == "near" and c[7] > 0) or (c[4] == "lean" and c[6] > 0)) \
+                and (fb + 1 >= len(run_of) or run_of[fb + 1] != run_of[fb]):
             continue                    # (its other side's two samples are one run's)
         cps.append((int(run_of[fa]), int(pos_in[fa]), int(run_of[fb]), int(pos_in[fb])) + tuple(c[4:]))
         why.append(w)
