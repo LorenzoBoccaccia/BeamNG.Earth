@@ -13,11 +13,14 @@ its deck is.
 
 Joins and crossings are those of the line network (linenet, gradeshapes._relations): a join is an end meeting another
 member (end to end, or on its middle: a T); a crossing is two members crossing in plan away from their ends. The joins
-inside a path (its chain's own) are not listed: the path is continuous there by construction."""
+inside a path (its chain's own) are not listed: the path is continuous there by construction. A touch (an end on
+another's line, no map node of both) of two roads at one layer, the end inside the other's carriageway, is a join too
+(_in_carriageway): the map left the end short of its junction."""
 from dataclasses import dataclass, field
 
 import numpy as np
 
+import dnp
 import gradeshapes as _gsh
 
 ROAD_KINDS = ("ground", "deck", "tunnel")
@@ -484,6 +487,19 @@ def _level_changes(network, i, s, j):
     return _gsh._over(m[parts[n][0]], m[j]) != _gsh._over(m[i], m[j])
 
 
+def _in_carriageway(network, i, si, j, sj):
+    """Whether a touch of members i and j (at arc lengths si, sj) is an end of one inside the other's carriageway (its
+    half width), both roads and at one layer (_gsh._over: neither over the other). Tracks join at the map's nodes alone
+    (#117: a stub's end beside another track is no switch)."""
+    m, net = network.members, network.net
+    if family(m[i].kind) != "road" or family(m[j].kind) != "road" or _gsh._over(m[i], m[j]) is not None:
+        return False
+    li, lj = np.asarray(net.lines[i], np.float64)[:, :2], np.asarray(net.lines[j], np.float64)[:, :2]
+    d = float(dnp.hypot(*(_gsh.at_s(li, net.s[i], si) - _gsh.at_s(lj, net.s[j], sj))))
+    return ((_end(net, i, si) is not None and d <= float(m[j].half))
+            or (_end(net, j, sj) is not None and d <= float(m[i].half)))
+
+
 def build(members, network=None, box=None):
     """The Network of members (one_way's of them): their Net (on the line network: the process's, or network), every
     member's joins and crossings, the members chained into paths, and its paths' open ends (box: the area the members
@@ -527,6 +543,13 @@ def build(members, network=None, box=None):
             # primary leaving its tunnel onto a deck at its portal, 2.2 m beside a service road's own portal: held
             # 6.35 m over the service road and 5.15 m under it at one point)
             if _level_changes(out, i, si, j) or _level_changes(out, j, sj, i):
+                continue
+            # (a road's end inside the carriageway of a road at its own layer: the map left it short of the
+            # junction, it is that junction's. Joined there, it takes the junction's height and its own grade laws
+            # carry it back to its ground; the earth follows. Tonkin Highway at Morley Drive, Perth, GitHub #915: its
+            # end 1.6 m short of the junction, free at grade, stood as a step where it met the dipped roads)
+            if _in_carriageway(out, i, si, j, sj):
+                joins.append((i, si, j, sj))
                 continue
         crossings.append((i, si, j, sj, np.asarray(q, np.float64)))
     out.open_ends = open_ends(out, box)

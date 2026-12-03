@@ -490,3 +490,36 @@ def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
     slip = sm.of(1)
     d = sm.xy[slip][:, 1]
     assert np.abs(sol.z[slip] - whole.z[slip])[(d > 0.5) & (d <= 4.0)].max() < 0.05
+
+
+def _junction_short(gap):
+    # (a residential street along x dipping under a motorway's deck at x = 0 (its approaches along y); a side street
+    # ending gap m short of it at x = 12, no map node of both: Tonkin Highway at Morley Drive, #915)
+    ms = [_m("main", _line(-300, 0, 300, 0, 61), cls="residential"),
+          _m("deck", _line(0, -20, 0, 20), "deck", "motorway", 1.0),
+          _m("s", _line(0, -300, 0, -20), cls="motorway"), _m("n", _line(0, 20, 0, 300), cls="motorway"),
+          _m("side", _line(12, -gap, 12, -200, 21), cls="residential")]
+    return ms, _run(ms)
+
+
+def test_an_end_left_short_inside_a_junctions_carriageway_is_joined_to_it():
+    ms, (net, sm, _lw, _pr, sol, got) = _junction_short(1.6)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    keys = [str(m.key) for m in net.members]
+    i, j = keys.index("side"), keys.index("main")
+    assert any({a, b} == {i, j} for a, _sa, b, _sb in net.joins), net.joins
+    main_z, side_z = _z(net, sm, sol, "main", x=12.0), _z(net, sm, sol, "side", y=-1.6)
+    assert main_z < 10.0 - 1.0, "(the case: the junction dipped under the deck)"
+    assert abs(side_z - main_z) < 1e-5, (side_z, main_z)
+    # (and back to its ground by its grade law)
+    assert abs(_z(net, sm, sol, "side", y=-200.0) - 10.0) < 1e-5
+
+
+def test_an_end_short_of_a_road_at_another_layer_is_not_joined_to_it():
+    ms = [_m("deck", _line(-100, 0, 100, 0), "deck", level=1.0), _m("w", _line(-400, 0, -100, 0)),
+          _m("e", _line(100, 0, 400, 0)), _m("side", _line(12, -1.6, 12, -200, 21))]
+    net = network.build(ms)
+    keys = [str(m.key) for m in net.members]
+    i, j = keys.index("side"), keys.index("deck")
+    assert not any({a, b} == {i, j} for a, _sa, b, _sb in net.joins), net.joins
