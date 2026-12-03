@@ -1019,15 +1019,18 @@ class GraderTest(unittest.TestCase):
     def test_long_parts_planned_near_the_cell_only(self):
         # a 30 km straight track (one segment): its plan in a cell covers the cell and CLIP_MARGIN_M round it, not
         # its whole length (each cell sampled the ground to both ends: thousands of DEM tiles, 2026-10-20), with the
-        # same heights in the cell; a short road is planned whole
+        # same heights in the cell; a short road is planned whole. The ground is read only within the reach of what
+        # the cell asks: its plans, their cuttings' and walls' probes, and the 3D blocks it needs, each over its own
+        # read box (#390: every block read the track's whole length, 316k reads; the count of reads near the cell is
+        # not the measure, the probes beside its plans are its own)
         la, lo, _ = FRAME.enu_to_geodetic(np.array([-15000.0, 15000.0]), np.array([20.0, 20.0]), 0.0)
         f = features([[(-15000, 20), (15000, 20)], [(-300, 400), (300, 400)]], ["residential", "residential"])
         md = FakeMD(f)
         asked = []
 
         def elev(la_, lo_):
-            asked.append(len(np.atleast_1d(la_)))
             e, _, _ = FRAME.geodetic_to_enu(la_, lo_, 0.0)
+            asked.append(np.atleast_1d(np.asarray(e, np.float64)))
             return 10.0 + 0.001 * np.asarray(e)         # a gentle slope along the track
         g = grading.Grader(FRAME, md, elev)
         key = mapcells.cell_of(LAT, LON)
@@ -1036,7 +1039,16 @@ class GraderTest(unittest.TestCase):
         xs = np.concatenate([p.xy[:, 0] for _f, p in plans])
         self.assertGreaterEqual(xs.min(), box[0] - 1e-6)
         self.assertLessEqual(xs.max(), box[2] + 1e-6)
-        self.assertLess(sum(asked), 30000 / grading.PROFILE_STEP / 2, "not sampled along the whole track")
+        from grade3d import region
+        reach = region.RAMP_M + region.MARGIN_M + region.READ_PAD_M + region.CUT_PAST_M
+        cores = np.array(region.blocks_over(np.array([box[0], box[1]]) - region.CELL_PAD_M,
+                                            np.array([box[2], box[3]]) + region.CELL_PAD_M), np.float64)
+        lo_e, hi_e = cores[:, 0].min() * region.BLOCK_M - reach, (cores[:, 0].max() + 1) * region.BLOCK_M + reach
+        e = np.concatenate(asked)
+        self.assertEqual(int(((e < lo_e - 1e-6) | (e > hi_e + 1e-6)).sum()), 0,
+                         "not sampled along the whole track: %d of %d reads beyond the blocks' reach (%.0f .. %.0f m)"
+                         % (int(((e < lo_e) | (e > hi_e)).sum()), len(e), lo_e, hi_e))
+        self.assertLess(hi_e - lo_e, 30000.0 / 4, "the reach a small part of the track")
         short = [p for fid, p in plans if np.ptp(p.xy[:, 0]) < 700]
         self.assertEqual(len(short), 1, "the short road whole")
         y = float(plans[0][1].xy[0, 1])                 # on the track

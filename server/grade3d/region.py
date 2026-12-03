@@ -39,6 +39,7 @@ DIR_COS = 0.5               # ... running within 60 deg of the point's line (a r
 KEPT = 128                  # blocks a planner keeps
 BLOCK_SLOW_S = 60.0         # s: a block solve this long is logged as a warning, its stacks dumped while it still runs
 BUILD_SLOW_S = 20.0         # s: a block's network build this long is logged as a warning
+CUT_PAST_M = 1.0            # m past its read box a block cuts a long way (_over_box): the cut end outside the box
 
 
 @dataclass
@@ -73,6 +74,46 @@ def members_in(planner, lo, hi):
     return _gsh.one_road([byk[q] for q in sorted(byk, key=str) if touches(byk[q].line, lo, hi)])
 
 
+def _over_box(m, lo, hi):
+    """Member m as a block reads it over its read box lo..hi: its line from where it first comes over the box to where
+    it last leaves it, CUT_PAST_M past either (so the cut end lies outside the box, an end network.open_ends takes for
+    one the read cut, not the map's), its nodes those on that stretch (as network._cut keeps a piece's); m itself where
+    all of it is that stretch. A block solves only what lies within its reach (solve.block_of): a long way's far reaches
+    were sampled, their ground read and their laws posed for nothing, by every block the way crosses (a 30 km way's
+    whole length by each of its 21 blocks, #390)."""
+    line = np.asarray(m.line, np.float64)[:, :2]
+    if len(line) < 2:
+        return m
+    s = _gsh.arclen(line)
+    a, d = line[:-1], np.diff(line, axis=0)
+    t0, t1 = np.zeros(len(a)), np.ones(len(a))
+    ok = np.ones(len(a), bool)
+    for ax in (0, 1):           # (each segment's stretch over the box, Liang-Barsky)
+        p, q0, q1 = d[:, ax], lo[ax] - a[:, ax], hi[ax] - a[:, ax]
+        flat = p == 0.0
+        ok &= ~flat | ((q0 <= 0.0) & (q1 >= 0.0))
+        ps = np.where(flat, 1.0, p)
+        u, w = q0 / ps, q1 / ps
+        t0 = np.where(flat, t0, np.maximum(t0, np.minimum(u, w)))
+        t1 = np.where(flat, t1, np.minimum(t1, np.maximum(u, w)))
+    ok &= t0 <= t1
+    if not ok.any():
+        return m
+    seg = np.diff(s)
+    sa = max(0.0, float((s[:-1] + t0 * seg)[ok].min()) - CUT_PAST_M)
+    sb = min(float(s[-1]), float((s[:-1] + t1 * seg)[ok].max()) + CUT_PAST_M)
+    if sa <= 0.0 and sb >= float(s[-1]):
+        return m
+    inner = (s > sa) & (s < sb)
+    piece = np.vstack([_gsh.at_s(line, s, sa)[None], line[inner], _gsh.at_s(line, s, sb)[None]])
+    if not m.node_xy:
+        return m._replace(line=piece)
+    ps = _gsh.arclen(piece)
+    at = tuple((c, x, y) for c, x, y in m.node_xy
+               if _gsh.proj(piece, ps, np.array([x, y], np.float64))[1] <= network.OVERLAP_M)
+    return m._replace(line=piece, nodes=frozenset(c for c, _x, _y in at) or None, node_xy=at or None)
+
+
 def _segments(pcs_prof):
     """{(fid, mode): (a, b, za, zb)} of {fid: [(xy, z, mode)]}, the segments of the finite points only."""
     acc = {}
@@ -102,7 +143,7 @@ def _posed(planner, bx, by):
     c1 = c0 + BLOCK_M
     reach = RAMP_M + MARGIN_M
     box = (c0 - reach - READ_PAD_M, c1 + reach + READ_PAD_M)
-    ms = members_in(planner, *box)
+    ms = [_over_box(m, *box) for m in members_in(planner, *box)]
     if not ms:
         return c0, c1, ms, None, None, None, None
     t1 = time.perf_counter()
@@ -414,7 +455,8 @@ def cell_profiles(planner, home):
     import roads as _roads
     lo, hi = cell_box(planner, home)
     with _roads.map_only():
-        ms = members_in(planner, lo - CELL_PAD_M, hi + CELL_PAD_M)
+        ms = [_over_box(m, lo - CELL_PAD_M, hi + CELL_PAD_M)
+              for m in members_in(planner, lo - CELL_PAD_M, hi + CELL_PAD_M)]
     if not ms:
         return {}
     net = network.build(ms, _linenet.Network())
