@@ -81,19 +81,23 @@ def mouths(network, samples, raw):
 
 
 def smooth(network, samples, raw, median_m=MEDIAN_M, sigma_m=SIGMA_M):
-    """Each path's raw ground, its running median over median_m, then a Gaussian of sigma_m, in runs cut where it goes
-    from the ground into a tunnel (_mouth_cuts; runs of fewer than 5 samples as they are)."""
+    """Each path's raw ground, its running median over median_m, then a Gaussian of sigma_m (paths of fewer than 5
+    samples as they are); a run of its ground samples that goes into a tunnel smoothed on its own (_mouth_cuts), the
+    tunnel's samples as the whole path smooths them."""
     out = np.asarray(raw, np.float64).copy()
     kind = _kinds(network, samples)
     for p, h in enumerate(samples.h):
         sl = samples.of(p)
-        if h <= 0:
+        if sl.stop - sl.start < 5 or h <= 0:
             continue
-        cut = _mouth_cuts(kind[sl])
-        for a, b in zip(np.r_[0, cut], np.r_[cut, sl.stop - sl.start]):
-            if b - a >= 5:
-                r = slice(sl.start + a, sl.start + b)
-                out[r] = _grading.smooth_profile(_grading.median_profile(out[r], h, median_m), h, sigma_m)
+        whole = _grading.smooth_profile(_grading.median_profile(raw[sl], h, median_m), h, sigma_m)
+        k = kind[sl]
+        cut = _mouth_cuts(k)
+        if len(cut):
+            for a, b in zip(np.r_[0, cut], np.r_[cut, len(k)]):
+                if k[a] == "ground" and b - a >= 5:
+                    whole[a:b] = _grading.smooth_profile(_grading.median_profile(raw[sl][a:b], h, median_m), h, sigma_m)
+        out[sl] = whole
     return out
 
 
