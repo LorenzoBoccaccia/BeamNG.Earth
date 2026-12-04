@@ -190,20 +190,29 @@ def shared_ground(network, sm):
     into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two decks
     meeting at one node at Prague, their ground approaches side by side 35 m before it, were held to each other at
     their abutments). Which of them hold (not where one passes over the other) is the problem's (problem.pose)."""
-    from scipy.spatial import cKDTree
     if len(sm.s) < 2 or not sm.joins:
         return []
-    pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
     lane = np.array([float(m.lane) for m in network.members])[sm.member]
     ground = np.array([m.kind == "ground" for m in network.members])[sm.member]
-    pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + float(sm.h.max()), output_type="ndarray")
+    return joined_pairs(sm, ground, lane)
+
+
+def joined_pairs(sm, on, wide):
+    """[(path a, sample a, path b, sample j, t, d, stretch)] as shared_ground's, of the samples on ((n,) bool, flat
+    samples) two of whose paths the map joins: where the two lines are nearer than their wide ((n,) m each side of a
+    sample's line) together, on the stretch of that overlap that runs into a join of the two."""
+    from scipy.spatial import cKDTree
+    if len(sm.s) < 2 or not sm.joins or not np.any(on):
+        return []
+    pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
+    pr = cKDTree(sm.xy).query_pairs(2.0 * float(wide[on].max()) + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
-    ok = (pid[a] != pid[b]) & ground[a] & ground[b]
+    ok = (pid[a] != pid[b]) & on[a] & on[b]
     a, b = a[ok], b[ok]
-    ok = _to_line(sm, pid, a, b) < lane[a] + lane[b]
+    ok = _to_line(sm, pid, a, b) < wide[a] + wide[b]
     a, b = a[ok], b[ok]
     if not len(a):
         return []

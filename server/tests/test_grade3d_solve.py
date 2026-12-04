@@ -642,3 +642,62 @@ def test_a_deck_s_curvature_is_spread_along_it_not_piled_at_its_law():
         u = np.abs(np.diff(np.diff(z[sm.of(p)]) / ds)) * R / ell
         return float((ell * u * u)[R > 0].sum())
     assert load(solve.solve(pr).z) < 0.9 * load(_vertex(pr))
+
+
+def _deck_and_street():
+    """A road onto a deck 60 m long into a node at (0, 0) and on along x, all on flat ground, and a street leaving the
+    node at 14 degrees beside the deck, up a hillside."""
+    return [_m("w", _line(-300, 0, -60, 0, 61)), _m("deck", _line(-60, 0, 0, 0, 16), "deck", level=1.0),
+            _m("on", _line(0, 0, 300, 0, 61)), _m("street", _line(0, 0, -194, 48.5, 51))]
+
+
+def _deck_rows(pr):
+    return [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "deck"]
+
+
+def test_a_street_leaving_a_deck_s_node_beside_it_is_no_higher_than_the_deck():
+    # (#439, Vienna's S1 at Breitenleer: primary ed9d219f's ground over secondary 17e4ab08's deck where the two leave
+    # their node side by side, the deck's last metres under the primary's ground: 0.34 g off it)
+    net, sm, _lw, pr, sol, got = _run(_deck_and_street(), _hillside)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    rows = _deck_rows(pr)
+    assert rows and all(c[4] == "lean" for c in rows)
+    key = [str(m.key) for m in net.members]
+    deck, street = (sm.of(net.at[key.index(k)][0]) for k in ("deck", "street"))
+    o = np.argsort(sm.xy[deck][:, 0])
+    xd, zd = sm.xy[deck][o, 0], sol.z[deck][o]
+    xy, z = sm.xy[street], sol.z[street]
+    beside = (xy[:, 1] > 0.5) & (xy[:, 1] < 8.0) & (xy[:, 0] > -60.0)        # (within the two half widths, 4 + 4 m)
+    assert beside.sum() >= 3
+    under = np.interp(xy[beside, 0], xd, zd)
+    assert (z[beside] <= under + 1e-6).all(), (z[beside], under)
+    # (without the law the street stands over the deck there: the deck and the street each at their ground)
+    keep = [k for k, (what, _i) in enumerate(pr.why) if what != "deck"]
+    pr.couplings, pr.why = [pr.couplings[k] for k in keep], [pr.why[k] for k in keep]
+    free = solve.solve(pr).z
+    assert (free[street][beside] > np.interp(xy[beside, 0], xd, free[deck][o]) + 0.05).any()
+
+
+def test_two_decks_or_two_roads_on_the_ground_are_not_a_deck_at_its_node():
+    # (theirs is the junction's ground: two decks meeting at a node, or two roads on the ground)
+    for kind in ("deck", "ground"):
+        linenet.reset()
+        _net, sm, _lw, pr = _pose(_twin_approaches(kind))
+        rows = _deck_rows(pr)
+        xs = [float(sm.xy[sm.of(c[0])][c[1] % (sm.of(c[0]).stop - sm.of(c[0]).start)][0]) for c in rows]
+        assert not [x for x in xs if x < -1.0], (kind, xs)
+
+
+def test_the_height_solve_holds_a_lean_law_s_two_bounds():
+    ch = [dict(t=np.array([0.0, 0.0]), w=np.ones(2), R=np.zeros(2), ds=np.array([10.0]), glim=np.array([1.0]),
+               xy=np.array([[0.0, 0.0], [10.0, 0.0]]), lo=np.full(2, -np.inf)),
+          dict(t=np.array([5.0, 5.0]), w=np.ones(2), R=np.zeros(2), ds=np.array([10.0]), glim=np.array([1.0]),
+               xy=np.array([[0.0, 5.0], [10.0, 5.0]]), lo=np.full(2, -np.inf))]
+    cp = [(1, 0, 0, 0, "lean", -np.inf, 0.0, 0.5), (0, 1, 1, 0, "lean", -1.0, 2.0, 0.0)]
+    c, A, b, A_eq, b_eq, bounds, _g, n, _lay = solve.program(ch, cp, [("deck", 0), ("deck", 1)])
+    res = solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
+    z = res.x[:n]
+    assert res.status == 0
+    assert z[2] - (z[0] + z[1]) / 2.0 <= 1e-6
+    assert -1.0 - 1e-6 <= z[1] - z[2] <= 2.0 + 1e-6

@@ -16,6 +16,14 @@ and the clearances), every coupling a constraint.
   pavement between them leaning that much); more is earth moved between the two, which costs as the earthwork does (
   "near": never a contradiction). So how far from the node each road is on the junction's ground depends on that grade
   and on how far the two move apart there. Not on a stretch where one passes over the other (a clearance of the two).
+- A deck at its node (#439, deck_ends): where a road on the ground leaves the node a deck the map has leaves, the two
+  side by side as far as the build lays them (their half widths), the road's surface is laid at its line and the
+  deck at its own, one over the other: a car on the deck drives into the road's ground where the road's stands higher
+  (Vienna's S1 at Breitenleer, the four decks' node at (46, 86): secondary 17e4ab08's deck under primary ed9d219f's
+  ground, 0.34 g off it). So the road's line beside it is no higher than the deck's ("lean", a law; lower, the deck
+  stands over the road as a deck does over its ground). Two decks, or two roads on the ground, are not this law's:
+  the junctions' ground (above) is theirs. A deck the solve lays over a tube (decks.find) is not known before the
+  heights (its cover decides it), so not yet a deck here.
 - A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve: its samples
   are too close for one."""
 from dataclasses import dataclass, field
@@ -34,9 +42,11 @@ class Problem:
     """chains: [dict] one per path (laws.chain); couplings: [(chain a, sample i, chain b, sample j, kind, value)], kind
     "eq" (z_a = z_b) or "ge" (z_a - z_b >= value), or (chain a, sample i, chain b, sample j, "near", value, weight, t):
     |z_a - z_b's between its samples j and j + 1 at t of the way| is at most value for nothing, each metre more costing
-    weight (the junctions' ground); why: [(what, index)] one per coupling: ("join", k) of samples.joins, ("clear", k) of
-    samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b, ("ground", k) of
-    samples.shared; names: one per path, what it is made of (a contradiction is named by them)."""
+    weight (the junctions' ground), or (chain a, sample i, chain b, sample j, "lean", lo, hi, t): lo <= z_a - z_b's
+    between its samples j and j + 1 at t of the way <= hi (-inf, inf: no bound that way; a deck at its node); why:
+    [(what, index)] one per coupling: ("join", k) of samples.joins, ("clear", k) of samples.crossings, ("clear",
+    ("volume", a, b)) of samples.volumes' members a and b, ("ground", k) of samples.shared, ("deck", stretch) of
+    deck_ends; names: one per path, what it is made of (a contradiction is named by them)."""
     chains: list
     couplings: list = field(default_factory=list)
     why: list = field(default_factory=list)
@@ -163,6 +173,8 @@ def pose(network, samples, laws):
         add((pu, iu, pl, il, "ge", float(lay.need)), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     for k, (c, w) in enumerate(shared(network, samples, laws, pr.couplings)):
         add(c, ("ground", k))
+    for c, stretch in deck_ends(network, samples, pr.couplings):
+        add(c, ("deck", stretch))
     return pr
 
 
@@ -178,13 +190,7 @@ def shared(network, samples, laws, couplings):
     if not samples.shared:
         return []
     ground = np.array([m.kind == "ground" for m in network.members])
-    held = set()
-    for pa, ia, pb, ib, kind, *_r in couplings:
-        if kind == "ge":
-            held.add((pa, ia % (samples.of(pa).stop - samples.of(pa).start), pb))
-            held.add((pb, ib % (samples.of(pb).stop - samples.of(pb).start), pa))
-    stacked = {c for pa, ia, pb, jb, t, _d, c in samples.shared
-               if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held)}
+    stacked = _stacked(samples.shared, _held_apart(samples, couplings))
     lane = np.array([float(m.lane) for m in network.members])
     out = []
     for pa, ia, pb, jb, t, d, c in samples.shared:
@@ -201,4 +207,50 @@ def shared(network, samples, laws, couplings):
         weight = span * wide * (kmh / _laws.REF_KMH) ** 2
         if weight > 0:
             out.append(((pa, ia, pb, jb, "near", JUNCTION_GRADE * d, float(weight), float(t)), c))
+    return out
+
+
+def _held_apart(samples, couplings):
+    """{(path, sample, other path)}: the samples a clearance (couplings "ge") holds over or under the other path."""
+    held = set()
+    for pa, ia, pb, ib, kind, *_r in couplings:
+        if kind == "ge":
+            held.add((pa, ia % (samples.of(pa).stop - samples.of(pa).start), pb))
+            held.add((pb, ib % (samples.of(pb).stop - samples.of(pb).start), pa))
+    return held
+
+
+def _stacked(rows, held):
+    """{stretch} of the rows (samples.joined_pairs') one of whose pairs a clearance of the two holds (held)."""
+    return {c for pa, ia, pb, jb, t, _d, c in rows
+            if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held)}
+
+
+def deck_ends(network, samples, couplings):
+    """[((path a, sample i, path b, sample j, "lean", lo, hi, t), stretch)]: a deck at its node (the module doc). The
+    pairs (samples.joined_pairs) of a road on the ground and a deck by their half widths, each sample of one with the
+    other's line: the road's no higher than the deck's (a the road: hi 0; a the deck: lo 0). A stretch one of whose
+    samples a clearance of the two holds is left out whole, as the junctions' ground's is (shared): one passes over
+    the other there."""
+    from . import samples as _samples
+    if not samples.joins:
+        return []
+    mem = np.asarray(samples.member, np.int64)
+    kinds = np.array([m.kind in ("ground", "deck") for m in network.members], bool)[mem]
+    half = np.array([float(m.half) for m in network.members], np.float64)[mem]
+    rows = _samples.joined_pairs(samples, kinds, half)
+    if not rows:
+        return []
+    deck = np.array([m.kind == "deck" for m in network.members], bool)[mem]
+    stacked = _stacked(rows, _held_apart(samples, couplings))
+    out = []
+    for pa, ia, pb, jb, t, _d, c in rows:
+        if c in stacked:
+            continue
+        fa = int(samples.off[pa]) + ia
+        fb = int(samples.off[pb]) + jb + (1 if t > 0.5 else 0)
+        if deck[fa] == deck[fb]:
+            continue
+        lo, hi = (0.0, np.inf) if deck[fa] else (-np.inf, 0.0)
+        out.append(((pa, ia, pb, jb, "lean", lo, hi, float(t)), c))
     return out

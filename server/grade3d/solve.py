@@ -188,6 +188,7 @@ def program(chains, couplings, why):
     ge = [k for k, c in enumerate(couplings) if c[4] == "ge"]
     near = [k for k, c in enumerate(couplings) if c[4] == "near"]
     within = [k for k, c in enumerate(couplings) if c[4] == "within"]
+    lean = [k for k, c in enumerate(couplings) if c[4] == "lean"]
     E0 = F0 + len(free)
     ncol = E0 + len(near)
     rows, eqs = _Rows(), _Rows()
@@ -225,6 +226,17 @@ def program(chains, couplings, why):
         lim = [float(couplings[k][5]) for k in within]
         rows.add([ab[g, 0], ab[g, 1]], [1.0, -1.0], lim, [why[k] for k in within])
         rows.add([ab[g, 0], ab[g, 1]], [-1.0, 1.0], lim, [why[k] for k in within])
+    for side in (1.0, -1.0):
+        # (lo <= z_a - ((1 - t) z_j + t z_j+1) <= hi, a law: hi the row z_a - ... <= hi, lo the row -(z_a - ...) <= -lo;
+        # a deck at its node, problem.deck_ends)
+        g = np.asarray([k for k in lean if np.isfinite(couplings[k][6 if side > 0 else 5])], np.int64)
+        if not len(g):
+            continue
+        tt = np.array([float(couplings[k][7]) for k in g])
+        j0 = ab[g, 1]
+        j1 = j0 + (tt > 0)
+        lim = [side * float(couplings[k][6 if side > 0 else 5]) for k in g]
+        rows.add([ab[g, 0], j0, j1], [side, -side * (1.0 - tt), -side * tt], lim, [why[k] for k in g])
     if near:
         # (|z_a - ((1 - t) z_j + t z_j+1)| - e <= its value, e >= 0 costing its weight: no row of it can contradict)
         g = np.asarray(near)
@@ -343,6 +355,14 @@ def _named(chains, couplings, why, names, core):
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
             out.append("one level (within %.1f m) at (%.1f, %.1f): [%s] beside [%s], no move in plan gives the wall "
                        "between them its room (#319)" % (cut, q[0], q[1], names[pa], names[pb]))
+        elif g[0] == "deck":
+            k = next(j for j, w in enumerate(why) if w == g)
+            pa, ia, pb = couplings[k][:3]
+            lo = couplings[k][5]
+            q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
+            road, deck = (pb, pa) if lo == 0.0 else (pa, pb)
+            out.append("a deck at its node at (%.1f, %.1f): [%s] no higher than the deck of [%s] beside it (#439)" % (
+                q[0], q[1], names[road], names[deck]))
         else:
             c = chains[g[1]]
             xy = np.asarray(c["xy"])
@@ -556,7 +576,7 @@ def block_of(problem, samples, c0, c1, reach, path_of=None):
         fa, fb = samples.off[c[0]] + c[1] % n_a, samples.off[c[2]] + c[3] % n_b
         if run_of[fa] < 0 or run_of[fb] < 0:
             continue
-        if c[4] == "near" and c[7] > 0 and (fb + 1 >= len(run_of) or run_of[fb + 1] != run_of[fb]):
+        if c[4] in ("near", "lean") and c[7] > 0 and (fb + 1 >= len(run_of) or run_of[fb + 1] != run_of[fb]):
             continue                    # (its other side's two samples are one run's)
         cps.append((int(run_of[fa]), int(pos_in[fa]), int(run_of[fb]), int(pos_in[fb])) + tuple(c[4:]))
         why.append(w)
