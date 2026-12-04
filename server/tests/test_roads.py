@@ -918,6 +918,23 @@ class BuildTileTest(unittest.TestCase):
                       flags=[(0, "is_bridge", 0.2, 0.3), (0, "is_tunnel", 0.3, 0.8)])
         self.assertEqual([k for _, _, k in roads.level_ranges(f2, 0)], ["tunnel", "bridge", "tunnel"])
 
+    def test_the_solves_decks_over_a_tube_are_the_roads_lid_pieces_on_its_ground(self):
+        # (a street on the ground the 3D solve makes a deck of over a tube at 30-40 % of it, the map's own bridge at
+        # 60-70 %: the lid is the solve's deck alone, on the ground the map has, its grading going on across it, #408)
+        f = features([[(-200, 50), (200, 50)]], ["residential"], levels=[(0, 1.0, 0.6, 0.7)])
+        old = roads.SOLVED_DECKS_HOOK
+        self.addCleanup(setattr, roads, "SOLVED_DECKS_HOOK", old)
+        roads.SOLVED_DECKS_HOOK = None
+        self.assertEqual(roads.solved_deck_parts(f, 0), [], "no solve: no lid")
+        roads.SOLVED_DECKS_HOOK = lambda feats, i: [(0.3, 0.4), (0.62, 0.68)]
+        (lid,) = roads.solved_deck_parts(f, 0)
+        lon = np.asarray(lid)[:, 0]
+        e = lambda frac: f.lonlat[0][0] + frac * (f.lonlat[-1][0] - f.lonlat[0][0])
+        self.assertAlmostEqual(float(lon.min()), e(0.3), places=7)
+        self.assertAlmostEqual(float(lon.max()), e(0.4), places=7)
+        # (and the ground's parts no longer hold it: the deck is a bridge there to the builders)
+        self.assertEqual(len(roads.ground_parts(f, 0)), 3)
+
     def test_partial_bridge_kept_and_decked(self):
         # 400 m street; level 1 on 40-60 % of it (a bridge in the middle): ground parts drawn, the
         # bridge part a deck between the two abutments' heights (the ground slopes 5 % east)
