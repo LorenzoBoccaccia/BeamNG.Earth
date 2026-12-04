@@ -4,6 +4,7 @@ lines are stacked."""
 import numpy as np
 
 import linenet
+import gradeshapes
 from gradeshapes import Member, TRAIN_HALF_M
 from grade3d import laws, layers, network, samples
 
@@ -44,6 +45,40 @@ def test_a_faster_road_has_the_gentler_laws_and_costs_more_to_move():
     # (a major road's curve no tighter than a car drives it at its class's driving speed)
     v = laws.DRIVE_KMH["motorway"] / 3.6
     assert lw.R[sm.of(mw)].min() >= v * v / (laws.DRIVE_LIFT_G * 9.81) - 1e-9
+
+
+def test_a_road_s_design_speed_is_the_lowest_of_its_class_its_limit_and_its_curves():
+    # (#374, the user: what its own curves allow at DRIVE_LIFT_G, read from the corners of its line)
+    th = np.linspace(0.0, np.pi / 2, 10)
+    arc = np.stack([50.0 * np.cos(th), 50.0 * np.sin(th)], axis=1)
+    v = np.sqrt(laws.DRIVE_LIFT_G * laws.G * 50.0) * 3.6
+    assert np.allclose(laws.curve_kmh(arc, arc[2:7]), v)
+    dense = np.concatenate([np.linspace(arc[i], arc[i + 1], 7)[:-1] for i in range(9)] + [arc[-1:]])
+    assert np.allclose(laws.curve_kmh(dense, arc[2:7]), v)          # (the same corners, made denser)
+    assert np.isinf(laws.curve_kmh(_line(0, 0, 100, 0), [[50.0, 0.0]])).all()
+    a = np.deg2rad(2.0)                     # (a lone kink between 60 m segments: the gentle curve it maps, 1720 m)
+    kink = np.array([[-60.0, 0.0], [0.0, 0.0], [60.0 * np.cos(a), 60.0 * np.sin(a)]])
+    assert np.allclose(laws.curve_kmh(kink, [[0.0, 0.0]]), np.sqrt(laws.DRIVE_LIFT_G * laws.G * 60.0 / a) * 3.6, rtol=1e-3)
+    ring = np.stack([30.0 * np.cos(np.linspace(0, 2 * np.pi, 25)), 30.0 * np.sin(np.linspace(0, 2 * np.pi, 25))], axis=1)
+    assert np.allclose(laws.curve_kmh(ring, ring[[0, 5, 12]]), np.sqrt(laws.DRIVE_LIFT_G * laws.G * 30.0) * 3.6)
+    assert np.allclose(laws.design_kmh("trunk_link", None, laws.curve_kmh(arc, arc[2:4])), v)
+    assert np.allclose(laws.design_kmh("primary", 50.0, [np.inf, 30.0]), [50.0, 30.0])
+    assert np.allclose(laws.design_kmh("motorway", None, [np.inf]), laws.DRIVE_KMH["motorway"])
+    assert laws.design_kmh("residential", 30.0, [10.0]) is None
+
+
+def test_a_ramp_s_loop_is_held_to_the_vertical_curves_its_own_bends_allow():
+    # (#374, Shanghai's Nanpu spiral: trunk links held to a trunk's 100 km/h vertical curves, 393 m, had no answer)
+    th = np.linspace(0.0, 1.5 * np.pi, 49)
+    loop = np.stack([60.0 * np.cos(th), 60.0 * np.sin(th)], axis=1)
+    net, sm, lw = _lay([_m("loop", loop, cls="trunk_link"), _m("st", _line(0, 500, 600, 500), cls="trunk")])
+    keys = [str(m.key) for m in net.members]
+    lp, st = _p(net, "loop"), _p(net, "st")
+    m = net.members[keys.index("loop")]
+    v = np.sqrt(laws.DRIVE_LIFT_G * laws.G * 60.0) * 3.6
+    want = max(float(gradeshapes.road_curve_radius(min(gradeshapes.speed(m), v))), (v / 3.6) ** 2 / (laws.DRIVE_LIFT_G * laws.G))
+    assert np.allclose(lw.R[sm.of(lp)], want) and want < laws.drive_radius(m) / 3.0
+    assert np.allclose(lw.R[sm.of(st)], laws.law_of(net.members[keys.index("st")])[1])    # (a straight: its class's)
 
 
 def test_a_link_going_on_into_its_motorway_keeps_its_own_laws():

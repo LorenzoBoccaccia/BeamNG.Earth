@@ -4,7 +4,10 @@
 
 Per sample, the grading law of the member it lies on, which no answer goes past: the steepest grade and the tightest
 vertical curve of its class and speed (gradeshapes.max_grade, curve_radius: AASHTO's grades plus the game's, v^2 / a;
-a major road's curve no tighter than a car drives it at its class's driving speed, drive_radius). Each member keeps
+a major road's curve no tighter than a car drives it at its design speed, drive_radius). A road's vertical curves are
+read at its design speed where it lies: the lowest of its class's speed, its signed limit and what its own curves allow
+(curve_kmh: a ramp's loop is not driven at its motorway's 130 km/h; the user, #374), by the drive law and by the
+drivability measure's lift_g alike (design_kmh). Each member keeps
 its own along a path of several: a link going on into its motorway is a link up to where it joins it (Pregerson's HOV
 connector, chained into the Century Freeway, climbed under the freeway's 844 m curves, its block with no answer). A
 road lying on ground steeper than its grade follows that ground: the terrain's own grade round each segment, where
@@ -36,6 +39,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import dnp
 import grading as _grading
 import gradeshapes as _gsh
 import seatiles as _seatiles
@@ -54,7 +58,9 @@ URBAN_R_M = 250.0           # a track's place is in a city with URBAN_ROADS_M of
 URBAN_ROADS_M = 3000.0      # (streets 100 m apart: ~5000 m within 250 m; open country a few hundred)
 CITY_STEP_M = 50.0          # m between a track's places where its city is read (a sample's: its nearest place's)
 DRIVE_LIFT_G = 0.20         # the vertical acceleration a crest or a dip gives at the class's speed, at most (lift_g)
-DRIVE_KMH = {"motorway": 130.0, "trunk": 100.0, "primary": 90.0, "secondary": 80.0}   # (drivability.SPEED_MS)
+DRIVE_KMH = {"motorway": 130.0, "trunk": 100.0, "primary": 90.0, "secondary": 80.0}   # a major road's class speed
+G = 9.81                    # m/s2
+CORNER_EPS = 1e-6           # rad: a vertex of a line turning less is on a straight (a line made denser), not a corner
 EARTH_KINDS = ("ground", "rail")
 
 
@@ -163,24 +169,104 @@ def member_law(m, urban=False):
     return float(_gsh.max_grade(m)), float(_gsh.curve_radius(m)), float(_gsh.speed(m))
 
 
-def drive_radius(m):
-    """The vertical curve radius (m) a major road's member m is driven over at its class's driving speed (DRIVE_KMH,
-    not its limit: a car drives a city's 50 km/h secondary at 80; a link as its road: Suedtiroler Platz's secondary links,
-    9 m decks, rose 2 m to a crest at 22 %); None for others (a street, a track)."""
+def curve_kmh(line, at):
+    """km/h a car drives line's (k, 2) curves at, at each point of at (n, 2) (its nearest place on the line):
+    sqrt(DRIVE_LIFT_G g R), R the line's plan radius there (inf on a straight).
+
+    R is the circle through each corner of the line (a vertex turning by more than CORNER_EPS) and the corners either
+    side of it, 1 / R straight along the line between corners; at an open line's end its neighbour corner's (a line is
+    a piece of its road, cut at a cell or where it goes onto a deck); a closed line's all round. Read from the corners,
+    not over a chord: a mapped arc's corners lie on its circle, a line made denser along its segments has the same
+    corners, and a lone kink between long segments reads as the gentle curve it maps. Over a chord of 5 m the M1's
+    120 km/h motorway at Faughart, its 2 degree kinks 60 m apart, read curves of 100 m (50 km/h); from its corners, 750
+    m and more (170 km/h)."""
+    line = np.asarray(line, np.float64)[:, :2]
+    at = np.asarray(at, np.float64).reshape(-1, 2)
+    line = line[np.r_[True, dnp.hypot(*np.diff(line, axis=0).T) > 1e-9]]
+    out = np.full(len(at), np.inf)
+    if len(line) < 3 or not len(at):
+        return out
+    closed = bool(dnp.hypot(*(line[0] - line[-1])) <= 1e-6)
+    if closed:
+        line = line[:-1]
+    n = len(line)
+    end = np.r_[line[1:], line[:1]] if closed else line[1:]
+    seg = end - line[:len(end)]
+    s = np.r_[0.0, np.cumsum(dnp.hypot(seg[:, 0], seg[:, 1]))]
+    # (the corners: each vertex turning more than CORNER_EPS from the last corner to the next vertex)
+    corner = [0]
+    for i in range(1, n if closed else n - 1):
+        u, w = line[i] - line[corner[-1]], line[(i + 1) % n] - line[i]
+        if abs(float(dnp.arctan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1]))) > CORNER_EPS:
+            corner.append(i)
+    if not closed:
+        corner.append(n - 1)
+    c = np.asarray(corner)
+    if len(c) < 3:
+        return out
+    # (each corner's circle through it and the corners either side: 1 / R = 4 area / (a b c))
+    prev, mid, nxt = (np.roll(c, 1), c, np.roll(c, -1)) if closed else (c[:-2], c[1:-1], c[2:])
+    a, b, d = line[prev], line[mid], line[nxt]
+    ab, bd, ad = dnp.hypot(*(b - a).T), dnp.hypot(*(d - b).T), dnp.hypot(*(d - a).T)
+    cross = np.abs((b - a)[:, 0] * (d - a)[:, 1] - (b - a)[:, 1] * (d - a)[:, 0])
+    kap = 2.0 * cross / np.maximum(ab * bd * ad, 1e-12)
+    if not closed:
+        kap = np.r_[kap[0], kap, kap[-1]]
+    # (each point's nearest place on the line, its arc length there)
+    L2 = np.maximum((seg * seg).sum(axis=1), 1e-18)
+    f = np.clip(((at[:, None, :] - line[None, :len(seg)]) * seg[None]).sum(axis=2) / L2[None], 0.0, 1.0)
+    q = line[None, :len(seg)] + f[..., None] * seg[None]
+    j = np.argmin(dnp.hypot(at[:, None, 0] - q[..., 0], at[:, None, 1] - q[..., 1]), axis=1)
+    sa = s[j] + f[np.arange(len(at)), j] * np.sqrt(L2[j])
+    if closed:
+        kk = dnp.interp(sa, np.r_[s[c], s[-1]], np.r_[kap, kap[0]])
+    else:
+        kk = dnp.interp(sa, s[c], kap)
+    return np.where(kk > 0.0, np.sqrt(DRIVE_LIFT_G * G / np.maximum(kk, 1e-300)) * 3.6, np.inf)
+
+
+def design_kmh(cls, kmh, curve):
+    """A major road's design speed (km/h, per value of curve): the lowest of its class's speed (DRIVE_KMH; a link's its
+    road's), its signed limit kmh (None: none) and what its curves allow there (curve: curve_kmh); None for a class with
+    no class speed here (a street: gradelaw's speed). The solve's drive law (drive_radius) and the drivability measure's
+    lift_g read it alike: the user, 2026-12-04, #374 (Nanpu's spiral links, held to a trunk's 100 km/h curves, had no
+    answer; M1's Faughart roundabout read 0.43 g at 90 km/h, about 0.05 g at a ring's 30)."""
+    v = DRIVE_KMH.get(str(cls or "").replace("_link", ""))     # (a link driven as its road, as far as its curves let it)
+    if v is None:
+        return None
+    v = min(v, float(kmh)) if kmh else v
+    return np.minimum(v, np.asarray(curve, np.float64))
+
+
+def drive_radius(m, curve=np.inf):
+    """The vertical curve radius (m) a major road's member m is driven over at its design speed (design_kmh; curve:
+    what its curves allow there, km/h, inf on a straight), v^2 / (DRIVE_LIFT_G g): a link as its road (Suedtiroler
+    Platz's secondary links, 9 m decks, rose 2 m to a crest at 22 %), slower on its own curves; None for others (a
+    street, a track)."""
     if _network.family(m.kind) != "road":
         return None
-    v = DRIVE_KMH.get(str(m.cls or "").replace("_link", ""))     # (a link driven as its road: drivability's)
+    v = design_kmh(m.cls, m.kmh, curve)
     if v is None:
         return None
     v = v / 3.6
-    return v * v / (DRIVE_LIFT_G * 9.81)
+    return v * v / (DRIVE_LIFT_G * G)
 
 
 def law_of(m, urban=False):
-    """(grade, vertical curve radius m, km/h) member m is held to: member_law's, its curve no tighter than drive_radius."""
+    """(grade, vertical curve radius m, km/h) member m is held to on a straight: member_law's, its curve no tighter than
+    drive_radius (curve_law: where it bends)."""
     grade, rad, kmh = member_law(m, urban)
     dr = drive_radius(m)
-    return grade, (rad if dr is None else max(rad, dr)), kmh
+    return grade, (rad if dr is None else max(rad, float(dr))), kmh
+
+
+def curve_law(m, curve):
+    """The vertical curve radius (m, per value of curve) a road's member m (not a path) is held to where its curves
+    allow curve km/h (curve_kmh): its own law's at the lower of its speed and curve (gradeshapes.road_curve_radius) and
+    drive_radius's there, the larger."""
+    rad = _gsh.road_curve_radius(np.minimum(float(_gsh.speed(m)), np.asarray(curve, np.float64)))
+    dr = drive_radius(m, curve)
+    return rad if dr is None else np.maximum(rad, dr)
 
 
 def stacked(network, samples):
@@ -217,6 +303,11 @@ def lay(network, samples, ground, shore=None):
         law = {k: law_of(network.members[k[0]], k[1]) for k in set(key)}
         grade[sl], R[sl], kmh[sl] = (np.array([law[k][j] for k in key]) for j in range(3))
         mem = samples.member[sl]
+        for k in set(mem.tolist()):     # (a road's vertical curves where it bends: at what its curves allow there)
+            m = network.members[k]
+            if _network.family(m.kind) == "road" and (m.cls or "") not in _gsh.PATHS:
+                i = sl.start + np.flatnonzero(mem == k)
+                R[i] = curve_law(m, curve_kmh(network.net.lines[k], samples.xy[i]))
         ds = np.diff(samples.s[sl])
         span = np.r_[ds, 0.0] / 2 + np.r_[0.0, ds] / 2 if len(ds) else np.ones(1)   # (m of the path each sample stands for)
         on = earth[sl]

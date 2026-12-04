@@ -192,8 +192,14 @@ def curve_radius(m):
         return max(R_MIN_RAIL_M, v * v / A_VERT_RAIL)
     if m.cls in PATHS:
         return R_MIN_ROAD_M
-    v = speed(m) / 3.6
-    return max(R_MIN_ROAD_M, v * v / A_VERT)
+    return float(road_curve_radius(speed(m)))
+
+
+def road_curve_radius(kmh):
+    """The tightest vertical curve (radius, m) of a road (not a path) driven at kmh (a number or an array): v^2 / A_VERT,
+    never under R_MIN_ROAD_M (curve_radius at the member's speed; grade3d.laws at its design speed, #374)."""
+    v = np.asarray(kmh, np.float64) / 3.6
+    return np.maximum(R_MIN_ROAD_M, v * v / A_VERT)
 
 
 def headroom(m, q=None):
