@@ -1521,42 +1521,72 @@ class UnderpassTest(unittest.TestCase):
 # of every span, which prices a rise the frontage roads would hold down as free: a motorway under a deck whose ramps cannot
 # rise is the legacy pass's dip, as these tests hold)
 @unittest.mock.patch.object(grading, "SHAPES_ON", False)
+def _under_clear(span_m):
+    """m a road under a deck of span_m clears its girders by: the dip's own clearance (grading's underpass: the span's
+    deck_road_clear and the lower road's ROAD_LIFT; upstream's one UNDER_CLEAR_M, DECK_ROAD_CLEAR + ROAD_LIFT, is gone)."""
+    return roads.deck_road_clear(roads.deck_depth(span_m)) + grading.ROAD_LIFT
+
+
+_HELD_MWAY = [(-300, 0), (300, 0)]
+_HELD_BRIDGE = [(0, -20), (0, 20)]
+# (the ramps and the frontage roads meet at junctions 6 m past the deck's ends, each line ending there as the map's do)
+_HELD_RAMPS = [[(0, -260), (0, -26)], [(0, -26), (0, -20)], [(0, 20), (0, 26)], [(0, 26), (0, 260)]]
+_HELD_FRONTAGE = [[(-150, -26), (0, -26)], [(0, -26), (150, -26)], [(-150, 26), (0, 26)], [(0, 26), (150, 26)]]
+_HELD_LINES = [_HELD_MWAY, _HELD_BRIDGE] + _HELD_RAMPS + _HELD_FRONTAGE
+_HELD_CLASSES = ["motorway", "tertiary"] + ["tertiary"] * 4 + ["residential"] * 4
+
+
+def _held_heights(g):
+    """(the motorway under the deck, the deck over it, the frontage road at 2 m steps from its junction (0, 26) out to
+    60 m) on Grader g of the _HELD lines: the graded ground, the deck as the 3D solve made it (its planner's shapes)."""
+    la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0]), np.array([0.0]), 0.0)
+    mway = float(g.apply(la, lo, np.full(1, 10.0))[0])
+    pl = g.store.planners_of(la, lo)[0][0]
+    e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
+    q = np.c_[e, n]
+    deck = float(grading._Planner._shape_at(pl, q, q, "id001", ("deck",))[0][0])
+    s = np.arange(0.0, 60.01, 2.0)
+    fla, flo, _ = FRAME.enu_to_geodetic(s, np.full(len(s), 26.0), 0.0)
+    return mway, deck, g.apply(fla, flo, np.full(len(s), 10.0))
+
+
 class UnderpassShortfallTest(unittest.TestCase):
     @unittest.mock.patch.object(grading, "ROAD_LAWS_ON", False)     # (the dip's own rule; a motorway's laws lengthen it)
-    def test_road_under_gives_way_for_what_the_ramps_could_not_raise(self):
+    def test_a_bridges_junctions_rise_and_the_road_under_keeps_its_ground(self):
         """A local road's bridge over a motorway (the motorway never rises): with room for its ramps the overpass rises
-        and the motorway stays; with frontage roads hugging both ends (the ramps held down) the motorway dips under it
-        instead (BR-381 near Pouso Alegre: ~1 m of clearance, the AI car drove into the abutment)."""
-        mway = [(-300, 0), (300, 0)]
-        bridge = [(0, -20), (0, 20)]
-        ramps = [[(0, -260), (0, -20)], [(0, 20), (0, 260)]]
-        frontage = [[(-150, -26), (150, -26)], [(-150, 26), (150, 26)]]
-
+        and the motorway stays. With frontage roads meeting its ramps 6 m past the deck's ends (BR-381 near Pouso
+        Alegre) the junctions rise with the ramps: the road meeting a bridge "takes its height at the junction, then
+        rises or falls back from it, within its grade limits, until it meets the ground" (AGENTS.md, invariant 5).
+        The motorway meets nothing there and keeps its ground (invariant 3) under a deck that clears it: moving the
+        ground costs more than moving the overpass (the user's cost order, #375). Before, the motorway was dug under
+        the deck instead (the coordinator's decision on #503; BR-381 had ~1 m of clearance, the AI car drove into the
+        abutment)."""
         def motorway_z(lines, classes):
             f = features(lines, classes, flags=[(1, "is_bridge")])
             g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.0))
             la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0, 250.0]), np.array([0.0, 0.0]), 0.0)
             return g.apply(la, lo, np.full(2, 10.0))
-        free = motorway_z([mway, bridge] + ramps, ["motorway", "tertiary", "tertiary", "tertiary"])
+        free = motorway_z([_HELD_MWAY, _HELD_BRIDGE, [(0, -260), (0, -20)], [(0, 20), (0, 260)]],
+                          ["motorway", "tertiary", "tertiary", "tertiary"])
         self.assertAlmostEqual(float(free[0]), 10.0, delta=0.3, msg="the overpass rises: the motorway stays")
-        held = motorway_z([mway, bridge] + ramps + frontage, ["motorway", "tertiary", "tertiary", "tertiary",
-                                                               "residential", "residential"])
-        self.assertLess(float(held[0]), 10.0 - 0.6 * grading.UNDER_CLEAR_M, "ramps held down: the motorway dips")
-        self.assertAlmostEqual(float(held[1]), 10.0, delta=0.1, msg="back up past its ramp")
-        with unittest.mock.patch.object(grading, "UNDER_ANY_ON", False):
-            off = motorway_z([mway, bridge] + ramps + frontage, ["motorway", "tertiary", "tertiary", "tertiary",
-                                                                  "residential", "residential"])
-        self.assertAlmostEqual(float(off[0]), 10.0, delta=0.3, msg="BNE_UNDERPASS_ANY=off: as before")
+        g = grading.Grader(FRAME, FakeMD(features(_HELD_LINES, _HELD_CLASSES, flags=[(1, "is_bridge")])),
+                           lambda la, lo: np.full(np.shape(la), 10.0))
+        mway, deck, front = _held_heights(g)
+        self.assertAlmostEqual(mway, 10.0, delta=0.25, msg="the motorway keeps its ground")
+        self.assertGreaterEqual(deck - mway, _under_clear(40.0) - 0.05, "the deck clears it")
+        self.assertGreater(float(front[0]), 10.0 + 2.0, "the frontage junction rises with the ramps")
+        self.assertAlmostEqual(float(front[-1]), 10.0, delta=0.1, msg="and falls back to its ground")
+        self.assertLessEqual(float(np.abs(np.diff(front)).max()) / 2.0, 0.12 + 0.02, "within a street's grade")
+        self.assertAlmostEqual(float(motorway_z(_HELD_LINES, _HELD_CLASSES)[1]), 10.0, delta=0.1,
+                               msg="the motorway on its ground past the ramps")
 
     def test_on_lidar_a_road_level_with_the_decks_ends_keeps_its_ground(self):
         """Pittsburgh's 28th Street Bridge (the user's report, 2026-10-29): its mapped end lay level with Sassafras Way
         under it in the lidar, which has the alley's own ground there; dug 8 m, the dip ran on into Liberty Avenue. On
-        lidar the road keeps its ground; on the coarse models (no cutting in them: BR-381) it still dips."""
-        mway = [(-300, 0), (300, 0)]
-        lines = [mway, [(0, -20), (0, 20)], [(0, -260), (0, -20)], [(0, 20), (0, 260)],
-                 [(-150, -26), (150, -26)], [(-150, 26), (150, 26)]]
-        classes = ["motorway", "tertiary", "tertiary", "tertiary", "residential", "residential"]
-
+        lidar the road keeps its ground. On the coarse models (no cutting in them: BR-381) it was dug: now the bridge's
+        junctions rise there too, "the road meeting it takes its height at the junction, then rises or falls back from
+        it, within its grade limits, until it meets the ground" (AGENTS.md, invariant 5), and the road under keeps its
+        ground under a deck that clears it (the user's cost order, #375; the coordinator's decision on #503)."""
         class Dem:
             def __init__(self, coarse):
                 self.coarse = coarse
@@ -1564,14 +1594,16 @@ class UnderpassShortfallTest(unittest.TestCase):
             def coarse_at(self, lat, lon):
                 return self.coarse
 
-        def motorway_z(coarse):
-            g = grading.Grader(FRAME, FakeMD(features(lines, classes, flags=[(1, "is_bridge")])),
-                               lambda la, lo: np.full(np.shape(la), 10.0))
-            g.dem = Dem(coarse)
-            la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0]), np.array([0.0]), 0.0)
-            return float(g.apply(la, lo, np.full(1, 10.0))[0])
-        self.assertAlmostEqual(motorway_z(False), 10.0, delta=0.1, msg="lidar: the road under keeps its ground")
-        self.assertLess(motorway_z(True), 10.0 - 0.6 * grading.UNDER_CLEAR_M, "coarse: it dips as before")
+        for coarse in (False, True):
+            with self.subTest(coarse=coarse):
+                g = grading.Grader(FRAME, FakeMD(features(_HELD_LINES, _HELD_CLASSES, flags=[(1, "is_bridge")])),
+                                   lambda la, lo: np.full(np.shape(la), 10.0))
+                g.dem = Dem(coarse)
+                mway, deck, front = _held_heights(g)
+                self.assertAlmostEqual(mway, 10.0, delta=0.25, msg="the road under keeps its ground")
+                self.assertGreaterEqual(deck - mway, _under_clear(40.0) - 0.05, "the deck clears it")
+                self.assertGreater(float(front[0]), 10.0 + 2.0, "the frontage junction rises with the ramps")
+                self.assertAlmostEqual(float(front[-1]), 10.0, delta=0.1, msg="and falls back to its ground")
 
 
     def test_a_deck_on_its_embankments_is_not_taken_for_one_down_their_slopes(self):
