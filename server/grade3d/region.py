@@ -444,18 +444,18 @@ def cell_box(planner, home):
 DECK_ON_LINE_M = 3.0        # m: a deck's end lies on its road's line (decks.find puts it there); farther, the line's end
 
 
-def _on_decks(xy, spans):
-    """(k,) bool: the points of a road's line xy (k, 2) on one of its decks spans [(xy_a, xy_b)] (decks.find's ends):
-    between the two ends' places along the line. An end off the line (the line cut short of it) is the line's end that
-    way; both off it, the deck is not on this line."""
+def _span_arcs(xy, spans):
+    """(s (k,), [(lo, hi)]): the arc length of a road's line xy (k, 2) at each point, and of each deck of spans [(xy_a,
+    xy_b)] (decks.find's ends) the arcs along the line between its two ends' places on it. An end off the line (the
+    line cut short of it) is the line's end that way; both off it, the deck is not on this line."""
     xy = np.asarray(xy, np.float64)
-    on = np.zeros(len(xy), bool)
-    if len(xy) < 2 or not spans:
-        return on
+    if len(xy) < 2:
+        return np.zeros(len(xy)), []
     d = np.diff(xy, axis=0)
     L = np.hypot(d[:, 0], d[:, 1])
     s = np.r_[0.0, np.cumsum(L)]
-    for a, b in spans:
+    out = []
+    for a, b in spans or ():
         at = []
         for q in (a, b):
             w = np.asarray(q, np.float64) - xy[:-1]
@@ -467,8 +467,35 @@ def _on_decks(xy, spans):
             continue
         lo, hi = sorted((at[0][0], at[1][0]))
         if hi - lo > 0.0:
-            on |= (s >= lo) & (s <= hi)
+            out.append((lo, hi))
+    return s, out
+
+
+def _on_decks(xy, spans):
+    """(k,) bool: the points of a road's line xy (k, 2) on one of its decks spans [(xy_a, xy_b)] (decks.find's ends):
+    between the two ends' places along the line (_span_arcs)."""
+    s, arcs = _span_arcs(xy, spans)
+    on = np.zeros(len(s), bool)
+    for lo, hi in arcs:
+        on |= (s >= lo) & (s <= hi)
     return on
+
+
+def deck_lines(xy, z, spans):
+    """[(xy (k, 2), z (k,))] of the decks spans [(xy_a, xy_b)] (decks.find's ends) along a road's line xy (k, 2) with
+    its heights z (k,): each from its one end to its other (_span_arcs: their places on the line, interpolated with
+    their heights), the line's own points between. The deck as the build draws it (grading's _solved_decks: the same
+    ends), not the line's points on it alone: those start up to a step inside its ends, and the ground there was held
+    to nothing (Porte Maillot's lid deck 3f87a954 began 3.8 m after the road it comes off ended, that road's ground
+    over the deck there, #439)."""
+    xy = np.asarray(xy, np.float64)
+    z = np.asarray(z, np.float64)
+    s, arcs = _span_arcs(xy, spans)
+    out = []
+    for lo, hi in arcs:
+        ss = np.r_[lo, s[(s > lo) & (s < hi)], hi]
+        out.append((np.c_[np.interp(ss, s, xy[:, 0]), np.interp(ss, s, xy[:, 1])], np.interp(ss, s, z)))
+    return out
 
 
 def cell_profiles(planner, home):
