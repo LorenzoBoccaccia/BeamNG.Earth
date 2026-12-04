@@ -159,6 +159,11 @@ class _State:
         import fra
         self.fra = fra.Crossings(cache_dir, net) if roads else None     # (the US's level crossings' devices)
         self.grading = bool(grading) and self.md is not None
+        # (a process that does not grade has no 3D solve to read: the roads it paints keep the map's own ranges, roads'
+        # "@map" mode, not grading's hook, which warned of a missing plan store from every such worker: TerrainDriveTest's
+        # --roads off failed on it, #456. The process's state says which, either way: a test's states one after another)
+        import roads as _roads
+        _roads.SOLVED_DECKS_HOOK = gradingmod._solved_decks_hook if self.grading else None
         if self.grading:
             # (the roads layer the build reads is the 3D solve's, each road where it put it in plan: #319)
             self.md.plan_store_fn = self.store
@@ -1050,12 +1055,15 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         cell_fn = lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")   # noqa: E731
 
         def gen(la, lo):        # the ground over the low arches raised over their vaults (roads.arch_raise)
-            z = elev(la, lo)
+            return arch(la, lo, elev(la, lo))
+
+        def arch(la, lo, z):    # (gen.shaped: heightmap.generate despikes elev, then raises it, #363)
             t1 = time.perf_counter()
             z = roadsmod.block_arch_raise(tun, cell_fn, frame, la, lo, z, (cx - half, cy - half, cx + half, cy + half),
                                           elev)
             part_s["arch"] = part_s.get("arch", 0.0) + time.perf_counter() - t1
             return z
+        gen.shaped = (elev, arch)
     l0_st = {}                  # (a provisional block's L0 roads: its painted roads' corridors flattened, l0roads.py)
     def seat_post(u, keep_):
         t1 = time.perf_counter()
@@ -3510,13 +3518,17 @@ def _anchor_drawn(aid, lat, lon, zoom, box):
 
     def drawn(la, lo):
         return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box, elev)
+    # (each despiked as the block's is, heightmap.despiked: elev despiked, then shaped, #363)
+    drawn.shaped = (elev, lambda la, lo, z: roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box, elev))
 
     def pre(la, lo):            # (drawn before the road system's cut: the hand-over's lowering is pre - drawn)
         return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
     pre.elev = elev             # (666: the ground the abutment's seat decides by, roadsys.ground_lowering's pre)
+    pre.shaped = (elev, lambda la, lo, z: roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box))
 
     def unseated(la, lo):       # (666: drawn as without the abutment's seat: the hand-over's choices are made on it)
         return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
+    unseated.shaped = (elev, lambda la, lo, z: roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box))
     pre.unseated = unseated
     return frame, drawn, cell_fn, pre, tunnels
 
