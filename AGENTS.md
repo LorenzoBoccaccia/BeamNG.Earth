@@ -57,39 +57,57 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
      restriction so it gradualy raise backward from the junction until it meet the actual ground height) then
      earthwork fill underneath the road, and road that pass under clean these earthwork with walls so the earthwork
      doesn't ruin near or crossing roads".
-6. **A road is driven at its design speed, and the solve and the measure read the same one.**
-   - Its design speed at each point is the lowest of three:
-     - its class's speed;
-     - its signed `maxspeed`;
-     - what its own curves allow there at the drive law's 0.2 g: v = √(0.2 · g · R), R its plan radius.
-   - The solve's vertical curves (`grade3d.laws`: the drive law and the class's comfort law) and drivability's
-     `lift_g` read that one speed (`laws.design_kmh`, `laws.curve_kmh`).
-   - The user, 2026-12-04, #374 ("2 ok"), asked by agent c84f6867. A roundabout's ring is one case of it: M1's
-     Faughart roundabout read 0.43 g at 90 km/h, about 0.05 g at a ring's 30.
+10. **A car park's roads are built as a car park is, not as a road.**
+    - A car park's roads are its aisles (`service=parking_aisle`) and its service roads inside a car park with
+      storeys (`parking=multi-storey`, or `building:levels` of 2 or more on the parking area). Where no maxheight is
+      tagged, they have a car's storey of headroom: 2.3 m (`roads.CAR_PARK_HEADROOM_M`), not a truck's. The vans
+      and trucks a car park serves park on its roof.
+    - Its ramps meet its floors on vertical curves of 15 m (`roads.CAR_PARK_CURVE_M`), not a road's 60 m.
+    - The structure under a storey is its floor slab, 0.35 m (`roads.CAR_PARK_SLAB_M`), not a bridge's girders.
+    - The real one: Barcelona's car park at Carrer de Santander 67-69 (El Bon Pastor) has two levels and a roof
+      deck, with straight external ramps of about 50 m along its sides. The Spanish car park ordinances give 2.20 m
+      of headroom, ramps of at most 16 % (12 % curved), and a ramp meeting its floor slab on a vertical curve of
+      radius over 15 m (Valencia's ordinance, art. 12).
+    - The user, 2026-12-04, #318: "a car-park aisle with no maxheight gets a car's storey of headroom, not a
+      truck's"; on the curve and the slab, "4 ok".
+11. **A road is driven at its design speed, and the solve and the measure read the same one.**
+    - Its design speed at each point is the lowest of three:
+      - its class's speed;
+      - its signed `maxspeed`;
+      - what its own curves allow there at the drive law's 0.2 g: v = √(0.2 · g · R), R its plan radius.
+    - The solve's vertical curves (`grade3d.laws`: the drive law and the class's comfort law) and drivability's
+      `lift_g` read that one speed (`laws.design_kmh`, `laws.curve_kmh`).
+    - The user, 2026-12-04, #374 ("2 ok"), asked by agent c84f6867. A roundabout's ring is one case of it: M1's
+      Faughart roundabout read 0.43 g at 90 km/h, about 0.05 g at a ring's 30.
 
 ## Working on it
 
-7. **Principled rules only.**
+6. **Principled rules only.**
    - No special case for one site.
    - No fallback, alternative, switch or second path.
    - No duplicate or prototype files.
-   - A contradiction between rules, or between a rule and a test, goes to the user. Never relax a rule or a test
-     without the user's decision.
-8. **No drivability site gets worse.**
-   - A change merges at `server/tests/drivability.py` 0 worse against the baseline. The exceptions are items the user
-     has accepted by name, written on the pull request.
+   - A contradiction between rules, or between a rule and a test, goes to the agent that started you (the
+     coordinator). Never relax a rule or a test on your own.
+   - The coordinator decides it and records the decision on the issue. It brings the user only a case that leaves the
+     game undriveable, where the approach has to be decided. Invariants stay the user's alone.
+   - The user, 2026-12-04: "don't bring me a number of low stake decisions you know what I want bring me when
+     something result in undriveable in game situations where a decision on the approach need to be made".
+7. **No drivability site gets worse.**
+   - A change merges at `server/tests/drivability.py` 0 worse against the baseline. The exceptions are items accepted by
+     name and written on the pull request. The coordinator accepts an item that stays driveable in game. An item that
+     leaves the road undriveable goes to the user (item 6).
    - The baseline moves only in its own pull request (`CLAUDE.md`).
    - **Merge fast:** every piece of work that is 0 worse is split out and merged at once, so the other agents build
      and test on it. A branch doesn't hold its regression-free parts back to land as one whole. The user, 2026-12-04,
      #436: "as a rule do all merge without regression as fast as possible so other agent can test on them".
-9. **These are real roads, so look at the real one.**
+8. **These are real roads, so look at the real one.**
    - When a place is unclear (a portal, a junction's levels, a wall, a lane layout), check what it looks like in the
      real world (aerial imagery, street-level photos, published drawings) before deciding what the rule should make
      of it.
    - The user, 2026-12-03: "these are real road, so we can check what they look like in the real world".
-   - A worse item put to the user, or a new law proposed to them, comes with that check: what the real road there
+   - A worse item or a new law brought for a decision comes with that check: what the real road there
      looks like, and whether the old or the new answer is closer to it (#436).
-10. **The default flags are no longer held at v1.3.1.**
-    - Upstream's rule "the default flags are exactly v1.3.1; everything new sits behind a flag" does not hold in this
-      fork.
-    - The user, 2026-12-03, #261: "yeah retire that".
+9. **The default flags are no longer held at v1.3.1.**
+   - Upstream's rule "the default flags are exactly v1.3.1; everything new sits behind a flag" does not hold in this
+     fork.
+   - The user, 2026-12-03, #261: "yeah retire that".
