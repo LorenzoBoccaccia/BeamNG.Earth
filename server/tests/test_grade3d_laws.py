@@ -136,16 +136,32 @@ def test_a_deck_and_a_tunnel_cost_nothing_to_move():
     assert np.all(lw.w[sm.of(p)][(x > 0.5) & (x < 99)] > 0.0)
 
 
-def test_where_two_lines_are_stacked_the_terrain_is_neithers():
-    # (a deck over a street: the street's samples under the deck, and STACK_M past it, cost nothing to move)
-    ms = [_m("w", _line(-300, 0, -60, 0)), _m("deck", _line(-60, 0, 60, 0, 13), "deck", level=1.0),
-          _m("e", _line(60, 0, 300, 0)), _m("st", _line(0, -300, 0, 300, 61))]
+def test_where_two_earth_lines_are_stacked_the_terrain_is_neithers():
+    # (two ground roads one over the other, no structure: the heightmap has one height there and does not say whose)
+    ms = [_m("over", _line(-300, 0, 300, 0, 61), level=1.0), _m("st", _line(0, -300, 0, 300, 61))]
     net, sm, lw = _lay(ms)
     st = _p(net, "st")
     y = sm.xy[sm.of(st), 1]
     w = lw.w[sm.of(st)]
     assert np.all(w[np.abs(y) <= 4.0 + laws.STACK_M] == 0.0)
     assert np.all(w[np.abs(y) > 4.0 + 1.5 + laws.STACK_M + 10.0] > 0.0)
+
+
+def _deck_over_street(elev=None):
+    ms = [_m("w", _line(-300, 0, -60, 0)), _m("deck", _line(-60, 0, 60, 0, 13), "deck", level=1.0),
+          _m("e", _line(60, 0, 300, 0)), _m("st", _line(0, -300, 0, 300, 61))]
+    return _lay(ms, elev)
+
+
+def test_a_street_under_a_deck_costs_its_earthwork_against_its_terrain():
+    # (#375, the user: moving the ground costs more than moving the overpass. Boston's Bowker merge cut the primaries
+    # under it 2.8 m, free there)
+    net, sm, lw = _deck_over_street(lambda xy: 10.0 + 0.01 * xy[:, 1])
+    st = _p(net, "st")
+    assert np.all(lw.w[sm.of(st)] > 0.0)
+    assert np.allclose(lw.t[sm.of(st)], 10.0 + 0.01 * sm.xy[sm.of(st), 1])
+    deck = [str(m.key) for m in net.members].index("deck")
+    assert np.all(lw.w[sm.member == deck] == 0.0)          # (the deck's height is free)
 
 
 def test_a_road_may_follow_ground_steeper_than_its_grade():
@@ -162,3 +178,18 @@ def test_the_chain_is_what_the_solve_reads():
     assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "lo", "step"}
     assert len(ch["t"]) == len(ch["lo"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12
+
+
+def test_a_road_on_a_tunnel_s_cover_costs_nothing_to_move_there():
+    # (#375, Vienna's S1 at Rautenweg and Breitenleer: the streets on the tube's roof, the heightmap 5 m lower in the
+    # tube's trench; the cover is the tunnel's, which costs no earthwork)
+    def trench(xy):
+        return 10.0 - np.where((np.abs(xy[:, 1]) <= 30.0) & (np.abs(xy[:, 0]) <= 60.0), 5.0, 0.0)
+    ms = [_m("w", _line(-300, 0, -60, 0)), _m("tube", _line(-60, 0, 60, 0, 13), "tunnel", level=-1.0),
+          _m("e", _line(60, 0, 300, 0)), _m("st", _line(0, -300, 0, 300, 61))]
+    net, sm, lw = _lay(ms, trench)
+    st = _p(net, "st")
+    y = sm.xy[sm.of(st), 1]
+    w = lw.w[sm.of(st)]
+    assert np.all(w[np.abs(y) <= 4.0 + laws.STACK_M] == 0.0)
+    assert np.all(w[np.abs(y) > 4.0 + 1.5 + laws.STACK_M + 10.0] > 0.0)
