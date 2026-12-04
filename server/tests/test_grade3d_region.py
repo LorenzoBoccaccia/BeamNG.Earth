@@ -342,3 +342,54 @@ def test_a_block_with_no_answer_names_where_and_the_test_side_what():
     named = "\n".join(region.conflict(pl, 0, 0))
     assert "clearance" in named and "mid" in named, named
     assert region.conflict(_Planner(_city(-800, 800)), 0, 0) == []
+
+
+def _lid_and_street():
+    """A road on the ground 60 m long into a node at (0, 0) (the stretch the solve lays as a deck over a tube: decks.find
+    replaced) and on along x, flat, and a street leaving the node at 14 degrees beside it, up a hillside."""
+    from grade3d import ground, laws, layers, network, problem, samples, solve
+
+    def m(key, line, n):
+        xs = np.linspace(line[0][0], line[1][0], n)
+        ys = np.linspace(line[0][1], line[1][1], n)
+        return Member(key, np.stack([xs, ys], 1), "ground", "secondary", None, 0.0, 4.0, None, None, lane=4.0)
+    ms = [m("w", ((-300, 0), (-60, 0)), 61), m("lid", ((-60, 0), (0, 0)), 16), m("on", ((0, 0), (300, 0)), 61),
+          m("street", ((0, 0), (-194, 48.5)), 51)]
+    net = network.build(ms)
+    sm = samples.sample(net, layers.order(net))
+    g = ground.smooth(sm, ground.read(lambda xy: 10.0 + 0.1 * np.maximum(np.asarray(xy)[:, 1], 0.0), sm))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g))
+    c0, c1 = np.array([-np.inf, -np.inf]), np.array([np.inf, np.inf])
+    return net, sm, pr, solve.block_of(pr, sm, c0, c1, region.RAMP_M + region.MARGIN_M), c0, c1
+
+
+def test_a_deck_the_solve_lays_holds_the_street_at_its_node_in_the_same_solve(monkeypatch):
+    # (#478: a deck laid over a tube is known only from the heights (Rautenweg's by its cover, Suedtiroler's by its
+    # crossing's approach): the loop lays it, adds its laws, solves again; the street ends no higher than it)
+    from grade3d import decks
+    linenet.reset()
+    net, sm, pr, b, c0, c1 = _lid_and_street()
+    lid = next(mm for mm in net.members if str(mm.key) == "lid")
+    monkeypatch.setattr(decks, "find", lambda *a, **k: [(outputs.fid_of(lid), np.array([-60.0, 0.0]),
+                                                         np.array([0.0, 0.0]))])
+    assert not [w for w in pr.why if w[0] == "deck"]
+    z, d, dk, passes = region._solved(net, sm, pr, b, c0, c1, "test")
+    assert d["status"] == "Solved" and passes == 2
+    assert [w for w in pr.why if w[0] == "deck"]
+    key = [str(mm.key) for mm in net.members]
+    lp, sp = (sm.of(net.at[key.index(k)][0]) for k in ("lid", "street"))
+    o = np.argsort(sm.xy[lp][:, 0])
+    xy = sm.xy[sp]
+    beside = (xy[:, 1] > 0.5) & (xy[:, 1] < 8.0) & (xy[:, 0] > -60.0)
+    assert beside.sum() >= 3
+    assert (z[sp][beside] <= np.interp(xy[beside, 0], sm.xy[lp][o, 0], z[lp][o]) + 1e-6).all()
+
+
+def test_a_block_with_no_deck_laid_at_a_node_solves_once(monkeypatch):
+    from grade3d import decks
+    linenet.reset()
+    net, sm, pr, b, c0, c1 = _lid_and_street()
+    monkeypatch.setattr(decks, "find", lambda *a, **k: [])
+    n = len(pr.couplings)
+    _z, d, dk, passes = region._solved(net, sm, pr, b, c0, c1, "test")
+    assert d["status"] == "Solved" and passes == 1 and dk == [] and len(pr.couplings) == n
