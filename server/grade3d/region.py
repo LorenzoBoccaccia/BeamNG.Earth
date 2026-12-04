@@ -209,19 +209,27 @@ def _solve_block(planner, bx, by):
 
 def _solved(net, sm, pr, b, c0, c1, what):
     """(z (n,), diagnostics, decks, passes): the block's heights and the decks it lays on them, in one loop, the same
-    for every block (#478): solve; lay the decks (decks.find); add the deck-at-node laws (problem.deck_ends) of the
+    for every block (#478): solve; lay the decks (decks.spans); add the deck-at-node laws (problem.deck_ends) of the
     decks laid over tubes, which only the heights decide (a deck's cover, its crossing's approach); solve again while
-    a law was added. The laws only accumulate: a deck laid once keeps its laws, whether a later pass lays it or not.
-    They come from a finite set (every pair of a road and the road beside it at their node), so the loop ends. A block
-    with no deck laid at a node adds none and solves once. pr gains the laws added (why ("deck", stretch))."""
+    a law was added. The decks and their laws only accumulate: a deck laid once stays laid, with its laws, whether a
+    later pass would lay it or not, so the decks the build lays are the ones the laws were posed for. A later pass that
+    no longer lays one does so because its laws held the road as a deck (the cover over the tube grew because the road
+    beside it was held no higher than the deck): taken back, its road would stand on ground the laws did not shape for
+    it (Vienna's S1 at Breitenleer: 86 laws kept for decks a last pass no longer laid, the street beside secondary
+    92372ee2's deck 0.25 g off it). Both come from finite sets (every crossing's span, every pair of a road and the
+    road beside it at their node), so the loop ends. A block with no deck laid at a node adds none and solves once. pr
+    gains the laws added (why ("deck", stretch))."""
     have = {c for c, (w, _k) in zip(pr.couplings, pr.why) if w == "deck"}
+    kept = {}                   # (the decks' spans laid so far: decks.spans')
     passes = 0
     while True:
         zb, d, _s = solve.solve_block(pr, b, what)
         passes += 1
         z = np.full(len(sm), np.nan)
         z[b.idx] = zb
-        dk = decks.find(net, sm, pr, z, c0, c1)
+        for k, ss in decks.spans(net, sm, pr, z, c0, c1).items():
+            kept.setdefault(k, set()).update(ss)
+        dk = decks.lay(sm, kept)
         new = [(c, s) for c, s in problem.deck_ends(net, sm, pr.couplings, _laid(net, sm, dk)) if c not in have]
         if not new:
             return z, d, dk, passes

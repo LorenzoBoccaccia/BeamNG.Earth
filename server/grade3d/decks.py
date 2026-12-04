@@ -112,6 +112,11 @@ def _at(sm, p, s0):
 
 def find(net, sm, pr, z, lo=None, hi=None):
     """[(fid, xy_a, xy_b)] of the decks: the upper road's span over each tube it has no room to be a tunnel over."""
+    return lay(sm, spans(net, sm, pr, z, lo, hi))
+
+
+def spans(net, sm, pr, z, lo=None, hi=None):
+    """{(path, fid): [(s_a, s_b)]} the decks find lays, as arcs along their paths, before lay merges them."""
     from . import outputs
     spans = {}                  # (path, fid) -> [(s_a, s_b)]
     bands = None                # (_bands, made when an end is made longer)
@@ -167,9 +172,15 @@ def find(net, sm, pr, z, lo=None, hi=None):
             a, b = max(sa, float(path.start[k])), min(sb, float(path.start[k] + net.net.L[i]))
             if b - a > 1e-6 and net.members[i].kind in UPPER:
                 spans.setdefault((pu, outputs.fid_of(net.members[i])), []).append((a, b))
+    return spans
+
+
+def lay(sm, spans):
+    """[(fid, xy_a, xy_b)] of the decks spans ({(path, fid): [(s_a, s_b)]}, spans') lays: one road's spans within
+    MOUTH_M of each other are one deck."""
     out = []
     for (p, fid), ss in sorted(spans.items(), key=lambda kv: (kv[0][0], kv[0][1])):
-        ss.sort()
+        ss = sorted(ss)
         merged = [list(ss[0])]
         for a, b in ss[1:]:
             if a - merged[-1][1] < MOUTH_M:

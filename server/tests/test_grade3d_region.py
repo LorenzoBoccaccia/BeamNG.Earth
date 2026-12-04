@@ -363,15 +363,23 @@ def _lid_and_street():
     return net, sm, pr, solve.block_of(pr, sm, c0, c1, region.RAMP_M + region.MARGIN_M), c0, c1
 
 
+def _lid_span(net, sm):
+    """decks.spans' {(path, fid): [(s_a, s_b)]} of the deck over the whole of _lid_and_street's "lid"."""
+    key = [str(mm.key) for mm in net.members]
+    k = key.index("lid")
+    p = net.at[k][0]
+    sl = sm.of(p)
+    s = sm.s[sl][np.asarray(sm.member[sl]) == k]
+    return {(p, outputs.fid_of(net.members[k])): [(float(s.min()), float(s.max()))]}
+
+
 def test_a_deck_the_solve_lays_holds_the_street_at_its_node_in_the_same_solve(monkeypatch):
     # (#478: a deck laid over a tube is known only from the heights (Rautenweg's by its cover, Suedtiroler's by its
     # crossing's approach): the loop lays it, adds its laws, solves again; the street ends no higher than it)
     from grade3d import decks
     linenet.reset()
     net, sm, pr, b, c0, c1 = _lid_and_street()
-    lid = next(mm for mm in net.members if str(mm.key) == "lid")
-    monkeypatch.setattr(decks, "find", lambda *a, **k: [(outputs.fid_of(lid), np.array([-60.0, 0.0]),
-                                                         np.array([0.0, 0.0]))])
+    monkeypatch.setattr(decks, "spans", lambda *a, **k: _lid_span(net, sm))
     assert not [w for w in pr.why if w[0] == "deck"]
     z, d, dk, passes = region._solved(net, sm, pr, b, c0, c1, "test")
     assert d["status"] == "Solved" and passes == 2
@@ -389,7 +397,26 @@ def test_a_block_with_no_deck_laid_at_a_node_solves_once(monkeypatch):
     from grade3d import decks
     linenet.reset()
     net, sm, pr, b, c0, c1 = _lid_and_street()
-    monkeypatch.setattr(decks, "find", lambda *a, **k: [])
+    monkeypatch.setattr(decks, "spans", lambda *a, **k: {})
     n = len(pr.couplings)
     _z, d, dk, passes = region._solved(net, sm, pr, b, c0, c1, "test")
     assert d["status"] == "Solved" and passes == 1 and dk == [] and len(pr.couplings) == n
+
+
+def test_a_deck_laid_once_in_the_loop_stays_laid_with_its_laws(monkeypatch):
+    # (#478: the street's laws held the road as a deck, so its cover grew and a later pass would no longer lay it;
+    # taken back, the street would stand on ground the laws did not shape for it. The build lays what the laws assumed)
+    from grade3d import decks
+    linenet.reset()
+    net, sm, pr, b, c0, c1 = _lid_and_street()
+    calls = []
+
+    def first_only(*a, **k):
+        calls.append(1)
+        return _lid_span(net, sm) if len(calls) == 1 else {}
+    monkeypatch.setattr(decks, "spans", first_only)
+    _z, d, dk, passes = region._solved(net, sm, pr, b, c0, c1, "test")
+    lid = next(mm for mm in net.members if str(mm.key) == "lid")
+    assert d["status"] == "Solved" and passes == 2 and len(calls) == 2
+    assert [f for f, _a, _b in dk] == [outputs.fid_of(lid)]
+    assert [w for w in pr.why if w[0] == "deck"]
