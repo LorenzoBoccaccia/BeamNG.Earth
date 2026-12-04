@@ -4,12 +4,14 @@
 
 Per sample, the grading law of the member it lies on, which no answer goes past: the steepest grade and the tightest
 vertical curve of its class and speed (gradeshapes.max_grade, curve_radius: AASHTO's grades plus the game's, v^2 / a).
-A major road is also driven over as the drivability measure reads it (drive): at its class's driving speed (DRIVE_MS,
-drivability's SPEED_MS) the vertical acceleration v^2 |z(s - C) - 2 z(s) + z(s + C)| / C^2 at most DRIVE_LIFT_G, over
-DRIVE_CHORD_M = C (drivability's LIFT_HALF) at every point s of the line the solve's heights make (straight between its
+A major road is also driven over as the drivability measure reads it (drive): at its design speed (design_ms, the
+measure's own: the lowest of its class's driving speed DRIVE_MS, its signed limit and what its own curves allow there,
+curve_ms; a ramp's loop is not driven at its motorway's 130 km/h: the user, #374) the vertical acceleration
+v^2 |z(s - C) - 2 z(s) + z(s + C)| / C^2 at most DRIVE_LIFT_G, over DRIVE_CHORD_M = C (drivability's LIFT_HALF) at every point s of the line the solve's heights make (straight between its
 samples, as the ground is built): solve.chords. Read at its samples as a curve law, change of grade at most the step
 over R, the line between them measured up to 7 x 4 / 25 = 1.12 times the limit (Vienna's Suedtiroler Platz primary,
-solved to the law, measured 0.216 g, #321). Each member keeps
+solved to the law, measured 0.216 g, #321). Where a road bends, its class's own curve law is read at the lower of its
+speed and what its curves allow too (curve_law). Each member keeps
 its own along a path of several: a link going on into its motorway is a link up to where it joins it (Pregerson's HOV
 connector, chained into the Century Freeway, climbed under the freeway's 844 m curves, its block with no answer). A
 road on the ground may follow its own terrain (the user, 2026-12-04, AGENTS.md 3): its grade and vertical curve no
@@ -21,9 +23,10 @@ over or under another line (STACK_M) its class's laws hold. A major road keeps i
 
 Per sample, its earthwork: the terrain it lies on (its smoothed ground) and what a metre off it costs, its length times
 its carriageway's width times (its speed / REF_KMH)^2, so the faster line moves least. A deck, a rail deck and a tunnel
-cost nothing: they span or bore. Nor does a sample where two lines are stacked (a crossing at two layers, STACK_M along
-each either side): the heightmap has one height there and does not say whose, the square over a tunnel's trough or the
-trough under the square.
+cost nothing: they span or bore. Nor does a sample where two earth lines are stacked (a crossing at two layers with no
+structure, STACK_M along each either side): the heightmap has one height there and does not say whose. Nor a line on a
+tunnel's cover: the cover is the tunnel's (the square over a tunnel's trough). A road under a deck pays against its
+heightmap: moving the ground costs more than moving the overpass, which raises and bends first (the user, #375).
 
 Per sample, its floor: a road or a track on the ground by the sea is never under it. The sea's WaterBlock tiles flood
 their whole square, and the tiles keep a square whole where it is mostly sea: seatiles splits the tiles away from a road
@@ -45,6 +48,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import dnp
 import grading as _grading
 import gradeshapes as _gsh
 import seatiles as _seatiles
@@ -62,11 +66,12 @@ URBAN_R_M = 250.0           # a track's place is in a city with URBAN_ROADS_M of
 URBAN_ROADS_M = 3000.0      # (streets 100 m apart: ~5000 m within 250 m; open country a few hundred)
 CITY_STEP_M = 50.0          # m between a track's places where its city is read (a sample's: its nearest place's)
 DRIVE_LIFT_G = 0.20         # the vertical acceleration a crest or a dip gives at the class's speed, at most (lift_g)
-DRIVE_MS = {"motorway": 36.0, "trunk": 28.0, "primary": 25.0, "secondary": 22.0}   # m/s (drivability.SPEED_MS)
+DRIVE_MS = {"motorway": 36.0, "trunk": 28.0, "primary": 25.0, "secondary": 22.0}   # m/s: a major road's class speed
 DRIVE_CHORD_M = 5.0         # m: half the chord the vertical acceleration is read over (drivability.LIFT_HALF)
 MIN_CHORD_M = DRIVE_CHORD_M / 2.0   # m: a path's terrain curve is read over half a chord this long at least (a path
                             # of 5 m: shorter, the terrain's own noise; the class's curve holds)
 DRIVE_G = 9.81              # m/s^2 (drivability.G)
+CORNER_EPS = 1e-6           # rad: a vertex of a line turning less is on a straight (a line made denser), not a corner
 EARTH_KINDS = ("ground", "rail")
 
 
@@ -177,39 +182,137 @@ def member_law(m, urban=False):
     return float(_gsh.max_grade(m)), float(_gsh.curve_radius(m)), float(_gsh.speed(m))
 
 
-def drive_radius(m):
-    """The radius (m) whose curve a major road's member m is driven over at DRIVE_LIFT_G at its class's driving speed
-    (DRIVE_MS, not its limit: a car drives a city's 50 km/h secondary at 80; a link as its road: Suedtiroler Platz's
-    secondary links, 9 m decks, rose 2 m to a crest at 22 %): v^2 / (DRIVE_LIFT_G g), the drive law's (solve.chords);
+def curve_ms(line, at):
+    """m/s a car drives line's (k, 2) curves at, at each point of at (n, 2) (its nearest place on the line):
+    sqrt(DRIVE_LIFT_G g R), R the line's plan radius there (inf on a straight).
+
+    R is the circle through each corner of the line (a vertex turning by more than CORNER_EPS) and the corners either
+    side of it, 1 / R straight along the line between corners; at an open line's end its neighbour corner's (a line is
+    a piece of its road, cut at a cell or where it goes onto a deck); a closed line's all round. Read from the corners,
+    not over a chord: a mapped arc's corners lie on its circle, a line made denser along its segments has the same
+    corners, and a lone kink between long segments reads as the gentle curve it maps. Over a chord of 5 m the M1's
+    120 km/h motorway at Faughart, its 2 degree kinks 60 m apart, read curves of 100 m (50 km/h); from its corners, 750
+    m and more (170 km/h)."""
+    line = np.asarray(line, np.float64)[:, :2]
+    at = np.asarray(at, np.float64).reshape(-1, 2)
+    line = line[np.r_[True, dnp.hypot(*np.diff(line, axis=0).T) > 1e-9]]
+    out = np.full(len(at), np.inf)
+    if len(line) < 3 or not len(at):
+        return out
+    closed = bool(dnp.hypot(*(line[0] - line[-1])) <= 1e-6)
+    if closed:
+        line = line[:-1]
+    n = len(line)
+    end = np.r_[line[1:], line[:1]] if closed else line[1:]
+    seg = end - line[:len(end)]
+    s = np.r_[0.0, np.cumsum(dnp.hypot(seg[:, 0], seg[:, 1]))]
+    # (the corners: each vertex turning more than CORNER_EPS from the last corner to the next vertex)
+    corner = [0]
+    for i in range(1, n if closed else n - 1):
+        u, w = line[i] - line[corner[-1]], line[(i + 1) % n] - line[i]
+        if abs(float(dnp.arctan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1]))) > CORNER_EPS:
+            corner.append(i)
+    if not closed:
+        corner.append(n - 1)
+    c = np.asarray(corner)
+    if len(c) < 3:
+        return out
+    # (each corner's circle through it and the corners either side: 1 / R = 4 area / (a b c))
+    prev, mid, nxt = (np.roll(c, 1), c, np.roll(c, -1)) if closed else (c[:-2], c[1:-1], c[2:])
+    a, b, d = line[prev], line[mid], line[nxt]
+    ab, bd, ad = dnp.hypot(*(b - a).T), dnp.hypot(*(d - b).T), dnp.hypot(*(d - a).T)
+    cross = np.abs((b - a)[:, 0] * (d - a)[:, 1] - (b - a)[:, 1] * (d - a)[:, 0])
+    kap = 2.0 * cross / np.maximum(ab * bd * ad, 1e-12)
+    if not closed:
+        kap = np.r_[kap[0], kap, kap[-1]]
+    # (each point's nearest place on the line, its arc length there)
+    L2 = np.maximum((seg * seg).sum(axis=1), 1e-18)
+    f = np.clip(((at[:, None, :] - line[None, :len(seg)]) * seg[None]).sum(axis=2) / L2[None], 0.0, 1.0)
+    q = line[None, :len(seg)] + f[..., None] * seg[None]
+    j = np.argmin(dnp.hypot(at[:, None, 0] - q[..., 0], at[:, None, 1] - q[..., 1]), axis=1)
+    sa = s[j] + f[np.arange(len(at)), j] * np.sqrt(L2[j])
+    if closed:
+        kk = dnp.interp(sa, np.r_[s[c], s[-1]], np.r_[kap, kap[0]])
+    else:
+        kk = dnp.interp(sa, s[c], kap)
+    return np.where(kk > 0.0, np.sqrt(DRIVE_LIFT_G * DRIVE_G / np.maximum(kk, 1e-300)), np.inf)
+
+
+def design_ms(cls, kmh, curve):
+    """A major road's design speed (m/s, per value of curve): the lowest of its class's driving speed (DRIVE_MS, not
+    its limit: a car drives a city's 50 km/h secondary at 80; a link's its road's), its signed limit kmh (km/h; None:
+    none) and what its curves allow there (curve, m/s: curve_ms); None for a class with no driving speed (a street, a
+    track). The solve's drive law (drive_radius) and the drivability measure's lift_g read it alike: the user,
+    2026-12-04, #374 (Nanpu's spiral links, held to a trunk's 100 km/h curves, had no answer; M1's Faughart roundabout
+    read 0.43 g at 90 km/h, about 0.05 g at a ring's 30)."""
+    v = DRIVE_MS.get(str(cls or "").replace("_link", ""))     # (a link driven as its road, as far as its curves let it)
+    if v is None:
+        return None
+    v = min(v, float(kmh) / 3.6) if kmh else v
+    return np.minimum(v, np.asarray(curve, np.float64))
+
+
+def drive_radius(m, curve=np.inf):
+    """The radius (m) whose curve a major road's member m is driven over at DRIVE_LIFT_G at its design speed
+    (design_ms; curve: what its curves allow there, m/s, inf on a straight): v^2 / (DRIVE_LIFT_G g), the drive law's
+    (solve.chords; a link as its road: Suedtiroler Platz's secondary links, 9 m decks, rose 2 m to a crest at 22 %);
     None for others (a street, a track)."""
     if _network.family(m.kind) != "road":
         return None
-    v = DRIVE_MS.get(str(m.cls or "").replace("_link", ""))     # (a link driven as its road: drivability's)
+    v = design_ms(m.cls, m.kmh, curve)
     if v is None:
         return None
     return v * v / (DRIVE_LIFT_G * DRIVE_G)
 
 
 def law_of(m, urban=False):
-    """(grade, vertical curve radius m, km/h, drive radius m or 0) member m is held to: member_law's and drive_radius."""
+    """(grade, vertical curve radius m, km/h, drive radius m or 0) member m is held to on a straight: member_law's and
+    drive_radius (curve_law: where it bends)."""
     grade, rad, kmh = member_law(m, urban)
     dr = drive_radius(m)
-    return grade, rad, kmh, (0.0 if dr is None else dr)
+    return grade, rad, kmh, (0.0 if dr is None else float(dr))
 
 
-def stacked(network, samples):
-    """bool (N,): the samples of a crossing at two layers, those its clearance holds (under or over the other's
-    carriageway: problem._reach) and STACK_M along their path past them."""
+def curve_law(m, curve):
+    """(vertical curve radius m, drive radius m or 0), per value of curve, a road's member m (not a path) is held to
+    where its curves allow curve m/s (curve_ms): its class's curve law at the lower of its speed and curve
+    (gradeshapes.road_curve_radius) and drive_radius there."""
+    c = np.asarray(curve, np.float64)
+    rad = _gsh.road_curve_radius(np.minimum(float(_gsh.speed(m)), c * 3.6))
+    dr = drive_radius(m, c)
+    return rad, (np.zeros(len(c)) if dr is None else dr)
+
+
+def _crossed(network, samples, keep):
+    """bool (N,): the samples of the crossings at two layers keep(upper member, lower member) takes ("both" sides, the
+    "lower"'s or the "upper"'s; None: not this one), those its clearance holds (under or over the other's carriageway:
+    problem._reach) and STACK_M along their path past them."""
     out = np.zeros(len(samples), bool)
     for pa, ia, pb, ib, lay in samples.crossings:
         if lay.upper is None:
             continue
+        up, low = (lay.a, lay.b) if lay.upper == "a" else (lay.b, lay.a)
+        side = keep(network.members[up], network.members[low])
+        if not side:
+            continue
         for (p, i, m), (o, j, mo) in (((pa, ia, lay.a), (pb, ib, lay.b)), ((pb, ib, lay.b), (pa, ia, lay.a))):
+            if (side == "lower" and m != low) or (side == "upper" and m != up):
+                continue
             sl = samples.of(p)
             s = samples.s[sl]
             k = _problem._reach(samples, p, i, o, j, float(network.members[mo].half) + _problem.CLEAR_PAD_M)
             out[sl.start + np.flatnonzero((s >= s[k[0]] - STACK_M) & (s <= s[k[-1]] + STACK_M))] = True
     return out
+
+
+def stacked(network, samples):
+    """bool (N,): the samples that cost nothing to move, STACK_M past their crossing's reach: both of two earth lines one
+    over the other (no structure: the map has two ground roads, or a road and a track; the heightmap has one height
+    there and does not say whose), and an earth line on a tunnel's cover (the cover is the tunnel's, which costs no
+    earthwork: Vienna's S1 in its trench at Rautenweg and Breitenleer, the streets on its roof 5-6 m over the trench
+    the heightmap reads, #375)."""
+    return _crossed(network, samples, lambda up, low: "both" if up.kind in EARTH_KINDS and low.kind in EARTH_KINDS
+                    else "upper" if up.kind in EARTH_KINDS and low.kind == "tunnel" else None)
 
 
 def lay(network, samples, ground, shore=None):
@@ -231,6 +334,11 @@ def lay(network, samples, ground, shore=None):
         law = {k: law_of(network.members[k[0]], k[1]) for k in set(key)}
         grade[sl], R[sl], kmh[sl], drive[sl] = (np.array([law[k][j] for k in key]) for j in range(4))
         mem = samples.member[sl]
+        for k in set(mem.tolist()):     # (a road's vertical curves where it bends: at what its curves allow there)
+            m = network.members[k]
+            if _network.family(m.kind) == "road" and (m.cls or "") not in _gsh.PATHS:
+                i = sl.start + np.flatnonzero(mem == k)
+                R[i], drive[i] = curve_law(m, curve_ms(network.net.lines[k], samples.xy[i]))
         ds = np.diff(samples.s[sl])
         span = np.r_[ds, 0.0] / 2 + np.r_[0.0, ds] / 2 if len(ds) else np.ones(1)   # (m of the path each sample stands for)
         on = earth[sl]

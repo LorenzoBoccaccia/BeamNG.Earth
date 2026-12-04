@@ -76,6 +76,15 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
       radius over 15 m (Valencia's ordinance, art. 12).
     - The user, 2026-12-04, #318: "a car-park aisle with no maxheight gets a car's storey of headroom, not a
       truck's"; on the curve and the slab, "4 ok".
+11. **A road is driven at its design speed, and the solve and the measure read the same one.**
+    - Its design speed at each point is the lowest of three:
+      - its class's speed;
+      - its signed `maxspeed`;
+      - what its own curves allow there at the drive law's 0.2 g: v = √(0.2 · g · R), R its plan radius.
+    - The solve's vertical curves (`grade3d.laws`: the drive law and the class's comfort law) and drivability's
+      `lift_g` read that one speed (`laws.design_ms`, `laws.curve_ms`).
+    - The user, 2026-12-04, #374 ("2 ok"), asked by agent c84f6867. A roundabout's ring is one case of it: M1's
+      Faughart roundabout read 0.43 g at 90 km/h, about 0.05 g at a ring's 30.
 
 ## Working on it
 

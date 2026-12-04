@@ -51,24 +51,29 @@ def _held(got):
     assert got["drive_excess_max"] < 1e-6 and got["lean_excess_max"] < 1e-6, got
 
 
-def _measured_lift(net, sm, sol, key, cls):
-    """The drivability measure's lift_g along a road's solved line (straight between its samples, read every metre)."""
+def _measured_lift(net, sm, sol, key):
+    """The drivability measure's lift_g along a road's solved line (straight between its samples, read every metre, at
+    the road's design speed there: drivability.speed, #374)."""
     import drivability as dv
     i = [str(m.key) for m in net.members].index(key)
     p = net.at[i][0]
     s, z = sm.s[sm.of(p)], sol.z[sm.of(p)]
-    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), cls)[0]
+    ss = np.arange(0.0, s[-1], 1.0)
+    xy = np.c_[np.interp(ss, s, sm.xy[sm.of(p)][:, 0]), np.interp(ss, s, sm.xy[sm.of(p)][:, 1])]
+    return dv._lift(np.interp(ss, s, z), dv.speed(net.members[i], net.net.lines[i], xy))[0]
 
 
 def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it():
-    # (#321: Vienna's Suedtiroler Platz primary, a city's 50 km/h street whose own curve is gentler than its drive
-    # radius: its change of grade at each 4 m sample held to the step over the drive radius, measured 0.216 g on the
-    # line between them; over the measure's 5 m chord a curve read at its samples is up to 7 x 4 / 25 = 1.12 times it)
-    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary", kmh=50)]
+    # (#321: Vienna's Suedtiroler Platz primary, a road whose own curve is gentler than its drive radius: its change of
+    # grade at each 4 m sample held to the step over the drive radius, measured 0.216 g on the line between them; over
+    # the measure's 5 m chord a curve read at its samples is up to 7 x 4 / 25 = 1.12 times it. Under the design speed
+    # (#374) a road signed 50 is driven at 50, its own curve law the stricter: a link with no limit, its own curve a
+    # link's 60 km/h and driven as its primary at 90, is one whose drive radius is the larger)
+    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary_link")]
     crest = lambda xy: 10.0 + 0.06 * np.maximum(0.0, 60.0 - np.abs(xy[:, 0]))      # (a 6 % crest, 3.6 m high)
     net, sm, lw, pr, sol, got = _run(ms, crest)
     _held(got)
-    lift = _measured_lift(net, sm, sol, "road", "primary")
+    lift = _measured_lift(net, sm, sol, "road")
     assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6, lift.max()
     # (the crest cut as tight as the law lets it: its chords at their bound)
     cols, coef, bound = solve.chords(pr.chains[0])
@@ -78,7 +83,7 @@ def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it()
         c["R"] = np.maximum(c["R"], c["drive"])
         c["drive"] = np.zeros(len(c["t"]))
     old = solve.solve(pr)
-    assert _measured_lift(net, sm, old, "road", "primary").max() > laws.DRIVE_LIFT_G * 1.1
+    assert _measured_lift(net, sm, old, "road").max() > laws.DRIVE_LIFT_G * 1.1
 
 
 def test_the_drive_law_runs_on_through_a_junction_where_the_road_goes_on():
@@ -101,7 +106,9 @@ def test_the_drive_law_runs_on_through_a_junction_where_the_road_goes_on():
         o = np.argsort(ys)
         z[on] = np.interp(y[on], ys[o], zs[o])
     import drivability as dv
-    assert dv._lift(z, "secondary")[0].max() <= laws.DRIVE_LIFT_G + 1e-6
+    c = [str(m.key) for m in net.members].index("c")
+    v = dv.speed(net.members[c], net.net.lines[c], np.c_[np.zeros(len(y)), y])     # (#374: its design speed)
+    assert dv._lift(z, v)[0].max() <= laws.DRIVE_LIFT_G + 1e-6
     # (across that joint only: the turns from it into the other road are no road going on)
     off = solve._flat(pr.chains, pr.couplings)[0]
     across = [{int(np.searchsorted(off, f, "right") - 1) for f in cols.ravel()}
@@ -574,6 +581,20 @@ def test_the_junction_s_ground_is_a_law_named_by_its_two_roads_when_it_cannot_ho
     named = solve.conflict(pr)
     ground = [ln for ln in named if ln.startswith("junction ground")]
     assert ground and pr.names[pu] in ground[0] and pr.names[pl] in ground[0], named
+
+
+def test_bending_costs_far_under_moving_the_ground():
+    # (#375: raising and bending the structure comes before moving the ground)
+    ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
+          _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
+    _net, _sm, _lw, pr = _pose(ms)
+    c, *_rest, n, _lay = solve.program(pr.chains, pr.couplings, pr.why)
+    w = np.concatenate([ch["w"] for ch in pr.chains])
+    m = int((w > 0).sum())
+    bend = c[n + 2 * m:]
+    bend = bend[bend > 0]
+    # (a sample's grade changing by 0.1 costs under a tenth of the median sample moved a metre)
+    assert len(bend) and 0.1 * bend.max() < 0.1 * np.median(w[w > 0])
 
 
 def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():

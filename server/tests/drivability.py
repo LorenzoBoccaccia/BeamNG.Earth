@@ -21,7 +21,8 @@ Metrics (1 m samples z):
   step_m  |z(s - 1) - 2 z(s) + z(s + 1)| on every wheel track: a ledge or a kink, not a hill (a steady 30 % grade has
           none, a 1 m ledge is a 1 m step)
   grade   |z(s + 4) - z(s)| / 4 on a major road's centre line: a ramp no car climbs
-  lift_g  v^2 |z(s - 5) - 2 z(s) + z(s + 5)| / 25 / g on a major road's centre line, v its class's speed (SPEED_MS):
+  lift_g  v^2 |z(s - 5) - 2 z(s) + z(s + 5)| / 25 / g on a major road's centre line, v its design speed at s (speed:
+          the lowest of its class's, its signed limit and what its curves allow, the solve's drive law's own: #374):
           the vertical acceleration of a car at that speed, a crest that throws it or a dip that bottoms it out
 Surfaces: a road on the ground on the graded physics ground (Grader.apply with ROAD_LIFT, as the terrain blocks) along
 three wheel tracks; a bridge deck or a tunnel floor on its profile (centre line) with LEAD_M of what joins it before
@@ -105,7 +106,6 @@ KEEP_M_SITE = {         # ... these differed (2026-11-11, against the whole capt
     "bologna_929": 800.0,           # (#155: at 600 m the 7 m road into Pertini's split node, 645 m out, was cut, and
                                     # the side street and the trench one path turning back 169 degrees there)
 }
-SPEED_MS = {"motorway": 36.0, "trunk": 28.0, "primary": 25.0, "secondary": 22.0}   # 130, 100, 90, 80 km/h
 G = 9.81
 GRADE_RUN = 4           # m
 LIFT_HALF = 5           # m: half the chord of lift_g (shorter: the DEM's metre noise, not the road's shape)
@@ -116,20 +116,30 @@ JOIN_SAME_M = 10.0      # ... this near for the same road's next part (Casagrand
                         # parallel carriageway's twin structure is another feature, 10 m or more off)
 
 
-def _step(z, cls):
+def _step(z, v):
     return np.abs(z[:-2] - 2 * z[1:-1] + z[2:]), 1
 
 
-def _grade(z, cls):
+def _grade(z, v):
     return np.abs(z[GRADE_RUN:] - z[:-GRADE_RUN]) / GRADE_RUN, 0
 
 
-def _lift(z, cls):
+def _lift(z, v):
     h = LIFT_HALF
-    return (SPEED_MS[cls] * SPEED_MS[cls]) * np.abs(z[:-2 * h] - 2 * z[h:-h] + z[2 * h:]) / (h * h) / G, h
+    vv = np.asarray(v, np.float64)[h:len(z) - h]
+    return (vv * vv) * np.abs(z[:-2 * h] - 2 * z[h:-h] + z[2 * h:]) / (h * h) / G, h
 
 
-# name: (limit, tolerance, f(z, class) -> (values, index of the first value's sample), on wheel tracks / centre only)
+def speed(spec, line, xy):
+    """m/s a car drives a major road at each point of xy (k, 2): its design speed (grade3d.laws.design_ms: the lowest
+    of its class's driving speed, its signed limit and what its line's curves allow there, the solve's drive law's own,
+    the user's #374); None for a road with no driving speed (a street)."""
+    from grade3d import laws
+    v = laws.design_ms(spec.cls, getattr(spec, "kmh", None), laws.curve_ms(line, xy))
+    return None if v is None else np.asarray(v, np.float64)
+
+
+# name: (limit, tolerance, f(z, v) -> (values, index of the first value's sample), on wheel tracks / centre only)
 METRICS = {
     "step_m": (0.10, 0.02, _step, "tracks"),    # m: a smooth road's vertical curve bends a few mm per metre
     "grade": (0.15, 0.005, _grade, "centre"),   # steeper than any but the rarest real major road
@@ -311,9 +321,9 @@ class Report:
         self.steps, self.parts = 0, {}
         self.tracks = []
 
-    def add(self, where, xy, z, inside, centre):
+    def add(self, where, xy, z, inside, centre, v=None):
         """A profile: z at xy (1 m apart) along a wheel track (centre: the centre line), inside: which samples lie
-        within RADIUS_M."""
+        within RADIUS_M; v: a major road's speed at each (m/s, speed), None for others."""
         if np.any(inside):
             if not np.isfinite(z[inside]).all():
                 raise ValueError(f"non-finite wheel track on {where}")
@@ -321,9 +331,9 @@ class Report:
             self.tracks.append((where["surface"], where["part"], where["class"], bool(centre),
                                 hashlib.sha256(samples.tobytes()).hexdigest()))
         for name, (limit, _tol, fn, on) in METRICS.items():
-            if (on == "centre" and not centre) or (fn is not _step and where["class"] not in SPEED_MS):
+            if (on == "centre" and not centre) or (fn is not _step and v is None):
                 continue
-            values, first = fn(z, where["class"])       # (empty when the profile is shorter than the metric's window)
+            values, first = fn(z, v)        # (empty when the profile is shorter than the metric's window)
             sampled = inside[first:first + len(values)]
             if not np.isfinite(values[sampled]).all():
                 raise ValueError(f"non-finite {name} on {where}")
@@ -375,7 +385,8 @@ def _measure_ground(report, cells, frame, ground, roads):
                     continue
                 seen.add((fid, j))
                 e, n = mapgeom.enu_xy(feats, frame, ring)
-                centre = _resample(np.c_[e, n])
+                line = np.c_[e, n]
+                centre = _resample(line)
                 if centre is None or dnp.hypot(centre[:, 0], centre[:, 1]).min() > RADIUS_M + spec.width:
                     continue
                 inside = _inside(centre)
@@ -389,9 +400,10 @@ def _measure_ground(report, cells, frame, ground, roads):
                                                                      RADIUS_M + side, RADIUS_M + side)) if side else None
                 right, left = (side, side) if cut is None else (np.maximum(side - cut[1], 0.0),
                                                                  np.maximum(side - cut[0], 0.0))
+                v = speed(spec, line, centre)
                 for off, mid in ((-right, False), (0.0, True), (left, False)) if side else ((0.0, True),):
                     p = centre + np.reshape(off, (-1, 1)) * normal
-                    report.add(where, p, ground(p), inside, centre=mid)
+                    report.add(where, p, ground(p), inside, centre=mid, v=v)
 
 
 def _structure(surface, fid, spec, xy, z, ground):
@@ -405,7 +417,7 @@ def _structure(surface, fid, spec, xy, z, ground):
     zz = dnp.interp(arc, s, z)
     if surface == "bridge":
         zz = np.maximum(zz, ground(centre))
-    return SimpleNamespace(surface=surface, fid=fid, spec=spec, xy=centre, z=zz)
+    return SimpleNamespace(surface=surface, fid=fid, spec=spec, xy=centre, z=zz, line=np.asarray(xy, np.float64))
 
 
 def _tunnel_chains(tunnels, cells, box, ground):
@@ -527,7 +539,8 @@ def _measure_structure(report, st, structures, ground, nodes):
     """A bridge deck or a tunnel floor on its profile, with LEAD_M of what joins it before and after (nodes: map_nodes)."""
     (bxy, bz), (axy, az) = _lead(st, True, structures, ground, nodes), _lead(st, False, structures, ground, nodes)
     path, profile = _every_metre(np.concatenate([bxy, st.xy, axy]), np.concatenate([bz, st.z, az]))
-    report.add({"part": st.fid, "class": st.spec.cls, "surface": st.surface}, path, profile, _inside(path), centre=True)
+    report.add({"part": st.fid, "class": st.spec.cls, "surface": st.surface}, path, profile, _inside(path), centre=True,
+               v=speed(st.spec, st.line, path))
 
 
 def score(entry):

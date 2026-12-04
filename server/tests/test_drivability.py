@@ -137,6 +137,29 @@ class TrackTest(unittest.TestCase):
         self.assertNotEqual(a["tracks"], b["tracks"])
 
 
+class SpeedTest(unittest.TestCase):
+    """#374: lift_g reads a road's design speed where it is, the solve's drive law's own (grade3d.laws.design_ms)."""
+
+    def test_lift_g_reads_the_solve_s_design_speed(self):
+        from types import SimpleNamespace
+        sys.path.insert(0, str(Path(__file__).parent.parent))
+        from grade3d import laws
+        th = np.linspace(0.0, np.pi / 2, 10)
+        arc = np.c_[50.0 * np.cos(th), 50.0 * np.sin(th)]           # (a trunk link's 50 m curve)
+        xy = dv._resample(arc)
+        v = dv.speed(SimpleNamespace(cls="trunk", kmh=None), arc, xy)
+        self.assertTrue(np.allclose(v, laws.design_ms("trunk", None, laws.curve_ms(arc, xy))))
+        self.assertTrue(np.allclose(v, np.sqrt(laws.DRIVE_LIFT_G * laws.DRIVE_G * 50.0)))
+        straight = np.c_[np.arange(0.0, 100.0), np.zeros(100)]
+        self.assertTrue(np.allclose(dv.speed(SimpleNamespace(cls="primary", kmh=50.0), straight, straight), 50 / 3.6))
+        self.assertTrue(np.allclose(dv.speed(SimpleNamespace(cls="motorway", kmh=None), straight, straight),
+                                    laws.DRIVE_MS["motorway"]))
+        self.assertIsNone(dv.speed(SimpleNamespace(cls="residential", kmh=30.0), arc, xy))
+        z = 0.001 * (np.arange(len(xy)) - 40.0) ** 2                # (a sag: its chord's second difference 0.05 m)
+        lift, h = dv._lift(z, v)
+        self.assertTrue(np.allclose(lift, v[h:len(z) - h] ** 2 * 0.05 / 25.0 / dv.G))
+
+
 class CompareTest(unittest.TestCase):
     base = {"steps": 10, "parts": {"ground:a": {"step_m": 1.0, "grade": 0.0}}}
 
