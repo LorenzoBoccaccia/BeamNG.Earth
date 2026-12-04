@@ -24,8 +24,8 @@ and the clearances), every coupling a constraint.
   stands over the road as a deck does over its ground). Two decks, or two roads on the ground, are not this law's:
   the junctions' ground (above) is theirs. A deck the solve lays over a tube (decks.find) is not known before the
   heights (its cover decides it), so not yet a deck here.
-- A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve: its samples
-  are too close for one."""
+- A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve nor drive law:
+  its samples are too close for one."""
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -144,11 +144,18 @@ def name(network, path):
 
 def pose(network, samples, laws):
     """The Problem of the network (step 1) on its samples (step 3) at its laws (step 5)."""
+    import re
+    way = {}
+    for m in network.members:           # (a member's OSM way: its key up to a section's or lane run's suffix)
+        way.setdefault(re.split(r"[.#~]", str(m.key), maxsplit=1)[0], len(way))
+    of_way = np.array([way[re.split(r"[.#~]", str(m.key), maxsplit=1)[0]] for m in network.members], np.int64)
     chains = []
     for p in range(len(network.paths)):
         ch = laws.chain(samples, p)
+        ch["way"] = of_way[samples.member[samples.of(p)]]
         if samples.h[p] < MIN_STEP_M:
             ch["R"] = np.zeros(len(ch["t"]))
+            ch["drive"] = np.zeros(len(ch["t"]))
         chains.append(ch)
     pr = Problem(chains, names=[name(network, path) for path in network.paths])
 

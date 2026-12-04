@@ -48,6 +48,65 @@ def _z(net, sm, sol, key, x=None, y=None):
 def _held(got):
     assert got["clear_short_max"] < 1e-5 and got["join_gap_max"] < 1e-6, got
     assert got["grade_excess_max"] < 1e-6 and got["curve_excess_max"] < 1e-6, got
+    assert got["drive_excess_max"] < 1e-6, got
+
+
+def _measured_lift(net, sm, sol, key, cls):
+    """The drivability measure's lift_g along a road's solved line (straight between its samples, read every metre)."""
+    import drivability as dv
+    i = [str(m.key) for m in net.members].index(key)
+    p = net.at[i][0]
+    s, z = sm.s[sm.of(p)], sol.z[sm.of(p)]
+    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), cls)[0]
+
+
+def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it():
+    # (#321: Vienna's Suedtiroler Platz primary, a city's 50 km/h street whose own curve is gentler than its drive
+    # radius: its change of grade at each 4 m sample held to the step over the drive radius, measured 0.216 g on the
+    # line between them; over the measure's 5 m chord a curve read at its samples is up to 7 x 4 / 25 = 1.12 times it)
+    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary", kmh=50)]
+    crest = lambda xy: 10.0 + 0.06 * np.maximum(0.0, 60.0 - np.abs(xy[:, 0]))      # (a 6 % crest, 3.6 m high)
+    net, sm, lw, pr, sol, got = _run(ms, crest)
+    _held(got)
+    lift = _measured_lift(net, sm, sol, "road", "primary")
+    assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6, lift.max()
+    # (the crest cut as tight as the law lets it: its chords at their bound)
+    cols, coef, bound = solve.chords(pr.chains[0])
+    assert np.max(np.abs((coef * sol.z[cols]).sum(1)) / bound) > 1.0 - 1e-6
+    # (the law read at the samples alone, a curve of the drive radius: the measure reads it past the limit)
+    for c in pr.chains:
+        c["R"] = np.maximum(c["R"], c["drive"])
+        c["drive"] = np.zeros(len(c["t"]))
+    old = solve.solve(pr)
+    assert _measured_lift(net, sm, old, "road", "primary").max() > laws.DRIVE_LIFT_G * 1.1
+
+
+def test_the_drive_law_runs_on_through_a_junction_where_the_road_goes_on():
+    # (#379: Vienna's Suedtiroler Platz, four decks meeting at one node. The network chains one road going straight on
+    # through a node into one path (network.chain); the other, crossing it there, is two paths, each held to the law
+    # along itself alone: the bend left to the node, 0.84 g there. It is read on through the node, as a car drives it)
+    ms = [_m("a", _line(-200, 0, 0, 0, 51), cls="primary", kmh=50), _m("b", _line(0, 0, 200, 0, 51), cls="primary",
+                                                                         kmh=50),
+          _m("c", _line(0, 0, 0, 200, 51), cls="secondary", kmh=50), _m("d", _line(0, 0, 0, -200, 51),
+                                                                         cls="secondary", kmh=50)]
+    sag = lambda xy: 10.0 + 0.08 * np.abs(xy[:, 1])                 # (a sharp sag across the node, along c and d)
+    net, sm, lw, pr, sol, got = _run(ms, sag)
+    _held(got)
+    path = lambda key: net.at[[str(m.key) for m in net.members].index(key)][0]
+    assert path("c") != path("d")
+    y = np.arange(-60.0, 60.0, 1.0)
+    z = np.empty_like(y)
+    for key, on in (("d", y <= 0.0), ("c", y > 0.0)):
+        ys, zs = sm.xy[sm.of(path(key))][:, 1], sol.z[sm.of(path(key))]
+        o = np.argsort(ys)
+        z[on] = np.interp(y[on], ys[o], zs[o])
+    import drivability as dv
+    assert dv._lift(z, "secondary")[0].max() <= laws.DRIVE_LIFT_G + 1e-6
+    # (across that joint only: the turns from it into the other road are no road going on)
+    off = solve._flat(pr.chains, pr.couplings)[0]
+    across = [{int(np.searchsorted(off, f, "right") - 1) for f in cols.ravel()}
+              for _p, cols, _c, _b in solve.through(pr.chains, pr.couplings, off)]
+    assert across and all(a == {path("c"), path("d")} for a in across)
 
 
 def test_a_bridge_over_a_road_clears_it_and_its_approaches_meet_the_ground():
