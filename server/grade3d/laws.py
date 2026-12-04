@@ -21,9 +21,10 @@ over or under another line (STACK_M) its class's laws hold. A major road keeps i
 
 Per sample, its earthwork: the terrain it lies on (its smoothed ground) and what a metre off it costs, its length times
 its carriageway's width times (its speed / REF_KMH)^2, so the faster line moves least. A deck, a rail deck and a tunnel
-cost nothing: they span or bore. Nor does a sample where two lines are stacked (a crossing at two layers, STACK_M along
-each either side): the heightmap has one height there and does not say whose, the square over a tunnel's trough or the
-trough under the square.
+cost nothing: they span or bore. Nor does a sample where two earth lines are stacked (a crossing at two layers with no
+structure, STACK_M along each either side): the heightmap has one height there and does not say whose. Nor a line on a
+tunnel's cover: the cover is the tunnel's (the square over a tunnel's trough). A road under a deck pays against its
+heightmap: moving the ground costs more than moving the overpass, which raises and bends first (the user, #375).
 
 Per sample, its floor: a road or a track on the ground by the sea is never under it. The sea's WaterBlock tiles flood
 their whole square, and the tiles keep a square whole where it is mostly sea: seatiles splits the tiles away from a road
@@ -197,19 +198,36 @@ def law_of(m, urban=False):
     return grade, rad, kmh, (0.0 if dr is None else dr)
 
 
-def stacked(network, samples):
-    """bool (N,): the samples of a crossing at two layers, those its clearance holds (under or over the other's
-    carriageway: problem._reach) and STACK_M along their path past them."""
+def _crossed(network, samples, keep):
+    """bool (N,): the samples of the crossings at two layers keep(upper member, lower member) takes ("both" sides, the
+    "lower"'s or the "upper"'s; None: not this one), those its clearance holds (under or over the other's carriageway:
+    problem._reach) and STACK_M along their path past them."""
     out = np.zeros(len(samples), bool)
     for pa, ia, pb, ib, lay in samples.crossings:
         if lay.upper is None:
             continue
+        up, low = (lay.a, lay.b) if lay.upper == "a" else (lay.b, lay.a)
+        side = keep(network.members[up], network.members[low])
+        if not side:
+            continue
         for (p, i, m), (o, j, mo) in (((pa, ia, lay.a), (pb, ib, lay.b)), ((pb, ib, lay.b), (pa, ia, lay.a))):
+            if (side == "lower" and m != low) or (side == "upper" and m != up):
+                continue
             sl = samples.of(p)
             s = samples.s[sl]
             k = _problem._reach(samples, p, i, o, j, float(network.members[mo].half) + _problem.CLEAR_PAD_M)
             out[sl.start + np.flatnonzero((s >= s[k[0]] - STACK_M) & (s <= s[k[-1]] + STACK_M))] = True
     return out
+
+
+def stacked(network, samples):
+    """bool (N,): the samples that cost nothing to move, STACK_M past their crossing's reach: both of two earth lines one
+    over the other (no structure: the map has two ground roads, or a road and a track; the heightmap has one height
+    there and does not say whose), and an earth line on a tunnel's cover (the cover is the tunnel's, which costs no
+    earthwork: Vienna's S1 in its trench at Rautenweg and Breitenleer, the streets on its roof 5-6 m over the trench
+    the heightmap reads, #375)."""
+    return _crossed(network, samples, lambda up, low: "both" if up.kind in EARTH_KINDS and low.kind in EARTH_KINDS
+                    else "upper" if up.kind in EARTH_KINDS and low.kind == "tunnel" else None)
 
 
 def lay(network, samples, ground, shore=None):

@@ -576,6 +576,20 @@ def test_the_junction_s_ground_is_a_law_named_by_its_two_roads_when_it_cannot_ho
     assert ground and pr.names[pu] in ground[0] and pr.names[pl] in ground[0], named
 
 
+def test_bending_costs_far_under_moving_the_ground():
+    # (#375: raising and bending the structure comes before moving the ground)
+    ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
+          _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
+    _net, _sm, _lw, pr = _pose(ms)
+    c, *_rest, n, _lay = solve.program(pr.chains, pr.couplings, pr.why)
+    w = np.concatenate([ch["w"] for ch in pr.chains])
+    m = int((w > 0).sum())
+    bend = c[n + 2 * m:]
+    bend = bend[bend > 0]
+    # (a sample's grade changing by 0.1 costs under a tenth of the median sample moved a metre)
+    assert len(bend) and 0.1 * bend.max() < 0.1 * np.median(w[w > 0])
+
+
 def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
     # (a "lean" coupling reads the other path's sample and the next: a block takes it where it has both)
     _net, sm, _lw, pr, whole, _got = _run(_slip_road(), _hillside)
