@@ -110,10 +110,12 @@ class DeckGroundTest(unittest.TestCase):
     def test_off_leaves_it(self):
         g = self.grader(ridge, on=False)
         la, lo, _e, _n = grid([0.0], np.arange(-10.0, 11.0, 5.0))
-        # (the ground over a deck's road is lowered to it whatever the elevation holds, grading.under_decks, #195: the
-        # ridge is left in what the plans read and grade, and would stand in the ground but for that rule)
+        # (the ground over a deck's road is lowered to it whatever the elevation holds, grading.under_decks, #195, and
+        # capped at its top, grading.deck_cap, #236: the ridge is left in what the plans read and grade, and would stand
+        # in the ground but for those rules)
+        same = lambda px, py, z, decks: np.asarray(z, np.float64).ravel()      # noqa: E731
         with mock.patch.object(grading, "DECK_GROUND_ON", False):
-            with mock.patch.object(grading, "under_decks", lambda px, py, z, decks: np.asarray(z, np.float64).ravel()):
+            with mock.patch.object(grading, "under_decks", same), mock.patch.object(grading, "deck_cap", same):
                 z = g.apply(la, lo, ridge(la, lo))
             pl = g.store.planners_of(la[:1], lo[:1])[0][0]
             self.assertGreater(float(np.max(pl.elev(la, lo))), 100.0)
