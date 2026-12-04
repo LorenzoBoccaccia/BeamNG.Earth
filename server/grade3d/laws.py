@@ -69,6 +69,7 @@ MIN_CHORD_M = DRIVE_CHORD_M / 2.0   # m: a path's terrain curve is read over hal
                             # of 5 m: shorter, the terrain's own noise; the class's curve holds)
 DRIVE_G = 9.81              # m/s^2 (drivability.G)
 EARTH_KINDS = ("ground", "rail")
+DECK_KINDS = ("deck", "rail_deck")
 
 
 @dataclass
@@ -232,6 +233,35 @@ def stacked(network, samples):
     the heightmap reads, #375)."""
     return _crossed(network, samples, lambda up, low: "both" if up.kind in EARTH_KINDS and low.kind in EARTH_KINDS
                     else "upper" if up.kind in EARTH_KINDS and low.kind == "tunnel" else None)
+
+
+def under_decks(network, samples, ground):
+    """(N,): ground (the elevation read at the samples, before it is smoothed: region.block) with each earth line's
+    samples under the decks crossing over it read as the build reads the ground there (grading.deck_capped,
+    DECK_GROUND's strips: from UNDER_DECK_SIDE_M past the decks' sides, at most the straight line between its ground
+    either side). The heightmap under a deck can be the deck itself (lidar's: I-90 in the Turnpike's cut under the BU
+    Bridge, fork #318), and a road under a deck pays against its ground (#375): the ground the build makes there, one
+    rule for both (the coordinator, #503). A path's own decks are not over it."""
+    t = np.asarray(ground, np.float64)
+    decks = [(i, np.asarray(m.line, np.float64)[:, :2], float(m.half)) for i, m in enumerate(network.members)
+             if m.kind in DECK_KINDS and len(m.line) >= 2]
+    if not decks:
+        return t
+    out = t.copy()
+    earth = np.isin(np.array([m.kind for m in network.members], dtype=object)[samples.member], EARTH_KINDS)
+    for p, path in enumerate(network.paths):
+        sl = samples.of(p)
+        on = earth[sl]
+        if sl.stop - sl.start < 2 or not on.any():
+            continue
+        own = set(path.members())
+        over = [(ln, h) for i, ln, h in decks if i not in own]
+        if not over:
+            continue
+        capped = _grading.deck_capped(samples.xy[sl], t[sl], over)
+        if capped is not t[sl]:
+            out[sl] = np.where(on, np.minimum(np.asarray(capped, np.float64), t[sl]), t[sl])
+    return out
 
 
 def lay(network, samples, ground, shore=None):
