@@ -180,24 +180,3 @@ def test_a_cells_decks_are_kept_with_its_plans():
     finally:
         os.environ.pop(plancache.RUN_ENV, None)
         shutil.rmtree(d, True)
-
-
-def _cap(decks, pts, ground):
-    pts = np.asarray(pts, np.float64)
-    return grading.deck_cap(pts[:, 0], pts[:, 1], np.full(len(pts), float(ground)), grading.DeckPack(decks))
-
-
-def test_the_last_ground_is_capped_at_a_decks_top_across_its_slab_whatever_laid_it():
-    # (#236, the user's SOP: the earth conforms to the road. A road's carriageway laid after under_decks, round past its
-    # end over a deck falling away from it, stood over the deck's asphalt: Porte Maillot's lid deck, 0.29 m)
-    deck = _deck(0, 60, 10, 7)
-    got = _cap([deck], [(6, 0), (6, 4.9), (30, -4.9)], 11.0)
-    top = np.interp([6, 6, 30], deck[0][:, 0], deck[0][:, 2])
-    assert np.allclose(got, top)
-
-
-def test_the_cap_holds_on_the_slab_only_never_raises_and_leaves_past_its_ends_to_the_road():
-    deck = _deck(0, 60, 10, 10)
-    assert _cap([deck], [(30, 5.0 + 0.5)], 13.0)[0] == 13.0       # (beside the slab: the grading round it, no ramp)
-    assert _cap([deck], [(-3.0, 0)], 13.0)[0] == 13.0             # (past its end: the road it goes on into)
-    assert _cap([deck], [(30, 0)], 8.0)[0] == 8.0                 # (never raised)

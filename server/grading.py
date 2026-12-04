@@ -6589,10 +6589,6 @@ class _Planner:
                 surf, share = lanes
                 on = share > 0
                 out[on] = share[on] * surf[on] + (1.0 - share[on]) * out[on]
-        if decks is not None:
-            # (the earth conforms to the road, last: whichever road's surface lane_surface laid, never over a deck's
-            # top, deck_cap)
-            out = deck_cap(e, n, out, decks)
         return out.reshape(shape)
 
     def _over_tunnel_ground(self, keys, e, n, base, lift, tfeat=None):
@@ -8457,37 +8453,6 @@ def under_decks(px, py, z, decks):
         got = _under_pick(px[sub], py[sub], out[sub], decks)
         if got is not None:
             out[sub] = got
-    return out
-
-
-def deck_cap(px, py, z, decks):
-    """The ground z (n,) at the points (px, py) no higher than the top of any deck over them (a DeckPack, or None:
-    none): across its slab (the half width the pack keeps, its parapets' edge), along its length and the gap to the deck
-    it goes on into (under_decks' band without the side ramp), whatever laid the ground there last. At the top, not
-    DECK_UNDER_M under it: under a deck's first metres the road it comes off is laid at the deck's top (lane_surface,
-    #235), and a square of the lattice dug under it there is a dip before the joint.
-    The earth conforms to the road the solve decided, never the other way (the user's SOP; #236): under_decks lowers
-    the ground under a deck, but a road's carriageway on the ground is laid after it (lane_surface: under its plan the
-    ground is its solved surface), and round past its end, or overlapping the slab of a deck at another height, that
-    surface stood over the deck's asphalt: a ledge the car meets at the deck's start. Never raised; a point's height is
-    its own whatever other points are asked with it. Pure."""
-    px = np.asarray(px, np.float64).ravel()
-    py = np.asarray(py, np.float64).ravel()
-    out = np.array(z, np.float64, copy=True).ravel()
-    if decks is None or not len(px):
-        return out
-    x0, y0, x1, y1 = decks.box
-    idx = np.flatnonzero(np.isfinite(out) & (px >= x0) & (px <= x1) & (py >= y0) & (py <= y1))
-    slab = decks.flat - DECK_UNDER_PAST_M
-    for k in range(0, len(idx), LANE_CHUNK):
-        sub = idx[k:k + LANE_CHUNK]
-        P, S, tc, _d = _under_pairs(px[sub], py[sub], decks, slab)
-        if not len(P):
-            continue
-        held = decks.za[S] + tc * (decks.zb[S] - decks.za[S])
-        got = out[sub]
-        np.minimum.at(got, P, held)
-        out[sub] = got
     return out
 
 
