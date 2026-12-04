@@ -189,25 +189,29 @@ def shared_ground(network, sm):
     not by the widths they are built to (Member.half, core): a slip road's graded core is 16 m wide at Boston's Storrow
     Drive for 2.4 m of lanes, and the trunk at the foot of its 3.8 m bank, 12 to 16 m from its line for 200 m, was held
     to it, the bridges it climbs to 0.6 g steeper.
-    Only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging: its number
-    is the row's last): two roads merely passing near each other are not one junction. And on the ground all the way
-    into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two decks
-    meeting at one node at Prague, their ground approaches side by side 35 m before it, were held to each other at
-    their abutments). Which of them hold (not where one passes over the other) is the problem's (problem.pose)."""
-    if len(sm.s) < 2 or not sm.joins:
-        return []
+    That band only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging:
+    its number is the row's last): two roads merely passing near each other are not one junction. And on the ground
+    all the way into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two
+    decks meeting at one node at Prague, their ground approaches side by side 35 m before it, were held to each other
+    at their abutments). Where the carriageways of two roads on the ground overlap (their lines nearer than their
+    travel lanes' half widths together), joined or not, they stand on one ground: one pavement, one height at a place
+    (AGENTS.md 3: a road on the ground stays at its ground). Perth's Morley Drive roundabout and the slip lane passing
+    it 7 m off, at grade on flat ground and joined only 90 m on, were solved 1.4 m apart, the slip lane's carriageway
+    over the roundabout's wheel track: a 1.6 m step there (#321). Which of them hold (not where one passes over the
+    other) is the problem's (problem.pose)."""
     from . import shoulders
     lane = np.array([float(m.lane) for m in network.members])[sm.member]
     ground = np.array([m.kind == "ground" for m in network.members])[sm.member]
-    return joined_pairs(sm, ground, lane, shoulders.wall_band())
+    return joined_pairs(sm, ground, lane, shoulders.wall_band(), also=lane)
 
 
-def joined_pairs(sm, on, wide, pad=0.0):
+def joined_pairs(sm, on, wide, pad=0.0, also=None):
     """[(path a, sample a, path b, sample j, t, d, stretch)] as shared_ground's, of the samples on ((n,) bool, flat
-    samples) two of whose paths the map joins: where the two lines are nearer than their wide ((n,) m each side of a
-    sample's line) together and pad (m), on the stretch of that overlap that runs into a join of the two."""
+    samples): where two paths' lines are nearer than their wide ((n,) m each side of a sample's line) together and pad
+    (m), on the stretch of that overlap that runs into a join of the two; and, also ((n,) m each side, or None: none),
+    wherever they are nearer than their also together, joined or not."""
     from scipy.spatial import cKDTree
-    if len(sm.s) < 2 or not sm.joins or not np.any(on):
+    if len(sm.s) < 2 or not np.any(on) or (also is None and not sm.joins):
         return []
     pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
     pr = cKDTree(sm.xy).query_pairs(2.0 * float(wide[on].max()) + pad + float(sm.h.max()), output_type="ndarray")
@@ -217,13 +221,17 @@ def joined_pairs(sm, on, wide, pad=0.0):
     a, b = pr[:, 0], pr[:, 1]
     ok = (pid[a] != pid[b]) & on[a] & on[b]
     a, b = a[ok], b[ok]
-    ok = _to_line(sm, pid, a, b) < wide[a] + wide[b] + pad
-    a, b = a[ok], b[ok]
+    apart = _to_line(sm, pid, a, b)
+    ok = apart < wide[a] + wide[b] + pad
+    a, b, apart = a[ok], b[ok], apart[ok]
     if not len(a):
         return []
     stretch = _stretches(sm, pid, a, b)
     into = _merging(sm, a, b, stretch)
+    # (into a join: within wide and pad; joined or not: within also)
     ok = np.isin(stretch, np.fromiter(into, np.int64, len(into)))
+    if also is not None:
+        ok |= apart < also[a] + also[b]
     a, b, stretch = a[ok], b[ok], stretch[ok]
     if not len(a):
         return []
