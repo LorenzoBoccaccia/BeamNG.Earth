@@ -2761,6 +2761,7 @@ class _Planner:
             specs = roadsmod.road_specs(feats, self.urban, self.widths)
             placement = roadsmod.placement_context([feats], self.urban, self.widths)     # (as the road tiles draw them)
             parts, ids, clipped, rings, pids = [], [], [], [], []
+            lidp = []                       # (each part: a deck the 3D solve makes of its road over a tube, #408)
             rough = [] if drivefeat.UNPAVED else None       # (BNE_UNPAVED: each part's mapped grade, rough_gain)
             box = self._clip_box(key)
             keeps = []
@@ -2776,10 +2777,18 @@ class _Planner:
                     continue
                 gps = roadsmod.ground_parts(feats, i)                         # not bridges / tunnels
                 gids = _piece_ids(feats, i, gps) if FAST_GAP else [None] * len(gps)   # (FAST_GAP: its pieces)
-                for ring, pid in zip(gps, gids):
+                # (and the decks the 3D solve makes of it over a tube, the tube's lid: the road is on the ground there
+                # as the map has it, in its cutting, and its grading goes on across them. Left out, nothing graded the
+                # bank beside the deck, only the ground under it held at its underside: the street over the A25's
+                # boxes at Popoli stood in a hole of the decks' footprints, its sides bare lattice cliffs 7-8 m high
+                # with no wall, #408 / #245)
+                lps = roadsmod.solved_deck_parts(feats, i)
+                for ring, pid, lid in zip(gps + lps, list(gids) + [None] * len(lps),
+                                          [False] * len(gps) + [True] * len(lps)):
                     ring = placement.ring(self.frame, feats, i, ring, specs[i])
                     pieces = self._near_cell(np.asarray(ring, np.float64), box)
                     for r in pieces:
+                        lidp.append(lid)
                         parts.append((r, specs[i]))
                         ids.append(str(feats.ids[i]))
                         pids.append(pid)
@@ -2826,7 +2835,8 @@ class _Planner:
             pparts = []                         # (fid, spec, lon/lat ring) of each plan (roadcorners.grade_rows)
             coarse = False
             through = self._deck_end_simple if roadshape.DECKS else None
-            for fid, part, cl, p in zip(ids, parts, clipped, plan_roads(self.frame, parts, self.elev, abut, ext, pins,
+            plid = []                           # (each plan's part: a lid's, lidp)
+            for fid, part, cl, lid, p in zip(ids, parts, clipped, lidp, plan_roads(self.frame, parts, self.elev, abut, ext, pins,
                                                                          coarse=coarse, obs=self._obs(key),
                                                                          decks=self._decks_near(key), rings=rings,
                                                                          mouth=mouth, landings=landings, part_ids=pids,
@@ -2845,10 +2855,17 @@ class _Planner:
                     plans.append((fid, p))
                     pspecs.append(part[1])
                     pclip.append(cl)
+                    plid.append(lid)
                     pparts.append((fid, part[1], part[0]))
             bases = [np.array(p.z, np.float64) for _f, p in plans]
             if plans:           # the roads' heights: the 3D solve's lines (grade3d), no other pass and no fallback
                 self._apply_shapes(plans, pspecs, key)
+            for n, lid in enumerate(plid):
+                if lid:
+                    # (a lid's plan at the ground the deck stands on, as under_decks holds it under the deck's top: its
+                    # carriageway's ground (lane_surface: the plan's line and ROAD_LIFT) DECK_UNDER_M under the deck,
+                    # never over it; its cut, batter and walls up the bank from there)
+                    plans[n][1].z = np.asarray(plans[n][1].z, np.float64) - (DECK_UNDER_M + ROAD_LIFT)
             if FLANKS_ON and plans and bases is not None:
                 try:            # the ground under the raised roads: their embankments' sides (embankment_flanks)
                     fl = embankment_flanks(plans[:len(pspecs)], pspecs, bases)

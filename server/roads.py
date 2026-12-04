@@ -457,6 +457,26 @@ def _with_decks(rngs, decks):
     return sorted(out)
 
 
+def solved_deck_parts(feats, i):
+    """The pieces of feature i (lon/lat polylines) the 3D solve makes a deck of over a tube (SOLVED_DECKS_HOOK, on
+    the map's ground ranges alone, as level_ranges adds them), [] where none or with the map's ranges alone (map_only).
+    The road is on the ground there as the map has it, the deck the tube's lid: the road's grading goes on across it
+    (grading._make_cell_roads' lid plans, #408)."""
+    if _mode():
+        return []
+    decks = SOLVED_DECKS_HOOK(feats, i)
+    if not decks:
+        return []
+    base = _skewed_ranges(feats).get(i)
+    if base is None:
+        base = tag_level_ranges(feats, i)
+    pieces = sorted((lo, hi) for lo, hi, _k in (r for r in _with_decks(base, decks) if r not in base))
+    if not pieces:
+        return []
+    rings = [ring for part in feats.parts(i) for ring in part if len(ring) >= 2]
+    return [r for r in sub_polylines(rings, pieces) if len(r) >= 2]
+
+
 def _level_lists(feats, idx):
     """{i: level_ranges(feats, i)} of features idx."""
     return {i: level_ranges(feats, i) for i in idx}
