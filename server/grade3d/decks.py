@@ -112,11 +112,7 @@ def _at(sm, p, s0):
 
 def find(net, sm, pr, z, lo=None, hi=None):
     """[(fid, xy_a, xy_b)] of the decks: the upper road's span over each tube it has no room to be a tunnel over."""
-    out = []
-    for (p, fid), merged in sorted(spans(net, sm, pr, z, lo, hi).items(), key=lambda kv: (kv[0][0], kv[0][1])):
-        for a, b in merged:
-            out.append((fid, _at(sm, p, a), _at(sm, p, b)))
-    return out
+    return lay(sm, spans(net, sm, pr, z, lo, hi))
 
 
 def spans(net, sm, pr, z, lo=None, hi=None):
@@ -176,9 +172,16 @@ def spans(net, sm, pr, z, lo=None, hi=None):
             a, b = max(sa, float(path.start[k])), min(sb, float(path.start[k] + net.net.L[i]))
             if b - a > 1e-6 and net.members[i].kind in UPPER:
                 spans.setdefault((pu, outputs.fid_of(net.members[i])), []).append((a, b))
+    return merge(spans)
+
+
+def merge(spans):
+    """{(path, fid): [(s_a, s_b)]} of spans ({(path, fid): arcs}, any arcs of a road's decks, a list or a set): each
+    road's arcs within MOUTH_M of each other one deck, in order (a strip of ground that short between two decks is no
+    more modelled than the opening)."""
     out = {}
     for key, ss in spans.items():
-        ss.sort()
+        ss = sorted(ss)
         merged = [list(ss[0])]
         for a, b in ss[1:]:
             if a - merged[-1][1] < MOUTH_M:
@@ -186,4 +189,13 @@ def spans(net, sm, pr, z, lo=None, hi=None):
             else:
                 merged.append([a, b])
         out[key] = [(a, b) for a, b in merged]
+    return out
+
+
+def lay(sm, spans):
+    """[(fid, xy_a, xy_b)] of the decks spans ({(path, fid): arcs}: spans' or any union of them) lays, merged (merge)."""
+    out = []
+    for (p, fid), merged in sorted(merge(spans).items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        for a, b in merged:
+            out.append((fid, _at(sm, p, a), _at(sm, p, b)))
     return out

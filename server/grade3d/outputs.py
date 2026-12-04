@@ -67,12 +67,13 @@ def profiles(network, samples, z):
     return prof
 
 
-def ceilings(network, samples, problem, z):
+def ceilings(network, samples, problem, z, spans):
     """{fid: [(xy (k, 2), ceiling (k,), "ceil")]} of every road tunnel member a deck or a track passes over: per point
     of its piece (pieces'), the underside of the deck or track the solve holds over it there, the lowest (its road or
     bed less its own structure, gradeshapes.structure_depth: a deck's for its span, a track's rail deck's, a road's
-    COVER_M where the solve makes it a deck over the tube, decks.spans); NaN where none is. A road on the ground over a
-    tube is the tube's lid, not its roof: the tube is fitted under it as under the ground (roads.TunnelProfiles'
+    COVER_M where the solve makes it a deck over the tube: spans, the decks laid, as decks.spans'); NaN where none
+    is. A road on the ground over a tube is the tube's lid, not its roof: the tube is fitted under it as under the
+    ground (roads.TunnelProfiles'
     bore fits), and it gives none. The clearances' own pairs ("ge" couplings of problem: each upper sample over its
     lower one), so what the builder lays under the deck or track (roads.TUNNEL_CEIL_HOOK: the tube's vault fitted under
     it, or the stretch left open with it as the roof) is where the solve made room for it: a tube sized from the ground
@@ -81,10 +82,9 @@ def ceilings(network, samples, problem, z):
     And in mode "carry" the underside of the tracks on the ground alone: a track at grade rests on the tube's cover (a
     deck is its roof, the stretch under it open under the bridge), roads.TUNNEL_CARRY_HOOK."""
     import gradeshapes as _gsh
-    from . import decks as _decks
     net = network.net
     on_deck = np.zeros(len(samples), bool)       # (the ground roads' samples on a deck the solve makes)
-    for (p, _fid), arcs in _decks.spans(network, samples, problem, z).items():
+    for (p, _fid), arcs in spans.items():
         sl = samples.of(p)
         s = samples.s[sl]
         for a, b in arcs:

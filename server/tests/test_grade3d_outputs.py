@@ -7,7 +7,7 @@ import grading
 import linenet
 import railways
 from gradeshapes import Member, TRAIN_HALF_M
-from grade3d import ground, laws, layers, network, outputs, problem, samples, solve
+from grade3d import decks, ground, laws, layers, network, outputs, problem, samples, solve
 
 
 def _line(x0, y0, x1, y1, n=11):
@@ -112,7 +112,7 @@ def _ceil_case():
 def test_a_tunnels_ceiling_is_the_underside_of_what_the_solve_holds_over_it():
     import gradeshapes as gsh
     _ms, net, sm, z, pr = _ceil_case()
-    got = outputs.ceilings(net, sm, pr, z)
+    got = outputs.ceilings(net, sm, pr, z, decks.spans(net, sm, pr, z))
     assert set(got) == {"t"}, "only the tunnel has a ceiling"
     by = {mode: (xy, cz) for xy, cz, mode in got["t"]}
     assert set(by) == {"ceil", "carry"}
@@ -138,7 +138,6 @@ def test_a_tunnels_ceiling_is_the_underside_of_what_the_solve_holds_over_it():
     assert far.any() and not np.isfinite(cz[far]).any()
     # (the road on the ground over it: a ceiling, COVER_M under its road, only where the solve makes it a deck over the
     # tube (decks.spans: here it held the road at the clearance alone, no soil over the vault))
-    from grade3d import decks
     on = any(f == "g" for (_p, f) in decks.spans(net, sm, pr, z))
     at = int(np.argmin(np.abs(xy[:, 0] - 150.0)))
     assert on and np.isfinite(cz[at])
@@ -155,9 +154,8 @@ def test_a_road_on_the_ground_over_a_tube_with_its_soil_is_its_lid_not_its_roof(
     hill = lambda xy: 10.0 + 30.0 * np.exp(-(xy[:, 0] ** 2 + xy[:, 1] ** 2) / 120.0 ** 2)     # noqa: E731
     net, sm, z, _prof = _solved(ms, hill)
     pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm))))
-    from grade3d import decks
     assert not decks.spans(net, sm, pr, z)
-    assert outputs.ceilings(net, sm, pr, z) == {}
+    assert outputs.ceilings(net, sm, pr, z, decks.spans(net, sm, pr, z)) == {}
 
 
 def test_under_a_deck_or_track_the_tube_goes_on_its_section_of_its_own():

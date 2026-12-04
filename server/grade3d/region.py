@@ -197,18 +197,69 @@ def _solve_block(planner, bx, by):
     if not ms:
         return Block((c0, c1), {}, time.perf_counter() - t0, {"members": 0})
     z = np.full(len(sm), np.nan)
-    d = {}
+    d, dk, passes, arcs = {}, [], 0, {}
     if b is not None:
-        zb, d, _s = solve.solve_block(pr, b, where(planner, bx, by))
-        z[b.idx] = zb
+        z, d, dk, passes, arcs = _solved(net, sm, pr, b, c0, c1, where(planner, bx, by))
     prof = outputs.profiles(net, sm, z)
-    for fid, lst in (outputs.ceilings(net, sm, pr, z) if b is not None else {}).items():
+    for fid, lst in (outputs.ceilings(net, sm, pr, z, arcs) if b is not None else {}).items():
         prof.setdefault(fid, []).extend(lst)
-    dk = decks.find(net, sm, pr, z, c0, c1) if b is not None else []
     mv = _moves(net, sm, pr, z, dk, where(planner, bx, by)) if b is not None else {}
     diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm), "lp": d.get("lp"),
-            "rule": d.get("rule")}
+            "rule": d.get("rule"), "passes": passes}
     return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk, mv)
+
+
+def _solved(net, sm, pr, b, c0, c1, what):
+    """(z (n,), diagnostics, decks, passes, arcs): the block's heights and the decks it lays on them (decks: of the
+    crossings in its core, as decks.find's; arcs: of every crossing in the block, as decks.spans', the tubes' ceilings
+    under them, outputs.ceilings), in one loop, the same for every block (#478): solve; lay the decks (decks.spans);
+    add the deck-at-node laws (problem.deck_ends) of the
+    decks laid over tubes, which only the heights decide (a deck's cover, its crossing's approach); solve again while
+    a law was added. The decks and their laws only accumulate: a deck laid once stays laid, with its laws, whether a
+    later pass would lay it or not, so the decks the build lays are the ones the laws were posed for. A later pass that
+    no longer lays one does so because its laws held the road as a deck (the cover over the tube grew because the road
+    beside it was held no higher than the deck): taken back, its road would stand on ground the laws did not shape for
+    it (Vienna's S1 at Breitenleer: 86 laws kept for decks a last pass no longer laid, the street beside secondary
+    92372ee2's deck 0.25 g off it). Both come from finite sets (every crossing's span, every pair of a road and the
+    road beside it at their node), so the loop ends. A block with no deck laid at a node adds none and solves once. pr
+    gains the laws added (why ("deck", stretch))."""
+    have = {c for c, (w, _k) in zip(pr.couplings, pr.why) if w == "deck"}
+    kept, every = {}, {}        # (the decks' spans laid so far, decks.spans': of the core's crossings, of the block's)
+    passes = 0
+    while True:
+        zb, d, _s = solve.solve_block(pr, b, what)
+        passes += 1
+        z = np.full(len(sm), np.nan)
+        z[b.idx] = zb
+        for into, lo, hi in ((kept, c0, c1), (every, None, None)):
+            for k, ss in decks.spans(net, sm, pr, z, lo, hi).items():
+                into.setdefault(k, set()).update(ss)
+        dk = decks.lay(sm, kept)
+        new = [(c, s) for c, s in problem.deck_ends(net, sm, pr.couplings, _laid(net, sm, dk)) if c not in have]
+        if not new:
+            return z, d, dk, passes, decks.merge(every)
+        for c, s in new:
+            pr.couplings.append(c)
+            pr.why.append(("deck", s))
+            have.add(c)
+        b = solve.block_of(pr, sm, b.core[0], b.core[1], RAMP_M + MARGIN_M)
+
+
+def _laid(net, sm, dk):
+    """(n,) bool, flat samples: those of the roads on the ground on the decks dk (decks.find's) lays."""
+    out = np.zeros(len(sm), bool)
+    if not dk:
+        return out
+    by = {}
+    for f, a, b in dk:
+        by.setdefault(f, []).append((a, b))
+    mem = np.asarray(sm.member, np.int64)
+    for k, m in enumerate(net.members):
+        if m.kind == "ground" and outputs.fid_of(m) in by:
+            sel = np.flatnonzero(mem == k)
+            if len(sel):
+                out[sel] = _on_decks(sm.xy[sel], by[outputs.fid_of(m)])
+    return out
 
 
 def block(planner, bx, by):

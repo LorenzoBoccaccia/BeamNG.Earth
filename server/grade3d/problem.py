@@ -25,8 +25,8 @@ and the clearances), every coupling a constraint.
   (Vienna's S1 at Breitenleer, the four decks' node at (46, 86): secondary 17e4ab08's deck under primary ed9d219f's
   ground, 0.34 g off it). So the road's line beside it is no higher than the deck's ("lean", a law; lower, the deck
   stands over the road as a deck does over its ground). Two decks, or two roads on the ground, are not this law's:
-  the junctions' ground (above) is theirs. A deck the solve lays over a tube (decks.find) is not known before the
-  heights (its cover decides it), so not yet a deck here.
+  the junctions' ground (above) is theirs. A deck the solve lays over a tube (decks.find) is known only from the
+  heights (its cover, its crossing's approach decide it): region's loop adds its rows once it is laid (#478).
 - A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve nor drive law:
   its samples are too close for one."""
 from dataclasses import dataclass, field
@@ -310,12 +310,13 @@ def _stacked(rows, held):
             if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held)}
 
 
-def deck_ends(network, samples, couplings):
+def deck_ends(network, samples, couplings, laid=None):
     """[((path a, sample i, path b, sample j, "lean", lo, hi, t), stretch)]: a deck at its node (the module doc). The
     pairs (samples.joined_pairs) of a road on the ground and a deck by their half widths, each sample of one with the
-    other's line: the road's no higher than the deck's (a the road: hi 0; a the deck: lo 0). A stretch one of whose
-    samples a clearance of the two holds is left out whole, as the junctions' ground's is (shared): one passes over
-    the other there."""
+    other's line: the road's no higher than the deck's (a the road: hi 0; a the deck: lo 0). The decks: the map's, and
+    laid ((n,) bool, flat samples: a road on the ground the solve made a deck over a tube, decks.find; region's loop).
+    A stretch one of whose samples a clearance of the two holds is left out whole, as the junctions' ground's is
+    (shared): one passes over the other there."""
     from . import samples as _samples
     if not samples.joins:
         return []
@@ -326,6 +327,8 @@ def deck_ends(network, samples, couplings):
     if not rows:
         return []
     deck = np.array([m.kind == "deck" for m in network.members], bool)[mem]
+    if laid is not None:
+        deck = deck | np.asarray(laid, bool)
     stacked = _stacked(rows, _held_apart(samples, couplings))
     out = []
     for pa, ia, pb, jb, t, _d, c in rows:
