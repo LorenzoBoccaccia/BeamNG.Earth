@@ -24,14 +24,42 @@ def test_an_even_step_from_end_to_end_on_each_member():
     ms = [_m("a", _line(0, 0, 101, 0)), _m("b", _line(161, 0, 101, 0), "deck", 1.0), _m("c", _line(161, 0, 301, 0))]
     net = network.build(ms)
     sm = samples.sample(net)
-    (h,) = sm.h
-    assert abs(h - 301.0 / 75) < 1e-12 and len(sm) == 76
-    assert np.allclose(np.diff(sm.s), h)
-    xs = sm.xy[:, 0] if sm.xy[0, 0] < 1 else sm.xy[::-1, 0]
-    assert np.allclose(xs, np.linspace(0, 301, 76), atol=1e-9) and np.allclose(sm.xy[:, 1], 0)
+    assert len(sm.h) == 1 and len(sm) == 26 + 15 + 35
+    # (each member at its own even step from its own ends: 101 m in 25 steps, 60 m in 15, 140 m in 35, #506)
+    xs = np.sort(sm.xy[:, 0])
+    want = np.unique(np.r_[np.linspace(0, 101, 26), np.linspace(101, 161, 16), np.linspace(161, 301, 36)])
+    assert np.allclose(xs, want, atol=1e-9) and np.allclose(sm.xy[:, 1], 0)
     on_deck = sm.member == 1
     x = sm.xy[on_deck, 0]
     assert x.min() >= 101 - 1e-9 and x.max() <= 161 + 1e-9 and on_deck.sum() >= 14
+
+
+def test_a_members_samples_stand_where_they_stand_whatever_its_path_goes_on_into():
+    # (#506: the M1's roundabout at Drogheda chained into a 1.1 km path in one block and a 6.8 km one in its neighbour:
+    # every sample round it moved, and the two blocks solved it 0.32 to 0.88 m apart)
+    a = _line(0, 0, 101, 0)
+    alone = samples.sample(network.build([_m("a", a)]))
+    linenet.reset()
+    longer = samples.sample(network.build([_m("a", a), _m("b", _line(101, 0, 2903, 0, 40))]))
+    def on_a(sm):
+        x = sm.xy[:, 0]
+        return np.sort(x[(x >= -1e-9) & (x <= 101 + 1e-9)])
+    assert len(longer.h) == 1 and np.allclose(on_a(longer), on_a(alone), atol=1e-9)
+    linenet.reset()
+    reversed_ = samples.sample(network.build([_m("a", a), _m("b", _line(-2903, 0, 0, 0, 40))]))
+    assert len(reversed_.h) == 1 and np.allclose(on_a(reversed_), on_a(alone), atol=1e-9)
+
+
+def test_a_stub_joint_is_one_sample_with_the_one_before():
+    # (a member of a few cm between two: no samples a few cm apart, whose curve and drive laws read 1 / ds)
+    from types import SimpleNamespace
+    L = [40.0, 0.05, 40.0]
+    net = SimpleNamespace(L=np.array(L), lines=[np.zeros((2, 2))] * 3)
+    path = SimpleNamespace(parts=[(0, True), (1, True), (2, False)], start=np.r_[0.0, np.cumsum(L)[:-1]],
+                           length=float(sum(L)))
+    s = samples.member_grid(net, path)
+    assert s[0] == 0.0 and s[-1] == path.length and np.diff(s).min() > samples.MIN_GAP * samples.STEP_M
+    assert np.allclose(s, np.r_[np.linspace(0, 40, 11), 40.05 + np.linspace(4, 40, 10)])
 
 
 def test_a_crossing_and_a_join_at_their_nearest_samples():

@@ -2,9 +2,16 @@
 
     sample(network, layers) -> Samples
 
-A path of length L has n = max(1, round(L / STEP_M)) intervals of h = L / n, its samples at s = 0, h, ..., L, each on
-the member the path is on there (its kind: a deck's samples are the deck's), with a sample exactly at each join and
-crossing (grid: the nearest moved there, or one put in; the spacing then uneven, the kernel's ds). A join or a crossing
+Each member of a path, of length L, has n = max(1, round(L / STEP_M)) intervals of h = L / n, its samples at 0, h, ...,
+L from its own ends, and a path's samples are its members' end to end (member_grid; a joint nearer than MIN_GAP of the
+step to the sample before it is one sample with it), each on the member the path is on there (its kind: a deck's
+samples are the deck's), with a sample exactly at each join and crossing (grid: the nearest moved there, or one put in;
+the spacing then uneven, the kernel's ds). A member's places are its own, whatever path it is chained into: an even
+step over the whole path put a road's samples elsewhere wherever its path went on differently, and a block whose read
+box left out one member 800 m on chained the M1's roundabout at Drogheda into a 6.8 km path where its neighbour block
+had 1.1 km, walked from the other end. Every sample round the roundabout moved, with its clearances under the two decks
+over the motorway, its junctions' leans and its earthwork, and the two blocks solved the junction 0.32 to 0.88 m apart:
+a step where their answers blend (#506; a point of a road has one answer wherever it is solved). A join or a crossing
 is that sample of each path; a crossing's samples carry its Layer. The samples of every path are also one flat array (off[p]: path p's first), as the ground is read for
 them in one call.
 
@@ -88,26 +95,54 @@ def locate(network, path_s, i, s):
     return p, k
 
 
-def grid(length, events, step=STEP_M):
-    """The arc lengths of a path's samples: an even step (intervals), with a sample exactly at each event (a join's or
-    a crossing's place on it): the nearest even sample moved there where that keeps it more than MIN_GAP of the step
-    from its neighbours, else one put in (events within EVENT_MERGE_M of each other are one)."""
-    n, h = intervals(length, step)
-    s = np.linspace(0.0, length, n + 1) if length > 0 else np.zeros(1)
+def member_grid(net, path, step=STEP_M):
+    """The arc lengths on path (its Path of net's members) of its members' samples, each member at its own even step
+    from its own ends (intervals of its own length), end to end; a joint nearer than MIN_GAP of the step to the sample
+    before it is one sample with it (the later one kept: the path's last is its end). The same places of a member on
+    every path it is chained into (the module's docstring)."""
+    base = []
+    for (i, _f), st in zip(path.parts, path.start):
+        L = float(net.L[i]) if len(net.lines[i]) >= 2 else 0.0
+        n, _h = intervals(L, step)
+        base.append(float(st) + (np.linspace(0.0, L, n + 1) if L > 0 else np.zeros(1)))
+    length = float(path.length)
+    s = np.clip(np.unique(np.concatenate(base)), 0.0, length) if base else np.zeros(1)
+    keep = [0]
+    for k in range(1, len(s)):
+        if s[k] - s[keep[-1]] > MIN_GAP * step:
+            keep.append(k)
+        elif k == len(s) - 1 and len(keep) > 1:
+            keep[-1] = k
+    return s[keep]
+
+
+def grid(length, events, step=STEP_M, base=None):
+    """The arc lengths of a path's samples: base (sorted, from 0 to length; None: an even step over length, intervals),
+    with a sample exactly at each event (a join's or a crossing's place on it): the nearest sample moved there where
+    that keeps it more than MIN_GAP of the step from its neighbours, else one put in (events within EVENT_MERGE_M of
+    each other are one)."""
+    if base is None:
+        n, _h = intervals(length, step)
+        s = np.linspace(0.0, length, n + 1) if length > 0 else np.zeros(1)
+    else:
+        s = np.array(base, np.float64)
     if length <= 0 or not len(events):
         return s
+    n = len(s) - 1
     ev = np.unique(np.clip(np.asarray(events, np.float64), 0.0, length))
     ev = ev[np.r_[True, np.diff(ev) > EVENT_MERGE_M]]
     moved = np.zeros(len(s), bool)
     extra = []
     for e in ev.tolist():
-        k = int(round(e / h))
+        k = int(np.clip(np.searchsorted(s, e), 0, n))
+        if k > 0 and abs(s[k - 1] - e) <= abs(s[k] - e):
+            k -= 1
         if abs(s[k] - e) <= EVENT_MERGE_M:
             moved[k] = True
             continue
         lo = s[k - 1] if k > 0 else -np.inf
         hi = s[k + 1] if k < n else np.inf
-        if 0 < k < n and not moved[k] and e - lo > MIN_GAP * h and hi - e > MIN_GAP * h:
+        if 0 < k < n and not moved[k] and e - lo > MIN_GAP * step and hi - e > MIN_GAP * step:
             s[k] = e
             moved[k] = True
         else:
@@ -133,7 +168,7 @@ def sample(network, layers=()):
     xys, ss, mems, hs, off = [], [], [], [], [0]
     for path, ev in zip(network.paths, events):
         n, h = intervals(path.length)
-        s = grid(path.length, ev)
+        s = grid(path.length, ev, base=member_grid(net, path))
         xy, mem = _along(net, path, s)
         xys.append(xy)
         ss.append(s)
