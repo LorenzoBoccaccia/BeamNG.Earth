@@ -179,12 +179,16 @@ def shared_ground(network, sm):
     junctions should not be fixed separatedly we should expand junction ground road grading, up to a distance variable
     depending on grade and movement on the ground connection node").
 
-    Two roads the map joins leave their node side by side: for as long as their travel lanes overlap (their lines
-    nearer than their two lanes' half widths, Member.lane), the two are on one pavement, which holds one height at a
-    place. Each sample of one there (a), with the other's line where it is nearest: between that path's samples j and
-    j + 1 at t of the way, d m from a. By their lanes and not by the widths they are built to (Member.half, core): a
-    slip road's graded core is 16 m wide at Boston's Storrow Drive for 2.4 m of lanes, and the trunk at the foot of
-    its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it, the bridges it climbs to 0.6 g steeper.
+    Two roads the map joins leave their node side by side: for as long as no wall fits between them (their lines
+    nearer than their travel lanes' half widths, Member.lane, and a wall's band, shoulders.wall_band: the grading's
+    ground flat at the lower's level, then its climb), the two are on one pavement, which holds one height at a place
+    (#410: Kawazu's two roads forking and joining again 6.4 to 7.3 m apart and 2 to 3.3 m apart in height, a wall's faces
+    inside both carriageways, 0.77 m ledges on their wheel tracks). Farther apart their room and wall take it
+    (grade3d.plan's room law, #319: it begins where this band ends). Each sample of one there (a), with the other's
+    line where it is nearest: between that path's samples j and j + 1 at t of the way, d m from a. By their lanes and
+    not by the widths they are built to (Member.half, core): a slip road's graded core is 16 m wide at Boston's Storrow
+    Drive for 2.4 m of lanes, and the trunk at the foot of its 3.8 m bank, 12 to 16 m from its line for 200 m, was held
+    to it, the bridges it climbs to 0.6 g steeper.
     Only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging: its number
     is the row's last): two roads merely passing near each other are not one junction. And on the ground all the way
     into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two decks
@@ -192,27 +196,28 @@ def shared_ground(network, sm):
     their abutments). Which of them hold (not where one passes over the other) is the problem's (problem.pose)."""
     if len(sm.s) < 2 or not sm.joins:
         return []
+    from . import shoulders
     lane = np.array([float(m.lane) for m in network.members])[sm.member]
     ground = np.array([m.kind == "ground" for m in network.members])[sm.member]
-    return joined_pairs(sm, ground, lane)
+    return joined_pairs(sm, ground, lane, shoulders.wall_band())
 
 
-def joined_pairs(sm, on, wide):
+def joined_pairs(sm, on, wide, pad=0.0):
     """[(path a, sample a, path b, sample j, t, d, stretch)] as shared_ground's, of the samples on ((n,) bool, flat
     samples) two of whose paths the map joins: where the two lines are nearer than their wide ((n,) m each side of a
-    sample's line) together, on the stretch of that overlap that runs into a join of the two."""
+    sample's line) together and pad (m), on the stretch of that overlap that runs into a join of the two."""
     from scipy.spatial import cKDTree
     if len(sm.s) < 2 or not sm.joins or not np.any(on):
         return []
     pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
-    pr = cKDTree(sm.xy).query_pairs(2.0 * float(wide[on].max()) + float(sm.h.max()), output_type="ndarray")
+    pr = cKDTree(sm.xy).query_pairs(2.0 * float(wide[on].max()) + pad + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
     ok = (pid[a] != pid[b]) & on[a] & on[b]
     a, b = a[ok], b[ok]
-    ok = _to_line(sm, pid, a, b) < wide[a] + wide[b]
+    ok = _to_line(sm, pid, a, b) < wide[a] + wide[b] + pad
     a, b = a[ok], b[ok]
     if not len(a):
         return []

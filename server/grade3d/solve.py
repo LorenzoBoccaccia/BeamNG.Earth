@@ -12,8 +12,10 @@
 The earthwork is linear in depth: a sample's |z - t| times its w (laws: length x width x speed^2), so a conflict goes
 whole to where it costs least, not shared out as a squared pull shares it. Known and never bent: the joins (one
 height), the clearances (the upper over the lower by its need at least), each path's grade (per segment, laws.glim),
-vertical curve (its change of grade between two segments at most their mean length over R) and a major road's drive
-law as the drivability measure reads it (chords: every chord of the line straight between its samples). Among answers
+vertical curve (its change of grade between two segments at most their mean length over R), a major road's drive
+law as the drivability measure reads it (chords: every chord of the line straight between its samples) and the
+junctions' ground (two roads' overlapping carriageways one pavement, leaning JUNCTION_GRADE at most between their
+lines: problem.shared, "lean"). Among answers
 of one earthwork, the one whose grades change least (TIE of the median sample's cost per m of path and unit of grade change).
 Among those, a free piece (_free: paths the map's joins hold together, all decks and tunnels, which cost no
 earthwork) sits with its mean height nearest its ground's (TIE_FREE per m): nothing else puts it at a height, and
@@ -62,6 +64,11 @@ TIE_FREE = 1.0e-6           # of the median sample's cost: per m a free piece's 
 LOAD_BANDS = 4              # equal bands of the share of its curve law a sample's grade change uses (_rule's load)
 GROUND_TIE = 1.0e-3         # per m of path and m off its terrain, of the load's unit (_rule)
 FACE_TOL = 1.0e-9           # of the program's largest cost: a price below it is 0 (_face)
+FACE_FEAS = 1.0e-8          # HiGHS's primal and dual feasibility tolerance for the least-cost program, a tenth of its
+                            # default: _face reads every least-cost answer off its answer and the rule's program holds
+                            # them at the default. At the default the answer held a straight run's grade change (both
+                            # its columns at 0 by their prices) to 9e-8 only, and the rule's program at Paris Maillot
+                            # and Vienna Suedtiroler had no answer (#321)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS (scipy's linprog "highs") keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -278,8 +285,8 @@ def through(chains, couplings, off):
 def program(chains, couplings, why):
     """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n, lay), x = [z (n),
     p, q (m each: z - t = p - q at the samples that cost, the earthwork's p + q), vp, vq (k each: the grade change at
-    each curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|), e (a "near"
-    coupling's metres past its value: the junctions' ground, problem.shared)]; groups one per A_ub row; lay {t, sl
+    each curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|)]; groups one
+    per A_ub row; lay {t, sl
     (each sample's terrain and metres of path), vp, vq (the first column of each), ell, R (each curve sample's mean
     segment length and radius)}: what the rule's second program reads (_rule). Each |.| of a sample is two parts of
     one equality row, not a column over two rows: the dual simplex's basis is a row each, and Yokohama's block of 4,142
@@ -319,11 +326,9 @@ def program(chains, couplings, why):
     F0 = n + 2 * m + 2 * kv
     eq = [k for k, c in enumerate(couplings) if c[4] == "eq"]
     ge = [k for k, c in enumerate(couplings) if c[4] == "ge"]
-    near = [k for k, c in enumerate(couplings) if c[4] == "near"]
-    within = [k for k, c in enumerate(couplings) if c[4] == "within"]
     lean = [k for k, c in enumerate(couplings) if c[4] == "lean"]
-    E0 = F0 + len(free)
-    ncol = E0 + len(near)
+    within = [k for k, c in enumerate(couplings) if c[4] == "within"]
+    ncol = F0 + len(free)
     rows, eqs = _Rows(), _Rows()
     if eq:
         e = np.asarray(eq)
@@ -371,7 +376,7 @@ def program(chains, couplings, why):
         rows.add([ab[g, 0], ab[g, 1]], [-1.0, 1.0], lim, [why[k] for k in within])
     for side in (1.0, -1.0):
         # (lo <= z_a - ((1 - t) z_j + t z_j+1) <= hi, a law: hi the row z_a - ... <= hi, lo the row -(z_a - ...) <= -lo;
-        # a deck at its node, problem.deck_ends)
+        # the junctions' ground, problem.shared, and a deck at its node, problem.deck_ends)
         g = np.asarray([k for k in lean if np.isfinite(couplings[k][6 if side > 0 else 5])], np.int64)
         if not len(g):
             continue
@@ -380,22 +385,11 @@ def program(chains, couplings, why):
         j1 = j0 + (tt > 0)
         lim = [side * float(couplings[k][6 if side > 0 else 5]) for k in g]
         rows.add([ab[g, 0], j0, j1], [side, -side * (1.0 - tt), -side * tt], lim, [why[k] for k in g])
-    if near:
-        # (|z_a - ((1 - t) z_j + t z_j+1)| - e <= its value, e >= 0 costing its weight: no row of it can contradict)
-        g = np.asarray(near)
-        tt = np.array([float(couplings[k][7]) for k in near])
-        j0 = ab[g, 1]
-        j1 = j0 + (tt > 0)
-        E = E0 + np.arange(len(near))
-        allow = np.array([float(couplings[k][5]) for k in near])
-        rows.add([ab[g, 0], j0, j1, E], [1.0, -(1.0 - tt), -tt, -1.0], allow, ("earth",))
-        rows.add([ab[g, 0], j0, j1, E], [-1.0, 1.0 - tt, tt, -1.0], allow, ("earth",))
     A, b = rows.matrix(ncol)
     A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
     unit = float(np.median(w[cost])) if m else 1.0
     tie = TIE * unit * (a_ds + b_ds) / 2.0
-    c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit),
-              [float(couplings[k][6]) for k in near]]
+    c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit)]
     # (a sample's floor, laws.lay's lo: the sea's, by its terrain; -inf none)
     lo = np.concatenate([np.asarray(c["lo"], np.float64) for c in chains]) if chains else np.zeros(0)
     bounds = [(None if not np.isfinite(v) else float(v), None) for v in lo] + [(0.0, None)] * (ncol - n)
@@ -492,6 +486,13 @@ def _named(chains, couplings, why, names, core):
             pa, ia, pb, ib, _kind, need = couplings[k][:6]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
             out.append("clearance %.2f m at (%.1f, %.1f): [%s] over [%s]" % (need, q[0], q[1], names[pa], names[pb]))
+        elif g[0] == "ground":
+            ks = [j for j, w in enumerate(why) if w == g]
+            pa, ia, pb = couplings[ks[0]][:3]
+            q = np.asarray(chains[pa]["xy"])[[couplings[k][1] % len(chains[pa]["t"]) for k in ks]]
+            from . import problem as _problem
+            out.append("junction ground (one pavement, lean %.2f at most) (%.1f, %.1f) to (%.1f, %.1f): [%s] with [%s]"
+                       % (_problem.JUNCTION_GRADE, q[0, 0], q[0, 1], q[-1, 0], q[-1, 1], names[pa], names[pb]))
         elif g[0] == "room":
             k = next(j for j, w in enumerate(why) if w == g)
             pa, ia, pb, ib, _kind, cut = couplings[k][:6]
@@ -524,7 +525,8 @@ def _solve(chains, couplings, why, names, what):
     c, A, b, A_eq, b_eq, bounds, _groups, n, lay = program(chains, couplings, why)
     if n == 0:
         return np.zeros(0), dict(status="Solved", rows=0)
-    res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
+    res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds,
+                options=dict(primal_feasibility_tolerance=FACE_FEAS, dual_feasibility_tolerance=FACE_FEAS))
     if res.status == 2:
         raise NotSolved("grade3d: %s has no answer: its laws and clearances cannot hold together with the map's joins "
                         "(%d paths, %d rows, LP %s; what contradicts: server/evals/block_conflict.py)" % (
@@ -676,17 +678,19 @@ def conflict(problem, block=None):
 
 
 def _value(z, off, c):
-    """The coupled quantity z_a - z_b."""
+    """The coupled quantity z_a - z_b (a "lean": z_b between its samples j and j + 1 at t of the way)."""
     def at(p, i):
         return z[off[p] + (i % (off[p + 1] - off[p]))]
+    if c[4] == "lean" and c[7] > 0:
+        return at(c[0], c[1]) - ((1.0 - c[7]) * at(c[2], c[3]) + c[7] * at(c[2], c[3] + 1))
     return at(c[0], c[1]) - at(c[2], c[3])
 
 
 def measure(problem, z):
     """{earthwork (the cost), moved_mean, moved_p99, moved_max (m off the terrain where that costs), grade_excess_max,
     curve_excess_max, drive_excess_max (past the laws; the drive law's in m of the chord's second difference),
-    join_gap_max (m), clear_short_max (m), clear_short_count (more than 0.05 m), floor_short_max (m under a sample's
-    floor, laws.lay's lo)}."""
+    lean_excess_max (m past the junctions' ground's lean), join_gap_max (m), clear_short_max (m), clear_short_count
+    (more than 0.05 m), floor_short_max (m under a sample's floor, laws.lay's lo)}."""
     off = np.r_[0, np.cumsum([len(c["t"]) for c in problem.chains])].astype(np.int64)
     moved, gx, cx, dx, work, sunk = [], [0.0], [0.0], [0.0], 0.0, 0.0
     for p, c in enumerate(problem.chains):
@@ -710,18 +714,20 @@ def measure(problem, z):
     for _p, cols, coef, bound in through(problem.chains, problem.couplings, off):
         dx.append(float(max(0.0, (np.abs((coef * z[cols]).sum(1)) - bound).max())))
     moved = np.concatenate(moved) if moved else np.zeros(1)
-    gap, short, n_short = 0.0, 0.0, 0
+    gap, short, n_short, lean = 0.0, 0.0, 0, 0.0
     for c, (what, _k) in zip(problem.couplings, problem.why):
         v = float(_value(z, off, c))
         if c[4] == "eq":
             gap = max(gap, abs(v - c[5]))
+        elif c[4] == "lean":
+            lean = max(lean, c[5] - v, v - c[6])
         elif what == "clear":
             s = max(0.0, c[5] - v)
             short = max(short, s)
             n_short += s > 0.05
     return dict(earthwork=work, moved_mean=float(moved.mean()), moved_p99=float(np.percentile(moved, 99)),
                 moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx),
-                drive_excess_max=max(dx), join_gap_max=gap,
+                drive_excess_max=max(dx), lean_excess_max=lean, join_gap_max=gap,
                 clear_short_max=short, clear_short_count=n_short, floor_short_max=sunk)
 
 
@@ -781,7 +787,7 @@ def block_of(problem, samples, c0, c1, reach, path_of=None):
         fa, fb = samples.off[c[0]] + c[1] % n_a, samples.off[c[2]] + c[3] % n_b
         if run_of[fa] < 0 or run_of[fb] < 0:
             continue
-        if c[4] in ("near", "lean") and c[7] > 0 and (fb + 1 >= len(run_of) or run_of[fb + 1] != run_of[fb]):
+        if c[4] == "lean" and c[7] > 0 and (fb + 1 >= len(run_of) or run_of[fb + 1] != run_of[fb]):
             continue                    # (its other side's two samples are one run's)
         cps.append((int(run_of[fa]), int(pos_in[fa]), int(run_of[fb]), int(pos_in[fb])) + tuple(c[4:]))
         why.append(w)
