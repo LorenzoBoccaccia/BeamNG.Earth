@@ -70,11 +70,16 @@ FACE_TOL = 1.0e-9           # of the program's largest cost: a price below it is
 FACE_AT_M = 1.0e-6          # m: an answer this near a row's limit or a bound is at it (_face; HiGHS's feasibility 1e-7)
 # The limits between two roads are soft and ranked (the user, #544, "soft limits, ranked"): the junctions' ground
 # ("lean", #321/#502), the room between roads beside each other ("within", #319) and a clearance ("ge"). Each metre one
-# is broken by costs its rank times the block's whole earthwork weight (every sample's metre of earthwork together): it
-# is broken only where keeping it would cost more than moving every road of the block by as much, so where it can hold,
-# it holds as before, and where it cannot, the block still has an answer, breaking the least important by the least.
-# The roads' own laws (grade, vertical curve, drive), the joins and the invariants stay absolute.
+# is broken by costs its rank times SOFT_UNIT metres of the median sample's earthwork: it is broken only where keeping
+# it would cost more than that much earthwork, so where it can hold, it holds as before, and where it cannot, the block
+# still has an answer, breaking the least important by the least. The roads' own laws (grade, vertical curve, drive),
+# the joins and the invariants stay absolute.
 SOFT_RANK = {"lean": 1.0, "within": 2.0, "ge": 4.0}
+# The weight a metre of earthwork at 1e4 samples (a block's roads moved a metre over 50 km of path): LA's block (1, 4)
+# of region (175, 409), 223,560 rows, breaks the same 14.7 m of its limits at this weight as at its whole earthwork's
+# (3.7e6, 4e7 times its least cost), but at that weight HiGHS ended without an answer ("Not Set") at FACE_FEAS: a cost
+# range wider than its tolerances hold. At 1e3 it broke 302 m, trading them for earthwork.
+SOFT_UNIT = 1.0e4
 SOFT_LOG_M = 1.0e-3         # m: a soft limit broken by more is logged
 FACE_FEAS = 1.0e-8          # HiGHS's primal and dual feasibility tolerance for the least-cost program, a tenth of its
                             # default: _face reads every least-cost answer off its answer and the rule's program holds
@@ -417,9 +422,8 @@ def program(chains, couplings, why):
     A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
     unit = float(np.median(w[cost])) if m else 1.0
     tie = TIE * unit * (a_ds + b_ds) / 2.0
-    whole = 2.0 * float(np.sum(w[cost])) if m else 1.0     # (a metre of earthwork at every sample, up and down)
     c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit),
-              whole * np.asarray(soft, np.float64)]
+              SOFT_UNIT * unit * np.asarray(soft, np.float64)]
     # (a sample's floor, laws.lay's lo: the sea's, by its terrain; -inf none)
     lo = np.concatenate([np.asarray(c["lo"], np.float64) for c in chains]) if chains else np.zeros(0)
     bounds = [(None if not np.isfinite(v) else float(v), None) for v in lo] + [(0.0, None)] * (ncol - n)
