@@ -75,11 +75,13 @@ FACE_AT_M = 1.0e-6          # m: an answer this near a row's limit or a bound is
 # still has an answer, breaking the least important by the least. The roads' own laws (grade, vertical curve, drive),
 # the joins and the invariants stay absolute.
 SOFT_RANK = {"lean": 1.0, "within": 2.0, "ge": 4.0}
-# The weight a metre of earthwork at 1e4 samples (a block's roads moved a metre over 50 km of path): LA's block (1, 4)
-# of region (175, 409), 223,560 rows, breaks the same 14.7 m of its limits at this weight as at its whole earthwork's
-# (3.7e6, 4e7 times its least cost), but at that weight HiGHS ended without an answer ("Not Set") at FACE_FEAS: a cost
-# range wider than its tolerances hold. At 1e3 it broke 302 m, trading them for earthwork.
-SOFT_UNIT = 1.0e4
+# High enough that no block whose limits can all hold trades one for earthwork, low enough for HiGHS's tolerances. LA's
+# block (1, 4) of region (175, 409), 223,560 rows, whose limits cannot all hold, breaks 12.6 m of them from 1e5 to 1e7;
+# at 1e4 14.7 m, trading 2 m for earthwork, and Vienna's S1 at Breitenleer, whose limits all hold, broke its junction's
+# ground (21 steps of up to 0.5 m). At 1e6 HiGHS ended Vienna A23's block (-1, -1) of region (558, 354) without an
+# answer (Status 15), at LA's whole earthwork's (3.9e7) LA's ("Not Set"), at FACE_FEAS: a cost range wider than its
+# tolerances hold.
+SOFT_UNIT = 1.0e5
 SOFT_LOG_M = 1.0e-3         # m: a soft limit broken by more is logged
 FACE_FEAS = 1.0e-8          # HiGHS's primal and dual feasibility tolerance for the least-cost program, a tenth of its
                             # default: _face reads every least-cost answer off its answer and the rule's program holds
@@ -572,7 +574,7 @@ def _solve(chains, couplings, why, names, what):
                            objective=float(res.fun), lp=_lp_time(res), rule=_lp_time(one), soft=soft)
 
 
-def _face(res, c, A, b, A_eq, b_eq, bounds):
+def _face(res, c, A, b, A_eq, b_eq, bounds, s0=None):
     """Every least-cost answer of a solved program, as a program of its own: (A_ub, b_ub, A_eq, b_eq, bounds). Read by
     complementary slackness off the answer's prices (its dual): a column whose reduced cost is not 0 is at its bound in
     every least-cost answer, and a row whose price is not 0 is at its limit in every one. Any least-cost dual says the
@@ -582,8 +584,10 @@ def _face(res, c, A, b, A_eq, b_eq, bounds):
     answer: a row or a bound is held only where the answer is at it (within FACE_AT_M), as complementary slackness has
     it. HiGHS's prices hold to its tolerances, and a price on a row the answer leaves slack is its rounding: held, two
     such rows together had no point in common, and the rule's program had no answer though the first had one
-    (Compiegne's block (-9, -7) of region (520, 349), "_rule: The problem is infeasible", from #423)."""
-    tol = FACE_TOL * max(1.0, float(np.abs(c).max()))
+    (Compiegne's block (-9, -7) of region (520, 349), "_rule: The problem is infeasible", from #423). The largest cost
+    is of the columns before s0, the earthwork's and the laws': a soft limit's (SOFT_UNIT) is a million times theirs,
+    and read against it every earthwork price was 0."""
+    tol = FACE_TOL * max(1.0, float(np.abs(c[:s0]).max()))
     x = np.asarray(res.x, np.float64)
     lb = np.array([-np.inf if v[0] is None else v[0] for v in bounds], np.float64)
     ub = np.array([np.inf if v[1] is None else v[1] for v in bounds], np.float64)
@@ -654,7 +658,7 @@ def _rule(c, A, b, A_eq, b_eq, bounds, n, lay, res):
     """The one answer the rule takes among the least-cost answers of a solved program (res; _face): the least drive-law
     load, then the least change from the ground (the module's docstring). A highs() result of the second program; its
     x starts with the program's own columns."""
-    Au, bu, Ae, be, bn = _face(res, c, A, b, A_eq, b_eq, bounds)
+    Au, bu, Ae, be, bn = _face(res, c, A, b, A_eq, b_eq, bounds, lay["soft"][0])
     N = len(c)
     kv = len(lay["R"])
     B = LOAD_BANDS
