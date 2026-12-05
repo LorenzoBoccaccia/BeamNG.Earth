@@ -699,15 +699,18 @@ def solve(problem):
 
 
 def conflict(problem, block=None):
-    """The contradiction of the problem (or of its block b, block_of) when it has no answer: an irreducible set of its
-    laws and clearances that cannot hold together with its joins, each named by its place and its paths; [] when it has
-    an answer. The test and eval side's search (NotSolved names only where): it solves the problem many times."""
+    """The contradiction of the problem (or of its block b, block_of) whose soft limits (SOFT_RANK) cannot all hold: an
+    irreducible set of its laws and limits that cannot hold together with its joins, each named by its place and its
+    paths; [] when they all hold. The test and eval side's search (the solve's log names only where a block breaks
+    one): it solves the problem many times, its soft limits held as hard as the laws."""
     if block is None:
         chains, couplings, why, names = problem.chains, problem.couplings, problem.why, problem.names
     else:
         chains, couplings, why = _chains_of(problem, block), block.couplings, block.why
         names = [problem.names[p] for p, _a, _e in block.runs]
-    c, A, b, A_eq, b_eq, bounds, groups, n, _lay = program(chains, couplings, why)
+    c, A, b, A_eq, b_eq, bounds, groups, n, lay = program(chains, couplings, why)
+    s0 = lay["soft"][0]
+    bounds = bounds[:s0] + [(0.0, 0.0)] * (len(bounds) - s0)
     if n == 0 or highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds).status != 2:
         return []
     return _named(chains, couplings, why, names, _irreducible(A, b, A_eq, b_eq, bounds, groups))
