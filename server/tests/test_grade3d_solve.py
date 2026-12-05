@@ -618,6 +618,27 @@ def test_the_ground_past_a_deck_is_not_its_node_s_ground():
     assert xs and min(xs) < -150.0                  # (on the ground all the way to the node, they are)
 
 
+def test_a_deck_s_end_is_one_surface_with_a_road_on_the_ground_joined_there_where_their_carriageways_overlap():
+    # (#559: Vienna's Südtiroler Platz, a link whose carriageway reached over the deck's slab by its end solved 0.15 m
+    # above it, a 0.2 m step where the two met. The bridge lands where the map says, the road meeting it takes its
+    # height, AGENTS.md 5)
+    bank = lambda xy: 10.0 + 0.3 * np.asarray(xy, np.float64)[:, 1]         # (the link's ground rising off the deck)
+    ms = [_m("a", _line(-200, 0, -60, 0, 36)), _m("d", _line(-60, 0, 0, 0, 16), "deck", level=1.0),
+          _m("on", _line(0, 0, 200, 0, 51)), _m("link", _line(0, 0, -80, 20, 21))]
+    net, sm, _lw, pr, sol, got = _run(ms, bank)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    key = [str(m.key) for m in net.members]
+    rows = [c for c in _ground_rows(pr) if net.members[sm.member[sm.of(c[0])][c[1]]].kind == "deck"]
+    assert rows and all(str(net.members[sm.member[sm.of(c[2])][c[3]]].key) == "link" for c in rows)
+    d, link = sm.of(net.at[key.index("d")][0]), sm.of(net.at[key.index("link")][0])
+    for pa, ia, pb, jb, _k, lim, t in rows:
+        za, zb = sol.z[sm.of(pa)][ia], (1.0 - t) * sol.z[sm.of(pb)][jb] + t * sol.z[sm.of(pb)][jb + 1]
+        assert abs(za - zb) <= lim + 1e-6, (ia, za, zb)
+    xs = [float(sm.xy[sm.of(c[0])][c[1]][0]) for c in rows]
+    assert min(xs) > -34.0      # (only where the link's carriageway is over the slab: its line 8 m off, 2 x 4 m, by x -33)
+
+
 def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_joined_or_not():
     # (#321: Perth's Morley Drive roundabout and the slip lane passing it 7 m off, at grade on flat ground and joined only
     # 90 m on, solved 1.4 m apart: the slip lane's carriageway over the roundabout's wheel track, a 1.6 m step there.

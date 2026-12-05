@@ -227,7 +227,8 @@ def shared(network, samples, couplings, laws):
       to pass 5.15 m under the trunk, no answer);
     - roads on the ground only: a deck or a tunnel leaving the node is no ground (its part is made to leave it: held to
       the road beside it, DC's Capitol Crossing motorway stayed at the street's level past its portal, its trench
-      across a street, a 9.6 m step, #230)."""
+      across a street, a 9.6 m step, #230); a deck's end only where a road the map joins at it overlaps its carriageway
+      (samples.shared_ground: the road meeting a bridge takes its height, AGENTS.md 5, #559)."""
     if not samples.shared:
         return []
     ground = np.array([m.kind == "ground" for m in network.members])
@@ -237,6 +238,7 @@ def shared(network, samples, couplings, laws):
     #                                      glim, the farthest that line can yield)])
 
     decked = np.array([m.kind in ("deck", "rail_deck") for m in network.members])
+    lands = bed | np.array([m.kind == "deck" for m in network.members])     # (a deck's end where a road meets it)
 
     def reach_of(q, j, side, need):
         # (the lowest, side "over", or highest that line q's sample j can be: its ground where it is on the ground; a
@@ -336,8 +338,8 @@ def shared(network, samples, couplings, laws):
         if c in stacked:
             continue
         sa, sb = samples.of(pa), samples.of(pb)
-        if not (bed[samples.member[sa][ia]] and bed[samples.member[sb][jb]]
-                and bed[samples.member[sb][min(sb.stop - sb.start - 1, jb + 1)]]):
+        ka, kb = samples.member[sa][ia], samples.member[sb][[jb, min(sb.stop - sb.start - 1, jb + 1)]]
+        if not (lands[ka] and bed[kb].all()):  # (held to a line on the ground: a road's, or a deck's end's by it)
             continue
         out.append(((pa, ia, pb, jb, "lean", lean_of(pa, ia, pb, jb, d), float(t)), int(c)))
     return out

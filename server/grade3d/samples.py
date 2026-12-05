@@ -200,7 +200,14 @@ def shared_ground(network, sm):
     over the roundabout's wheel track: a 1.6 m step there (#321). Which of them hold (not where one passes over the
     other) is the problem's (problem.pose). Two tracks on the ground alike, by their gauges (Member.lane): the two
     the map joins at a switch lie on one bed into it (Silistra's, 0.7 to 1.4 m apart, left 0.25 to 0.3 m apart in
-    height there, #512); a road and a track never (a level crossing is the map's join, not a pavement)."""
+    height there, #512); a road and a track never (a level crossing is the map's join, not a pavement).
+    A deck's end is one pavement with a road on the ground the map joins at it, where their carriageways overlap on the
+    stretch running into that join, and only there: each of the deck's samples there, with the road's line beside it
+    (the road past the deck's end is the road's own, its laws' from the joint) (not the band: past the overlap the deck rises off the junction's
+    ground by its own laws): the bridge lands where the map says it lands and the road meeting it takes its height
+    (AGENTS.md 5). Vienna's Südtiroler Platz (#559): a link whose carriageway, widened to its lanes (#530), reached over
+    the deck's slab by its end was solved 0.15 m above it, a 0.2 m step where the two met (0.72 g). A tunnel's mouth
+    never (DC's Capitol Crossing, its trench held to the street beside it, a 9.6 m step, #230)."""
     from scipy.spatial import cKDTree
     if len(sm.s) < 2:
         return []
@@ -208,24 +215,31 @@ def shared_ground(network, sm):
     from . import shoulders
     band = shoulders.wall_band()
     lane = np.array([float(m.lane) for m in network.members])[sm.member]
-    ground = np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
-    rail = np.array([m.kind == "rail" for m in network.members])[sm.member]
+    kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
+    ground = np.isin(kind, ("ground", "rail"))
+    rail = kind == "rail"
+    end = np.where(kind == "deck", 1, np.where(kind == "ground", 2, 0))     # (a deck's end, a road on the ground)
     pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + band + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
-    ok = (pid[a] != pid[b]) & ground[a] & ground[b] & (rail[a] == rail[b])     # (two roads, or two tracks)
-    a, b = a[ok], b[ok]
+    ends = (end[a] == 1) & (end[b] == 2)        # (a deck's sample, by a road on the ground: the slab it overlaps)
+    ok = (pid[a] != pid[b]) & ((ground[a] & ground[b] & (rail[a] == rail[b])) | ends)    # (two roads, or two tracks)
+    a, b, ends = a[ok], b[ok], ends[ok]
     apart = _to_line(sm, pid, a, b)
     ok = apart < lane[a] + lane[b] + band
-    a, b, apart = a[ok], b[ok], apart[ok]
+    a, b, apart, ends = a[ok], b[ok], apart[ok], ends[ok]
     if not len(a):
         return []
     stretch = _stretches(sm, pid, a, b)
     into = _merging(sm, a, b, stretch)
-    # (into a join: the band; joined or not: where the carriageways overlap)
-    ok = np.isin(stretch, np.fromiter(into, np.int64, len(into))) | (apart < lane[a] + lane[b])
+    joined = np.fromiter((k for js in into.values() for j in js for k in j), np.int64)
+    into = np.isin(stretch, np.fromiter(into, np.int64, len(into)))
+    over = apart < lane[a] + lane[b]
+    # (into a join: the band; joined or not: where the carriageways overlap; a deck's end: both, the join's own sample
+    # held by the join)
+    ok = np.where(ends, into & over & ~np.isin(a, joined), into | over)
     a, b, stretch = a[ok], b[ok], stretch[ok]
     if not len(a):
         return []
