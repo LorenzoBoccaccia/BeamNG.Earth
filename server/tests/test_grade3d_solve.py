@@ -215,43 +215,41 @@ def _under_then_over():
             _m("hi", _line(10, 10, 10, -300, 63), "deck", level=3.0)]
 
 
-def test_a_contradiction_is_named_not_eased():
-    # (the solve names where, the test side's search what contradicts: no player waits for the search, #210)
+def test_a_contradiction_of_clearances_is_answered_breaking_them_least():
+    # (#544, the user: "soft limits, ranked". A deck held over one road and under another that cross where the laws
+    # cannot part them: the block has an answer, the clearances broken by the least, the roads' own laws held)
     _net, _sm, _lw, pr = _pose(_under_then_over())
-    with pytest.raises(solve.NotSolved) as e:
-        solve.solve(pr)
-    assert "the area has no answer" in str(e.value) and "\n" not in str(e.value), str(e.value)
-    named = solve.conflict(pr)
-    msg = "\n".join(named)
-    assert "clearance" in msg and "mid deck" in msg and ("lo deck" in msg or "hi deck" in msg), msg
+    sol = solve.solve(pr)
+    assert sol.diagnostics["status"] == "Solved" and sol.diagnostics["soft"]["ge"] > 0.0, sol.diagnostics
+    got = solve.measure(pr, sol.z)
+    assert got["grade_excess_max"] < 1e-6 and got["curve_excess_max"] < 1e-6 and got["join_gap_max"] < 1e-6, got
 
 
-def test_a_contradiction_is_named_by_what_lies_round_it():
-    # (the same contradiction with a city's streets and bridges 5 km off, which hold: the search reads round the
-    # conflict first, and names only what contradicts)
+def test_a_broken_clearance_leaves_what_lies_round_it_as_it_was():
+    # (#544: the same contradiction with a city's streets and bridges 5 km off, which hold: they solve as alone)
     far = [m._replace(line=m.line + np.array([5000.0, 5000.0])) for m in _grid_with_bridges()]
-    _net, _sm, _lw, pr = _pose(_under_then_over() + far)
-    with pytest.raises(solve.NotSolved):
-        solve.solve(pr)
-    named = solve.conflict(pr)
-    assert named and all("mid deck" in ln or "lo deck" in ln or "hi deck" in ln for ln in named), named
+    _net, sm, _lw, pr = _pose(_under_then_over() + far)
+    sol = solve.solve(pr)
+    assert sol.diagnostics["soft"]["ge"] > 0.0, sol.diagnostics
+    _n2, sm2, _l2, pr2 = _pose(far)
+    alone = solve.solve(pr2)
+    mine = np.hypot(*(sm.xy - np.array([5000.0, 5000.0])).T) < 2000.0
+    assert np.abs(np.sort(sol.z[mine]) - np.sort(alone.z)).max() < 1e-4
 
 
-def test_a_curve_law_in_a_contradiction_is_named():
-    # (a deck of three samples 10 m apart, a vertical curve of 100 m: its grade changes 0.1 at most at the middle one;
-    # both ends joined to a street's one sample, the middle 5 m over it: a change of 1.0. The curve's law is a row of
-    # the grade change's two parts, whose heights the search reads through the equality row that defines them, #216)
+def test_a_curve_law_holds_and_the_clearance_it_contradicts_is_broken_least():
+    # (#544: a deck of three samples 10 m apart, a vertical curve of 100 m: its grade changes 0.1 at most at the middle
+    # one, 0.5 m over its ends; both ends joined to a street's one sample, the middle 5 m over it. The curve, a road's
+    # own law, holds; the clearance is broken by the 4.5 m it cannot have)
     deck = dict(t=np.full(3, 10.0), w=np.zeros(3), xy=np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]),
                 R=np.full(3, 100.0), ds=np.full(2, 10.0), glim=np.full(2, 0.5), lo=np.full(3, -np.inf))
     street = dict(t=np.full(1, 10.0), w=np.ones(1), xy=np.array([[10.0, 5.0]]), R=np.zeros(1), ds=np.zeros(0),
                   glim=np.zeros(0), lo=np.full(1, -np.inf))
     pr = problem.Problem([deck, street], [(0, 0, 1, 0, "eq", 0.0), (0, 2, 1, 0, "eq", 0.0), (0, 1, 1, 0, "ge", 5.0)],
                          [("join", 0), ("join", 1), ("clear", 0)], ["the deck", "the street"])
-    with pytest.raises(solve.NotSolved):
-        solve.solve(pr)
-    named = solve.conflict(pr)
-    assert len(named) == 2 and any("vertical curve 100 m of [the deck]" in ln for ln in named) and \
-        any(ln.startswith("clearance 5.00 m") for ln in named), named
+    sol = solve.solve(pr)
+    assert abs(sol.diagnostics["soft"]["ge"] - 4.5) < 1e-4, sol.diagnostics
+    assert abs((sol.z[1] - sol.z[0]) - 0.5) < 1e-4 and abs(sol.z[0] - sol.z[2]) < 1e-6
 
 
 def test_a_problem_with_an_answer_has_no_conflict():
@@ -641,21 +639,18 @@ def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_joi
             assert gap > 1.4, gap                   # (each on its own terrain)
 
 
-def test_the_junction_s_ground_is_a_law_named_by_its_two_roads_when_it_cannot_hold():
-    # (#321: where two carriageways overlap the build lays one surface, so the solve gives it one; held there only by
-    # earthwork, Tamar's service road was left 0.45 m off the residential road on 1.3 m of shared pavement. Held 5 m
-    # over the road by its clearance and on one pavement with it at once: no answer, the two named)
+def test_the_junction_s_ground_gives_way_to_a_clearance_it_contradicts():
+    # (#544, ranked: the junctions' ground (#321) ranks under a clearance. Held 5 m over the road by its clearance and
+    # on one pavement with it at once, the deck clears the road and the one pavement is what is broken)
     ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
           _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
     _net, _sm, _lw, pr = _pose(ms)
     pu, iu, pl, il = next(c[:4] for c in pr.couplings if c[4] == "ge")
     pr.couplings.append((pu, iu, pl, il, "lean", 0.0, 0.0))
     pr.why.append(("ground", 0))
-    with pytest.raises(solve.NotSolved):
-        solve.solve(pr)
-    named = solve.conflict(pr)
-    ground = [ln for ln in named if ln.startswith("junction ground")]
-    assert ground and pr.names[pu] in ground[0] and pr.names[pl] in ground[0], named
+    sol = solve.solve(pr)
+    assert sol.diagnostics["soft"]["ge"] < 1e-6 and sol.diagnostics["soft"]["lean"] > 4.0, sol.diagnostics
+    assert solve.measure(pr, sol.z)["clear_short_max"] < 1e-5
 
 
 def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
