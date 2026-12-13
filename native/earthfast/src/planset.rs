@@ -862,16 +862,32 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
             }
             i
         }
+        // (an end goes on into one piece: the straightest of those carrying straight on, each end once. Joined to every
+        // one, the two branches of a fork were one road, whichever line was nearer held the point alone, and where
+        // their carriageways overlapped the ground flipped from one's crossfall to the other's at the line between:
+        // Prague's trunk 3742f0f5 and the link forking from it, a 0.31 m step, #539)
         for group in end_groups(items) {
-            for (i, &(nn, d, zq, rk)) in group.iter().enumerate() {
-                for &(m, d2, z2, rk2) in &group[i + 1..] {
-                    if rk != rk2 || d[0] * d2[0] + d[1] * d2[1] > cont_cos_min || (zq - z2).abs() > cont_join {
+            let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+            for (i, &(_nn, d, zq, rk)) in group.iter().enumerate() {
+                for (j, &(_m, d2, z2, rk2)) in group.iter().enumerate().skip(i + 1) {
+                    let dot = d[0] * d2[0] + d[1] * d2[1];
+                    if rk != rk2 || dot > cont_cos_min || (zq - z2).abs() > cont_join {
                         continue;
                     }
-                    let (x, y) = (find(&mut parent, nn), find(&mut parent, m));
-                    if x != y {
-                        parent[y] = x;
-                    }
+                    pairs.push((dot, i, j));
+                }
+            }
+            pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            let mut used = vec![false; group.len()];
+            for (_dot, i, j) in pairs {
+                if used[i] || used[j] {
+                    continue;
+                }
+                used[i] = true;
+                used[j] = true;
+                let (x, y) = (find(&mut parent, group[i].0), find(&mut parent, group[j].0));
+                if x != y {
+                    parent[y] = x;
                 }
             }
         }
@@ -1049,11 +1065,20 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 lastv[s0[r + 1] - 1] = true;
             }
         }
+        // (a plan's end goes on into a piece of its own road (its id, or the pieces CONT_* made one road), as nb's: a
+        // fork's other branch is another road, and its start went on back over the road it forks from. Flat, it leaned
+        // Bowker's motorway b8e954b0, banked 7.85 % into its bend, 0.13 m off its own crossfall 6 m before the fork, #539)
+        let own_on = |r: usize, e: usize| goes_on[2 * r + e].as_ref().is_some_and(|into| {
+            into.iter().any(|&(m, _)| ridr[m] == ridr[r])
+        });
         for r in 0..n {
-            if goes_on[2 * r].is_some() {
+            if nseg[r] == 0 {
+                continue;
+            }
+            if own_on(r, 0) {
                 first[s0[r]] = false;
             }
-            if goes_on[2 * r + 1].is_some() {
+            if own_on(r, 1) {
                 lastv[s0[r + 1] - 1] = false;
             }
         }

@@ -67,6 +67,28 @@ def test_overlapping_carriageways_at_one_level_go_from_one_surface_to_the_other_
     assert (np.diff(z[between]) > 0).all()
 
 
+def test_the_two_branches_of_a_fork_overlapping_go_from_one_surface_to_the_other_with_no_step():
+    # (a stem going on into two branches at one end, both within CONT_TURN_DEG of straight on, one level: the stem goes
+    # on into the straighter one only, the other a road of its own. Both joined to it, the two branches were one road,
+    # and the nearer line held the point alone: where their carriageways overlapped the ground flipped from one's
+    # crossfall to the other's at the line between, Prague's trunk 3742f0f5 and the link forking from it, #539)
+    def line(xy, z, road_half, bank):
+        xy = np.asarray(xy, np.float64)
+        p = grading.Plan(xy, np.full(len(xy), z), road_half + 1.0, road_half=road_half)
+        p.rank = 5
+        p.bank = np.full(len(xy), bank)
+        return p
+    stem = line([(-40.0, 0.0), (0.0, 0.0)], 10.0, 3.5, 0.0)
+    a = np.radians(12.0)
+    trunk = line([(0.0, 0.0), (60.0 * np.cos(a), 60.0 * np.sin(a))], 10.0, 5.5, 0.0)
+    link = line([(0.0, 0.0), (60.0 * np.cos(-a), 60.0 * np.sin(-a))], 10.0, 4.0, 0.04)
+    x = 20.0
+    y = np.linspace(-x * np.tan(a), x * np.tan(a), 81)
+    z, share = _at([stem, trunk, link], np.c_[np.full_like(y, x), y])
+    assert np.allclose(share, 1.0)
+    assert np.abs(np.diff(z)).max() < 0.03, np.abs(np.diff(z)).max()
+
+
 def test_a_road_s_carriageway_is_its_own_whatever_a_neighbour_s_core_reaches_over_it():
     # (#317, Porte Maillot: the Peripherique's ground carriageway, 6.55 m half, and a trunk 1.66 m higher, 13.1 m off,
     # its 11.6 m core reaching 6 m over the other's: by depth in the cores the first's right wheel track, 5.8 m off its
