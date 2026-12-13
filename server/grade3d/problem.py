@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import samples as _samples
+
 CLEAR_PAD_M = 1.5           # m past the upper's half width the lower is held under it (a shoulder, a parapet)
 MIN_STEP_M = 0.5            # m: a path whose step is shorter has no vertical curve
 MIN_SIN = 0.25              # the sine of the angle two paths cross at, at least (a crossing at 15 deg reaches 4x as far)
@@ -315,8 +317,8 @@ def shared(network, samples, couplings, laws):
 
     def lean_of(pa, ia, pb, jb, d):
         # (one surface where their carriageways overlap; past it, the junction's grade over the ground between them)
-        la = float(network.members[samples.member[samples.of(pa)][ia]].lane)
-        lb = float(network.members[samples.member[samples.of(pb)][jb]].lane)
+        la = float(_samples.paint(network.members[samples.member[samples.of(pa)][ia]]))
+        lb = float(_samples.paint(network.members[samples.member[samples.of(pb)][jb]]))
         return SHARED_EPS_M + JUNCTION_GRADE * max(d - la - lb, 0.0)
 
     def off(p, i, other, marks_c):

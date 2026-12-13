@@ -174,13 +174,20 @@ def _foot(sm, pid, a, b):
     return j, t, d
 
 
+def paint(m):
+    """Member m's carriageway half width as the build lays it (Member.paint; a track's, its train's, Member.lane): one
+    surface where two overlap in the solve as in the build (grading.lane_surface). By the travel lanes alone, Südtiroler's
+    link, its carriageway widened to its lanes by #530, lay over a deck's slab the solve did not see it reach (#559)."""
+    return m.lane if m.paint is None else m.paint
+
+
 def shared_ground(network, sm):
     """[(path a, sample a, path b, sample j, t, d, stretch)]: the junctions' ground (#230, the user: "road leading to
     junctions should not be fixed separatedly we should expand junction ground road grading, up to a distance variable
     depending on grade and movement on the ground connection node").
 
     Two roads the map joins leave their node side by side: for as long as no wall fits between them (their lines
-    nearer than their travel lanes' half widths, Member.lane, and a wall's band, shoulders.wall_band: the grading's
+    nearer than their carriageways' half widths as the build lays them, paint(), and a wall's band, shoulders.wall_band: the grading's
     ground flat at the lower's level, then its climb), the two are on one pavement, which holds one height at a place
     (#410: Kawazu's two roads forking and joining again 6.4 to 7.3 m apart and 2 to 3.3 m apart in height, a wall's faces
     inside both carriageways, 0.77 m ledges on their wheel tracks). Farther apart their room and wall take it
@@ -214,7 +221,7 @@ def shared_ground(network, sm):
     pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
     from . import shoulders
     band = shoulders.wall_band()
-    lane = np.array([float(m.lane) for m in network.members])[sm.member]
+    lane = np.array([float(paint(m)) for m in network.members])[sm.member]
     kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
     ground = np.isin(kind, ("ground", "rail"))
     rail = kind == "rail"
