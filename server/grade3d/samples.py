@@ -221,31 +221,45 @@ def shared_ground(network, sm):
     pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
     from . import shoulders
     band = shoulders.wall_band()
-    lane = np.array([float(paint(m)) for m in network.members])[sm.member]
+    lane = wide = np.array([float(paint(m)) for m in network.members])[sm.member]   # (as the build lays them)
     kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
     ground = np.isin(kind, ("ground", "rail"))
     rail = kind == "rail"
-    end = np.where(kind == "deck", 1, np.where(kind == "ground", 2, 0))     # (a deck's end, a road on the ground)
-    pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + band + float(sm.h.max()), output_type="ndarray")
+    deck = kind == "deck"
+    reach = max(2.0 * float(lane.max()) + band, 2.0 * float(wide.max()))
+    pr = cKDTree(sm.xy).query_pairs(reach + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
-    ends = (end[a] == 1) & (end[b] == 2)        # (a deck's sample, by a road on the ground: the slab it overlaps)
+    # (a deck's sample by a road on the ground or another deck: a deck's end, a merge or a fork on a bridge)
+    ends = deck[a] & (deck[b] | (kind[b] == "ground"))
     ok = (pid[a] != pid[b]) & ((ground[a] & ground[b] & (rail[a] == rail[b])) | ends)    # (two roads, or two tracks)
     a, b, ends = a[ok], b[ok], ends[ok]
     apart = _to_line(sm, pid, a, b)
-    ok = apart < lane[a] + lane[b] + band
+    ok = (apart < lane[a] + lane[b] + band) | (apart < wide[a] + wide[b])
     a, b, apart, ends = a[ok], b[ok], apart[ok], ends[ok]
     if not len(a):
         return []
-    stretch = _stretches(sm, pid, a, b)
-    into = _merging(sm, a, b, stretch)
-    joined = np.fromiter((k for js in into.values() for j in js for k in j), np.int64)
-    into = np.isin(stretch, np.fromiter(into, np.int64, len(into)))
-    over = apart < lane[a] + lane[b]
-    # (into a join: the band; joined or not: where the carriageways overlap; a deck's end: both, the join's own sample
-    # held by the join)
+    # (the ground's stretches by its own pairs alone: the ground past a deck is not its node's ground, Prague's two
+    # decks meeting at one node, their ground approaches side by side 35 m before it; a deck's by every pair, its join
+    # often a road's sample on the ground at its end)
+    stretch = np.zeros(len(a), np.int64)
+    into = np.zeros(len(a), bool)
+    joined = []
+    for part, by, base in ((~ends, ~ends, 0), (ends, np.ones(len(a), bool), len(a))):
+        if not part.any():
+            continue
+        st = _stretches(sm, pid, a[by], b[by])
+        got = _merging(sm, a[by], b[by], st)
+        stretch[part] = st[part[by]] + base
+        into[part] = np.isin(st[part[by]], np.fromiter(got, np.int64, len(got)))
+        if base:
+            joined += [k for js in got.values() for jn in js for k in jn]
+    joined = np.asarray(joined, np.int64)
+    over = apart < wide[a] + wide[b]
+    # (into a join: the band; joined or not: where the carriageways overlap; a deck: both, the join's own sample held by
+    # the join)
     ok = np.where(ends, into & over & ~np.isin(a, joined), into | over)
     a, b, stretch = a[ok], b[ok], stretch[ok]
     if not len(a):

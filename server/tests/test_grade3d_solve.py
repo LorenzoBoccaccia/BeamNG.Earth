@@ -611,8 +611,13 @@ def _twin_approaches(kind, apart=9.0):
 def test_the_ground_past_a_deck_is_not_its_node_s_ground():
     # (Prague: two decks meeting at one node, their ground approaches side by side 35 m before it, held to each other
     # at their abutments: the decks' ends 0.2 m apart there, each bridge 1.3 g steeper onto its deck)
-    _net, _sm, _lw, pr = _pose(_twin_approaches("deck"))
-    assert not _ground_rows(pr)
+    net, sm, _lw, pr = _pose(_twin_approaches("deck"))
+    kind = lambda c, k: net.members[sm.member[sm.of(c[k])][c[k + 1]]].kind
+    assert not [c for c in _ground_rows(pr) if kind(c, 0) == "ground"]      # (their approaches: two roads)
+    # (the two decks, where their slabs overlap into the node they share: one surface, a merge on a bridge, #559, the
+    # coordinator's decision)
+    decks = [c for c in _ground_rows(pr) if kind(c, 0) == kind(c, 2) == "deck"]
+    assert decks and min(float(sm.xy[sm.of(c[0])][c[1]][0]) for c in decks) > -40.0
     _net, sm, _lw, pr = _pose(_twin_approaches("ground"))
     xs = [float(sm.xy[sm.of(c[0])][c[1]][0]) for c in _ground_rows(pr)]
     assert xs and min(xs) < -150.0                  # (on the ground all the way to the node, they are)
