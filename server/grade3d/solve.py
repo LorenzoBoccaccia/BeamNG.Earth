@@ -27,7 +27,7 @@ One answer per problem, by rule, not by HiGHS's path (#373). The least cost is r
 curvature anywhere along it, a junction's lean either way): the same Maillot block with its rows in another order
 moved primary_link bridge ea7bf85b 0.10-0.17 m and other samples up to 0.95 m at one cost, and an unrelated join 70 m
 off moved it as far; the set of least-cost answers was 4.4 m wide at Maillot, 135 m at Nanpu. So a second program
-takes, among every least-cost answer (_face), the one of least drive-law load: per curve sample its metres of path
+takes, among every least-cost answer (_least), the one of least drive-law load: per curve sample its metres of path
 times u^2, u its grade change's share of its curve law (a major road's law is laws.drive_radius: u is drivability's
 lift_g over laws.DRIVE_LIFT_G), u^2 as its chord over LOAD_BANDS equal bands (a linear program: the curvature spread
 along the road, not piled at its law as a vertex piles it). Among those, the one nearest its ground (GROUND_TIE per m
@@ -63,13 +63,11 @@ TIE = 1.0e-3                # of the median sample's cost: per m of path and uni
 TIE_FREE = 1.0e-6           # of the median sample's cost: per m a free piece's mean height lies off its ground's (_free)
 LOAD_BANDS = 4              # equal bands of the share of its curve law a sample's grade change uses (_rule's load)
 GROUND_TIE = 1.0e-3         # per m of path and m off its terrain, of the load's unit (_rule)
-FACE_TOL = 1.0e-9           # of the program's largest cost: a price below it is 0 (_face)
-FACE_AT_M = 1.0e-6          # m: an answer this near a row's limit or a bound is at it (_face; HiGHS's feasibility 1e-7)
+RULE_GAP = 1.0e-7           # of the least cost: an answer costing at most this share more is of least cost (_least). HiGHS
+                            # reaches the least cost to its tolerances, 1e-7 its default: nearer, the least-cost answer it
+                            # gave would not hold itself
 FACE_FEAS = 1.0e-8          # HiGHS's primal and dual feasibility tolerance for the least-cost program, a tenth of its
-                            # default: _face reads every least-cost answer off its answer and the rule's program holds
-                            # them at the default. At the default the answer held a straight run's grade change (both
-                            # its columns at 0 by their prices) to 9e-8 only, and the rule's program at Paris Maillot
-                            # and Vienna Suedtiroler had no answer (#321)
+                            # default (#321: set for the price-held face _least replaced, #562; checked with presolve, #558)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS (scipy's linprog "highs") keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -539,30 +537,20 @@ def _solve(chains, couplings, why, names, what):
                            objective=float(res.fun), lp=_lp_time(res), rule=_lp_time(one))
 
 
-def _face(res, c, A, b, A_eq, b_eq, bounds):
-    """Every least-cost answer of a solved program, as a program of its own: (A_ub, b_ub, A_eq, b_eq, bounds). Read by
-    complementary slackness off the answer's prices (its dual): a column whose reduced cost is not 0 is at its bound in
-    every least-cost answer, and a row whose price is not 0 is at its limit in every one. Any least-cost dual says the
-    same set (an answer is least-cost iff it holds every row and is complementary to one), so the prices HiGHS happened
-    to reach do not matter. Not a row of cost <= the least: that row's slack, however small, could go anywhere in the
-    block (prices below FACE_TOL of the largest cost are 0: the solver's own tolerance). A price is read with its
-    answer: a row or a bound is held only where the answer is at it (within FACE_AT_M), as complementary slackness has
-    it. HiGHS's prices hold to its tolerances, and a price on a row the answer leaves slack is its rounding: held, two
-    such rows together had no point in common, and the rule's program had no answer though the first had one
-    (Compiegne's block (-9, -7) of region (520, 349), "_rule: The problem is infeasible", from #423)."""
-    tol = FACE_TOL * max(1.0, float(np.abs(c).max()))
-    x = np.asarray(res.x, np.float64)
-    lb = np.array([-np.inf if v[0] is None else v[0] for v in bounds], np.float64)
-    ub = np.array([np.inf if v[1] is None else v[1] for v in bounds], np.float64)
-    at_lo = (np.asarray(res.lower.marginals, np.float64) > tol) & (x - lb <= FACE_AT_M)
-    at_up = (np.asarray(res.upper.marginals, np.float64) < -tol) & (ub - x <= FACE_AT_M)
-    ub[at_lo] = lb[at_lo]
-    lb[at_up] = ub[at_up]
-    held = (np.abs(np.asarray(res.ineqlin.marginals, np.float64)) > tol) & (b - A @ x <= FACE_AT_M)
-    eqs = [A[held]] if A_eq is None else [A_eq, A[held]]
-    beq = [b[held]] if A_eq is None else [b_eq, b[held]]
-    return (A[~held], b[~held], sp.vstack(eqs, format="csr"), np.concatenate(beq),
-            [(None if np.isinf(lo) else float(lo), None if np.isinf(hi) else float(hi)) for lo, hi in zip(lb, ub)])
+def _least(res, c, A, b, A_eq, b_eq, bounds):
+    """Every least-cost answer of a solved program (res), as a program of its own: (A_ub, b_ub, A_eq, b_eq, bounds),
+    the program's own rows and bounds and one row more, its cost at most the least (res.fun) and RULE_GAP of it: the
+    rule's answer costs at most that much more earthwork than the least, spread where the rule puts it. Read off no
+    price, so which least-cost answer the rule takes is the rule's alone, whatever rows the program gives and in
+    whichever order, whichever of its duals HiGHS reaches (#562). Read off one dual (complementary slackness: each row
+    whose price was not 0 held at its limit), it was read through tolerances: a price split between two rows the same
+    moved Maillot's rule 3e-3 (#558), and a rounding's price on a slack row left the rule's program with no answer at
+    Compiegne's block (-9, -7) of region (520, 349) (#423)."""
+    A_ub = sp.vstack([A, sp.csr_matrix(np.asarray(c, np.float64)[None, :])], format="csr")
+    b_ub = np.r_[b, float(res.fun) + RULE_GAP * abs(float(res.fun))]
+    if A_eq is None:
+        A_eq, b_eq = sp.csr_matrix((0, len(c))), np.zeros(0)
+    return A_ub, b_ub, A_eq, b_eq, list(bounds)
 
 
 def _tube_line(chains, couplings, z, t):
@@ -618,10 +606,10 @@ def _tube_line(chains, couplings, z, t):
 
 
 def _rule(c, A, b, A_eq, b_eq, bounds, n, lay, res):
-    """The one answer the rule takes among the least-cost answers of a solved program (res; _face): the least drive-law
+    """The one answer the rule takes among the least-cost answers of a solved program (res; _least): the least drive-law
     load, then the least change from the ground (the module's docstring). A highs() result of the second program; its
     x starts with the program's own columns."""
-    Au, bu, Ae, be, bn = _face(res, c, A, b, A_eq, b_eq, bounds)
+    Au, bu, Ae, be, bn = _least(res, c, A, b, A_eq, b_eq, bounds)
     N = len(c)
     kv = len(lay["R"])
     B = LOAD_BANDS

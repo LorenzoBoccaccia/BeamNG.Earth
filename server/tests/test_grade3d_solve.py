@@ -812,10 +812,10 @@ def _vertex(pr):
 
 
 def _least_cost_width(pr, idx):
-    """How far each sample idx ranges over the least-cost answers (solve._face)."""
+    """How far each sample idx ranges over the least-cost answers (solve._least)."""
     c, A, b, A_eq, b_eq, bounds, _g, _n, _lay = solve.program(pr.chains, pr.couplings, pr.why)
-    Au, bu, Ae, be, bn = solve._face(solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds),
-                                      c, A, b, A_eq, b_eq, bounds)
+    Au, bu, Ae, be, bn = solve._least(solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds),
+                                       c, A, b, A_eq, b_eq, bounds)
     out = []
     for k in idx:
         g = np.zeros(len(c))
@@ -826,20 +826,36 @@ def _least_cost_width(pr, idx):
     return np.array(out)
 
 
-def test_the_least_cost_face_holds_the_answer_it_was_read_from():
-    # (#423's rule, Compiegne's block (-9, -7) of region (520, 349): HiGHS's prices hold to its tolerances, and a price on
-    # a row its answer leaves slack is its rounding. Held as the row's limit, with another row it had no point in
-    # common: the rule's program had no answer though the first had one. min x, 1 <= x <= 5 as rows: the answer x = 1
-    # with a rounding's price on the slack row x <= 5)
+def test_the_least_cost_answers_hold_the_answer_they_were_read_from():
+    # (#423, Compiegne's block (-9, -7) of region (520, 349): read off HiGHS's prices, a rounding's price on a slack row
+    # held it at its limit, and the rule's program had no answer though the first had one. Read off its cost (#562), the
+    # answer is always one of them, whatever its prices. min x, 1 <= x <= 5 as rows: the answer x = 1 with a rounding's
+    # price on the slack row x <= 5)
     from types import SimpleNamespace as NS
     import scipy.sparse as sp
     A, b, c = sp.csr_matrix(np.array([[-1.0], [1.0]])), np.array([-1.0, 5.0]), np.array([1.0])
-    res = NS(x=np.array([1.0]), ineqlin=NS(marginals=np.array([-1.0, -1e-6])),
+    res = NS(x=np.array([1.0]), fun=1.0, ineqlin=NS(marginals=np.array([-1.0, -1e-6])),
              lower=NS(marginals=np.array([0.0])), upper=NS(marginals=np.array([0.0])))
-    Au, bu, Ae, be, bn = solve._face(res, c, A, b, None, None, [(None, None)])
-    assert np.all(Au @ res.x <= bu + 1e-9) and np.allclose(Ae @ res.x, be)
-    got = solve.highs(np.zeros(1), A_ub=Au, b_ub=bu, A_eq=Ae, b_eq=be, bounds=bn)
-    assert got.status == 0 and abs(got.x[0] - 1.0) < 1e-9
+    Au, bu, Ae, be, bn = solve._least(res, c, A, b, None, None, [(None, None)])
+    assert np.all(Au @ res.x <= bu + 1e-9) and Ae.shape[0] == 0
+    for g in (1.0, -1.0):       # (its least-cost answers: x = 1, to RULE_GAP)
+        got = solve.highs(np.array([g]), A_ub=Au, b_ub=bu, A_eq=Ae, b_eq=be, bounds=bn)
+        assert got.status == 0 and abs(got.x[0] - 1.0) <= 2 * solve.RULE_GAP
+
+
+def test_the_rule_s_answer_is_the_same_with_a_row_given_twice():
+    # (#562: a price split between two rows the same moved Maillot's rule; read off no price, the program with some of
+    # its rows given twice has the rule's one answer still)
+    import scipy.sparse as sp
+    _net, _sm, pr, _deck = _viaduct_and_a_junction()
+    c, A, b, A_eq, b_eq, bounds, _g, n, lay = solve.program(pr.chains, pr.couplings, pr.why)
+
+    def rule(A, b):
+        res = solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
+        return solve._rule(c, A, b, A_eq, b_eq, bounds, n, lay, res).x[:n]
+    k = np.arange(0, A.shape[0], 3)
+    once, twice = rule(A, b), rule(sp.vstack([A, A[k]], format="csr"), np.r_[b, b[k]])
+    assert np.abs(once - twice).max() < 1e-4
 
 
 def test_one_answer_among_many_of_least_cost_whatever_the_rows_order():
