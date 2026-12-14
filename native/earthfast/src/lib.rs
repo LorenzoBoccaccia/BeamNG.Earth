@@ -8126,6 +8126,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // for a twin to cap), and RoadRules.road_specs' re-width of one no twin pairs: its lanes' width (fork #496)
     // 691: planset::plan_pack's lk, a plan's end carried on past only into a piece of its own road: a covered tube
     // section or another road's end there is no carrying on (fork #546: Porte Maillot bb5e4cb6)
-    m.add("VERSION", 691)?;
+    // 692: specs.rs bridge_specs, a one-way deck's mapped width its lanes reject and no twin on the ground: its lanes'
+    // width, as road_specs' (fork #563)
+    m.add("VERSION", 692)?;
     Ok(())
 }
