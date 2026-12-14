@@ -152,22 +152,33 @@ def highs(c, A_ub=None, b_ub=None, A_eq=None, b_eq=None, bounds=None, then=None)
     """The program (_model) solved by HiGHS (highspy) on one of the process's HiGHS threads, waited for (_run's result).
     then: None, or a function of the answer giving (cost, rows, lo, hi): the same model with those costs (every
     column's) and those rows' bounds (indices among A_ub's rows then A_eq's), re-solved from the answer's basis (a warm
-    start: the same answer as solved afresh, in a few iterations). The result is then the second solve's, the first's as
+    start: the same answer as solved afresh, in a few iterations; the first solve then without presolve, its basis the
+    model's own). The result is then the second solve's, the first's as
     its .first; with no first answer, the first's alone. Every program of grade3d is solved here, the one door to HiGHS
     (evals/solve_check.py keeps its answers)."""
     n_ub = 0 if A_ub is None else A_ub.shape[0]
 
     def job(queued_s):
         h = _model(c, A_ub, b_ub, A_eq, b_eq, bounds)
+        if then is not None:
+            # (a model to be re-solved is solved first without presolve, so the basis it starts from is the model's own
+            # simplex basis. A presolved answer's basis is rebuilt by postsolve: re-solved from it, Boston's Bowker's
+            # block (0, -1) of region (309, 378) failed its factorization ("Not Set") and Maillot's (0, -1) of region
+            # (518, 352) ended "Unknown", a primal-dual error of 1e-5; first solved without presolve, both solve in 2 to
+            # 3 s, against 53 and 35 s for the rule's program solved afresh, #562)
+            h.setOptionValue("presolve", "off")
         first = _run(h, n_ub, queued_s)
         if then is None or first.status != 0:
             return first
         cost, rows, lo, hi = then(first)
         cost = np.asarray(cost, np.float64)
+        basis = h.getBasis()
         h.changeColsCost(len(cost), np.arange(len(cost), dtype=np.int32), cost)
         for r, a, z in zip(np.asarray(rows, np.int64).tolist(), np.asarray(lo, np.float64).tolist(),
                            np.asarray(hi, np.float64).tolist()):
             h.changeRowBounds(r, a, z)      # (highspy 1.12 changes a set of rows' bounds one row at a time)
+        h.clearSolver()
+        h.setBasis(basis)
         out = _run(h, n_ub, 0.0)
         out.first = first
         return out
