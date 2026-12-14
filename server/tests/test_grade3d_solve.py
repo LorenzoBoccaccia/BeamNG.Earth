@@ -851,11 +851,43 @@ def test_the_rule_s_answer_is_the_same_with_a_row_given_twice():
     c, A, b, A_eq, b_eq, bounds, _g, n, lay = solve.program(pr.chains, pr.couplings, pr.why)
 
     def rule(A, b):
-        res = solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
-        return solve._rule(c, A, b, A_eq, b_eq, bounds, n, lay, res).x[:n]
+        return solve._rule(c, A, b, A_eq, b_eq, bounds, n, lay)[1].x[:n]
     k = np.arange(0, A.shape[0], 3)
     once, twice = rule(A, b), rule(sp.vstack([A, A[k]], format="csr"), np.r_[b, b[k]])
     assert np.abs(once - twice).max() < 1e-4
+
+
+def test_the_rule_re_solved_from_the_least_cost_basis_is_its_program_s_answer(monkeypatch):
+    # (#562: the rule's program, solved afresh, took the dual simplex 28 to 115 s a block; _rule solves it from the
+    # least-cost answer's basis. The same program solved afresh has the same value, the same heights)
+    _net, _sm, pr, _deck = _viaduct_and_a_junction()
+    c, A, b, A_eq, b_eq, bounds, _g, n, lay = solve.program(pr.chains, pr.couplings, pr.why)
+    seen = {}
+    inner = solve.highs
+
+    def highs(c0, then=None, **kw):
+        def watch(first):
+            seen["kw"], seen["out"] = kw, then(first)
+            return seen["out"]
+        return inner(c0, then=watch, **kw)
+    monkeypatch.setattr(solve, "highs", highs)
+    least, warm = solve._rule(c, A, b, A_eq, b_eq, bounds, n, lay)
+    monkeypatch.undo()
+    cost, rows, lo, hi = seen["out"]
+    kw = seen["kw"]
+    nub = kw["A_ub"].shape[0]
+    bu, be = np.array(kw["b_ub"], np.float64), np.array(kw["b_eq"], np.float64)
+    for r, a, z in zip(rows, lo, hi):
+        if r < nub:
+            bu[r] = z
+        else:
+            assert a == z
+            be[r - nub] = z
+    cold = solve.highs(cost, A_ub=kw["A_ub"], b_ub=bu, A_eq=kw["A_eq"], b_eq=be, bounds=kw["bounds"])
+    assert least.status == warm.status == cold.status == 0
+    assert abs(float(np.asarray(c) @ least.x[:len(c)]) - least.fun) <= 1e-9 * abs(least.fun)
+    assert abs(warm.fun - cold.fun) <= 1e-7 * abs(cold.fun)
+    assert np.abs(warm.x[:n] - cold.x[:n]).max() < 1e-4
 
 
 def test_one_answer_among_many_of_least_cost_whatever_the_rows_order():

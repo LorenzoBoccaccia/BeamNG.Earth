@@ -55,9 +55,11 @@ import queue
 import threading
 import time
 
+from types import SimpleNamespace
+
+import highspy
 import numpy as np
 import scipy.sparse as sp
-from scipy.optimize import linprog
 
 TIE = 1.0e-3                # of the median sample's cost: per m of path and unit of grade change
 TIE_FREE = 1.0e-6           # of the median sample's cost: per m a free piece's mean height lies off its ground's (_free)
@@ -68,44 +70,114 @@ RULE_GAP = 1.0e-7           # of the least cost: an answer costing at most this 
                             # gave would not hold itself
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
-# HiGHS (scipy's linprog "highs") keeps a task executor per thread that calls it, with worker threads of its own, torn
-# down when that thread ends. On Windows the thread then never ends: its join waits for ever (scipy 1.17.1, 2026-11-27: a
-# thread that ran one linprog and returned hung its join in PyThread_join_thread; Popoli's plans waited on a pool's
-# shutdown for 30 min, no road in the game). So every solve of the process runs on HIGHS_THREADS threads of its own that
-# live as long as it does (daemon threads, never joined), whatever thread asks.
+# HiGHS keeps a task executor per thread that calls it, with worker threads of its own, torn down when that thread
+# ends. On Windows the thread then never ends: its join waits for ever (scipy 1.17.1, 2026-11-27: a thread that ran one
+# linprog and returned hung its join in PyThread_join_thread; Popoli's plans waited on a pool's shutdown for 30 min, no
+# road in the game). So every solve of the process runs on HIGHS_THREADS threads of its own that live as long as it does
+# (daemon threads, never joined), whatever thread asks.
 _HIGHS_Q = queue.Queue()
 _HIGHS_LOCK = threading.Lock()
 _HIGHS_RUNNING = []
 
+# (HiGHS's model status as the solve reads it: 0 an answer, 1 a limit reached, 2 no answer, 3 unbounded, 4 the solver
+# failed; scipy's linprog's numbers, which the solve read before #562)
+_STATUS = {highspy.HighsModelStatus.kOptimal: 0, highspy.HighsModelStatus.kTimeLimit: 1,
+           highspy.HighsModelStatus.kIterationLimit: 1, highspy.HighsModelStatus.kInfeasible: 2,
+           highspy.HighsModelStatus.kModelError: 2, highspy.HighsModelStatus.kUnbounded: 3}
+
 
 def _highs_worker():
     while True:
-        fut, args, kw, queued = _HIGHS_Q.get()
+        fut, job, queued = _HIGHS_Q.get()
         if not fut.set_running_or_notify_cancel():
             continue
         try:
-            t0, c0 = time.perf_counter(), time.thread_time()
-            res = linprog(*args, method="highs", **kw)
-            # (what the solve took: queued, its wall time, its own thread's CPU time; the block's log line says them)
-            res.queued_s, res.wall_s, res.cpu_s = t0 - queued, time.perf_counter() - t0, time.thread_time() - c0
-            fut.set_result(res)
+            fut.set_result(job(time.perf_counter() - queued))
         except BaseException as e:      # (the caller's to raise)
             fut.set_exception(e)
 
 
-def highs(*args, **kw):
-    """scipy.optimize.linprog(*args, method="highs", **kw) on one of the process's HiGHS threads, waited for; the result
-    also says the seconds it was queued (queued_s), its wall seconds (wall_s) and its thread's CPU seconds (cpu_s).
-    With HiGHS's presolve, its default. Its failures at Popoli's block (-3, -2) ("Solve error", Status 4), Storrow and
-    Bowker ("Not Set") came of laws the solve posed twice, rows repeated, and #561 poses each once; the rule's program
-    holds no price (#562), so presolve, which changes the duals HiGHS returns, cannot change the answer (#558)."""
+def _model(c, A_ub, b_ub, A_eq, b_eq, bounds):
+    """A highspy.Highs of the program min c x, A_ub x <= b_ub, A_eq x = b_eq, bounds one (lo, hi) per column (None:
+    unbounded; no bounds: (0, None) each), its rows A_ub's then A_eq's. HiGHS's options are its defaults (presolve, the
+    dual simplex, its tolerances), its log off."""
+    c = np.asarray(c, np.float64)
+    m = len(c)
+    ub = sp.csr_matrix((0, m)) if A_ub is None else sp.csr_matrix(A_ub)
+    eq = sp.csr_matrix((0, m)) if A_eq is None else sp.csr_matrix(A_eq)
+    bu = np.zeros(0) if A_ub is None else np.asarray(b_ub, np.float64)
+    be = np.zeros(0) if A_eq is None else np.asarray(b_eq, np.float64)
+    pairs = [(0.0, None)] * m if bounds is None else list(bounds)
+    if len(pairs) != m or ub.shape[1] != m or eq.shape[1] != m or len(bu) != ub.shape[0] or len(be) != eq.shape[0]:
+        raise ValueError("grade3d.solve: a program's sizes disagree: %d costs, rows %s and %s, %d bounds" % (
+            m, ub.shape, eq.shape, len(pairs)))
+    A = sp.vstack([ub, eq], format="csc")
+    A.sort_indices()
+    lp = highspy.HighsLp()
+    lp.num_col_, lp.num_row_ = m, A.shape[0]
+    lp.col_cost_ = c
+    lp.col_lower_ = np.array([-np.inf if lo is None else float(lo) for lo, _hi in pairs], np.float64)
+    lp.col_upper_ = np.array([np.inf if hi is None else float(hi) for _lo, hi in pairs], np.float64)
+    lp.row_lower_ = np.r_[np.full(len(bu), -np.inf), be]
+    lp.row_upper_ = np.r_[bu, be]
+    lp.a_matrix_.format_ = highspy.MatrixFormat.kColwise
+    lp.a_matrix_.num_col_, lp.a_matrix_.num_row_ = m, A.shape[0]
+    lp.a_matrix_.start_, lp.a_matrix_.index_, lp.a_matrix_.value_ = A.indptr, A.indices, A.data
+    h = highspy.Highs()
+    h.setOptionValue("output_flag", False)
+    h.passModel(lp)
+    return h
+
+
+def _run(h, n_ub, queued_s):
+    """h run (from its basis, when it has one): {x, fun, status (_STATUS), message, nit, ineqlin.marginals,
+    eqlin.marginals (each row's price, A_ub's rows then A_eq's), queued_s, wall_s, cpu_s (this thread's)}."""
+    t0, c0 = time.perf_counter(), time.thread_time()
+    h.run()
+    wall, cpu = time.perf_counter() - t0, time.thread_time() - c0
+    st, info = h.getModelStatus(), h.getInfo()
+    out = SimpleNamespace(x=None, fun=None, status=_STATUS.get(st, 4), message=h.modelStatusToString(st),
+                          nit=int(info.simplex_iteration_count or info.ipm_iteration_count),
+                          ineqlin=SimpleNamespace(marginals=None), eqlin=SimpleNamespace(marginals=None),
+                          queued_s=queued_s, wall_s=wall, cpu_s=cpu)
+    if out.status == 0:
+        sol = h.getSolution()
+        dual = np.asarray(sol.row_dual, np.float64)
+        out.x, out.fun = np.asarray(sol.col_value, np.float64), float(info.objective_function_value)
+        out.ineqlin.marginals, out.eqlin.marginals = dual[:n_ub], dual[n_ub:]
+    return out
+
+
+def highs(c, A_ub=None, b_ub=None, A_eq=None, b_eq=None, bounds=None, then=None):
+    """The program (_model) solved by HiGHS (highspy) on one of the process's HiGHS threads, waited for (_run's result).
+    then: None, or a function of the answer giving (cost, rows, lo, hi): the same model with those costs (every
+    column's) and those rows' bounds (indices among A_ub's rows then A_eq's), re-solved from the answer's basis (a warm
+    start: the same answer as solved afresh, in a few iterations). The result is then the second solve's, the first's as
+    its .first; with no first answer, the first's alone. Every program of grade3d is solved here, the one door to HiGHS
+    (evals/solve_check.py keeps its answers)."""
+    n_ub = 0 if A_ub is None else A_ub.shape[0]
+
+    def job(queued_s):
+        h = _model(c, A_ub, b_ub, A_eq, b_eq, bounds)
+        first = _run(h, n_ub, queued_s)
+        if then is None or first.status != 0:
+            return first
+        cost, rows, lo, hi = then(first)
+        cost = np.asarray(cost, np.float64)
+        h.changeColsCost(len(cost), np.arange(len(cost), dtype=np.int32), cost)
+        for r, a, z in zip(np.asarray(rows, np.int64).tolist(), np.asarray(lo, np.float64).tolist(),
+                           np.asarray(hi, np.float64).tolist()):
+            h.changeRowBounds(r, a, z)      # (highspy 1.12 changes a set of rows' bounds one row at a time)
+        out = _run(h, n_ub, 0.0)
+        out.first = first
+        return out
     with _HIGHS_LOCK:
         while len(_HIGHS_RUNNING) < HIGHS_THREADS:
             t = threading.Thread(target=_highs_worker, daemon=True, name="highs_%d" % len(_HIGHS_RUNNING))
             t.start()
             _HIGHS_RUNNING.append(t)
     fut = Future()
-    _HIGHS_Q.put((fut, args, kw, time.perf_counter()))
+    _HIGHS_Q.put((fut, job, time.perf_counter()))
     return fut.result()
 
 
@@ -516,7 +588,7 @@ def _solve(chains, couplings, why, names, what):
     c, A, b, A_eq, b_eq, bounds, _groups, n, lay = program(chains, couplings, why)
     if n == 0:
         return np.zeros(0), dict(status="Solved", rows=0)
-    res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
+    res, one = _rule(c, A, b, A_eq, b_eq, bounds, n, lay, lambda x: _tube_line(chains, couplings, x, lay["t"]))
     if res.status == 2:
         raise NotSolved("grade3d: %s has no answer: its laws and clearances cannot hold together with the map's joins "
                         "(%d paths, %d rows, LP %s; what contradicts: server/evals/block_conflict.py)" % (
@@ -524,11 +596,17 @@ def _solve(chains, couplings, why, names, what):
                             _lp_time(res)))
     if res.status != 0:
         raise NotSolved("grade3d: %s not solved: %s" % (what, res.message))
-    one = _rule(c, A, b, A_eq, b_eq, bounds, n, dict(lay, t=_tube_line(chains, couplings, res.x[:n], lay["t"])), res)
     if one.status != 0:
         raise NotSolved("grade3d: %s: no one answer among its least-cost answers (_rule): %s" % (what, one.message))
     return one.x[:n], dict(status="Solved", rows=int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0])),
                            objective=float(res.fun), lp=_lp_time(res), rule=_lp_time(one))
+
+
+def _cap(fun, c):
+    """The right side of _least's last row: the least cost fun and RULE_GAP of it, over c's largest coefficient."""
+    cv = np.asarray(c, np.float64)
+    top = float(np.max(np.abs(cv))) if len(cv) else 0.0
+    return (float(fun) + RULE_GAP * abs(float(fun))) / (top if top > 0.0 else 1.0)
 
 
 def _least(res, c, A, b, A_eq, b_eq, bounds):
@@ -543,12 +621,13 @@ def _least(res, c, A, b, A_eq, b_eq, bounds):
     The row is the cost over its largest coefficient, its right side alike: the same row, at the scale of a law's.
     Written in the cost's own numbers, HiGHS's presolve took the rule's program to "Not Set" at its first iteration
     (test_grade3d_outputs' scene: coefficients to 92, a right side of 0.06), at any slack up to a tenth of the cost;
-    over its largest coefficient it solves, with presolve or without, to one answer (#562)."""
+    over its largest coefficient it solves, with presolve or without, to one answer (#562). res None: the row is there,
+    its right side infinite (the program's own answers, every one; _rule's first solve)."""
     cv = np.asarray(c, np.float64)
     top = float(np.max(np.abs(cv))) if len(cv) else 0.0
     top = top if top > 0.0 else 1.0
     A_ub = sp.vstack([A, sp.csr_matrix(cv[None, :] / top)], format="csr")
-    b_ub = np.r_[b, (float(res.fun) + RULE_GAP * abs(float(res.fun))) / top]
+    b_ub = np.r_[b, np.inf if res is None else _cap(res.fun, cv)]
     if A_eq is None:
         A_eq, b_eq = sp.csr_matrix((0, len(c))), np.zeros(0)
     return A_ub, b_ub, A_eq, b_eq, list(bounds)
@@ -606,11 +685,17 @@ def _tube_line(chains, couplings, z, t):
     return out
 
 
-def _rule(c, A, b, A_eq, b_eq, bounds, n, lay, res):
-    """The one answer the rule takes among the least-cost answers of a solved program (res; _least): the least drive-law
-    load, then the least change from the ground (the module's docstring). A highs() result of the second program; its
-    x starts with the program's own columns."""
-    Au, bu, Ae, be, bn = _least(res, c, A, b, A_eq, b_eq, bounds)
+def _rule(c, A, b, A_eq, b_eq, bounds, n, lay, tube=None):
+    """(least, one): the program's least-cost answer, then the one answer the rule takes among its least-cost answers
+    (_least): the least drive-law load, then the least change from the ground (the module's docstring), each a highs()
+    result whose x starts with the program's own columns. tube: None, or a function of the least-cost answer's heights
+    giving the ground the rule measures from instead of lay["t"] (_tube_line).
+    One model: the rule's program with _least's row off and the rule's columns free and costing nothing, solved for the
+    least cost (the program's own answers, the same least cost); then the rule's cost, _least's row at that least and the
+    ground rows' tube, re-solved from that answer's basis. The same answer as the rule's program solved afresh, in a
+    few iterations: afresh, the dual simplex took 28 to 115 s over Maillot's and Popoli's blocks, 3x the least-cost
+    program's columns from a cold start; warm, about 2 s (#562)."""
+    Au, bu, Ae, be, bn = _least(None, c, A, b, A_eq, b_eq, bounds)
     N = len(c)
     kv = len(lay["R"])
     B = LOAD_BANDS
@@ -638,7 +723,15 @@ def _rule(c, A, b, A_eq, b_eq, bounds, n, lay, res):
     c2 = np.r_[np.zeros(N), slope, slope, GROUND_TIE * lay["sl"], GROUND_TIE * lay["sl"]]
     band = [(0.0, float(v)) for k in range(B - 1) for v in cap] + [(0.0, None)] * kv   # (the last: the curve row's)
     bn2 = list(bn) + band + band + [(0.0, None)] * ng
-    return highs(c2, A_ub=A2, b_ub=bu, A_eq=Ae2, b_eq=be2, bounds=bn2)
+    ground_rows = Au.shape[0] + Ae.shape[0] + 2 * kv + np.arange(n)
+    cap_row = Au.shape[0] - 1
+
+    def rule(least):
+        t = lay["t"] if tube is None else tube(least.x[:n])
+        return (c2, np.r_[cap_row, ground_rows], np.r_[-np.inf, t], np.r_[_cap(least.fun, c), t])
+    one = highs(np.r_[np.asarray(c, np.float64), np.zeros(nl + ng)], A_ub=A2, b_ub=bu, A_eq=Ae2, b_eq=be2,
+                bounds=bn2, then=rule)
+    return getattr(one, "first", one), one
 
 
 def _lp_time(res):
