@@ -351,9 +351,12 @@ def shared(network, samples, couplings, laws):
         la = float(_samples.paint(network.members[samples.member[samples.of(pa)][ia]]))
         lb = float(_samples.paint(network.members[samples.member[samples.of(pb)][jb]]))
         allow = SHARED_EPS_M + JUNCTION_GRADE * max(d - la - lb, 0.0)
-        # (each road banked as the build banks it, #559: between a's crossfall carried on to b's line and b's carried on
-        # to a's, the surface drawn between them leans across between two legal banks. Held level across, two
-        # carriageways 3.5 m apart on an 8 % bank were held within 0.05 m where the build lays them 0.28 m apart)
+        # (each road banked as the build banks it, #559: between a's crossfall carried on toward b's line and b's
+        # carried on toward a's, the surface drawn between them leans across between two legal banks. Held level
+        # across, two carriageways 3.5 m apart on an 8 % bank were held within 0.05 m where the build lays them 0.28 m
+        # apart. Each across its own carriageway only, as the build banks it (lane_surface, to its paint's half): the
+        # ground between two carriageways leans by the junction's grade, allow's; carried on to the other line, a gore's
+        # pairs 10 m apart took a crossfall over 10 m the build lays over 7)
         sa, sb = samples.of(pa), samples.of(pb)
         nb = sb.stop - sb.start
         j1 = min(jb + 1, nb - 1)
@@ -362,8 +365,8 @@ def shared(network, samples, couplings, laws):
         bank_a = float(samples.bank[sa.start + ia])
         bank_b = float((1.0 - t) * samples.bank[sb.start + jb] + t * samples.bank[sb.start + j1])
         seg = max(min(jb, nb - 2), 0)
-        va = -bank_a * float(np.dot(foot - qa, left(pa, ia - 1, ia + 1)))
-        vb = bank_b * float(np.dot(qa - foot, left(pb, seg, seg + 1)))
+        va = -bank_a * float(np.clip(np.dot(foot - qa, left(pa, ia - 1, ia + 1)), -la, la))
+        vb = bank_b * float(np.clip(np.dot(qa - foot, left(pb, seg, seg + 1)), -lb, lb))
         return allow, (min(va, vb) - allow, max(va, vb) + allow)
 
     def off(p, i, other, marks_c):
