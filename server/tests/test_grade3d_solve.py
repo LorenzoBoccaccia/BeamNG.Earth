@@ -663,7 +663,18 @@ def test_the_junction_s_ground_is_one_pavement_only_where_the_map_has_the_two_at
     rising = [_slip_road()[0], _m("s1", _line(0, 0, 24, 6, 7), cls="service"),
               _m("s2", _line(24, 6, 80, 20, 15), "deck", cls="service", level=1.0),
               _m("s3", _line(80, 20, 194, 48.5, 30), cls="service")]
-    assert rows(rising) and not rows(rising, _m("x", _line(64, -2, 64, 70, 37)))
+    # (per pair, the coordinator on #559: one pavement at the node, where nothing takes the slip road off the
+    # motorway's ground; none toward its deck, whose clearance over x does. Read per stretch, Boston Bowker's gore was
+    # let go whole for its 3 pairs by the ramp's deck end, its pairs 1 to 8 m apart at the node held by nothing)
+    x = _m("x", _line(64, -2, 64, 70, 37))
+    assert rows(rising)
+    net, sm, _lw, pr, sol, got = _run(rising + [x], _hillside)
+    key = lambda p, i: str(net.members[sm.member[sm.of(p)][i]].key)
+    near = [float(sm.xy[sm.of(c[0])][c[1]][0]) for c in _ground_rows(pr)
+            if {key(c[0], c[1]), key(c[2], c[3])} & {"s1", "s2", "s3"}]
+    assert near and max(near) < 24.0, near          # (s1 alone, short of the deck s2 from 24 m on)
+    assert sol.diagnostics["status"] == "Solved" and max(sol.diagnostics["soft"].values()) < 1e-6, sol.diagnostics
+    _held(got)
     # (far past that reach the map has them at one level at the junction)
     far = [_slip_road()[0], _m("s1", _line(0, 0, 120, 30, 31), cls="service"),
            _m("s2", _line(120, 30, 160, 40, 11), "deck", cls="service", level=1.0),

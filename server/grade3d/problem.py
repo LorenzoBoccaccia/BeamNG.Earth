@@ -218,11 +218,12 @@ def shared(network, samples, couplings, laws):
     two at one level (#321):
     - a stretch one of whose samples a clearance of the two paths holds (couplings: "ge") is left out whole: one passes
       over the other there, and the clearance holds them;
-    - so is a stretch where the map holds one of the two over or under a third line and not the other alike, and its
-      laws must take it off the other's ground there by more than the junction's lean allows (JUNCTION_GRADE times
-      their distance apart). Its height at the clearance is the clearance's need from the farthest the third line can
-      yield: its ground where it is on the ground; as high as it needs where a deck of its own, or that deck's filled
-      approach (AGENTS.md 5), is within its reach; else from its portals and abutments as far as its grade law goes.
+    - so is a pair of a stretch where the map holds one of the two over or under a third line and not the other alike,
+      where its laws must take it off the other's ground by more than the pair's lean allows (its band); the stretch's
+      other pairs stay one surface (per pair, the coordinator on #559). Its height at the clearance is the clearance's
+      need from the farthest the third line can yield: its ground where it is on the ground; as high as it needs where
+      a deck of its own, or that deck's filled approach (AGENTS.md 5), is within its reach; else from its portals and
+      abutments as far as its grade law goes.
       Its grade law gains back the rest along its path to the stretch (glim over the distance), against the other
       road's ground beside it, which a road on the ground keeps (AGENTS.md 3). There the two part in height, two roads
       beside each other, not one pavement (their room and wall, #319): Storrow Drive under the Mass Ave deck beside its
@@ -374,6 +375,11 @@ def shared(network, samples, couplings, laws):
         si = float(samples.s[samples.of(p)][i])
         return max([(tq + need - g * abs(si - s) - other) if side == "over" else (other - (tq - need + g * abs(si - s)))
                     for s, _q, side, _reach, need, g, tq in marks_c.get(p, ())] or [0.0])
+    # (per pair, not per stretch, the coordinator on #559, as led: a pair is left out where its own laws must take it off
+    # the other's ground by more than its band, the stretch's others stay one surface. Read per stretch, Boston Bowker's
+    # gore, its ramp climbing to its deck over Storrow Drive, was let go whole for the 3 pairs by its deck end that need
+    # it 0.17 to 1.01 m off the motorway: none of the pairs 1 to 8 m apart at the node, which need it 0 m off, held)
+    apart = set()
     for pa, ia, pb, jb, t, d, c in samples.shared:
         marks_c = alone.get(c, {})
         if c in stacked or not marks_c:
@@ -383,10 +389,10 @@ def shared(network, samples, couplings, laws):
         tb = float((1.0 - t) * laws.t[sb.start + jb] + t * laws.t[sb.start + min(sb.stop - sb.start - 1, jb + 1)])
         lo, hi = lean_of(pa, ia, pb, jb, t, d)[1]
         if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > max(-lo, hi):
-            stacked.add(c)
+            apart.add((pa, ia, pb, jb))
     out, posed = [], set()
     for pa, ia, pb, jb, t, d, c in samples.shared:
-        if c in stacked or led(pa, ia, pb, jb):
+        if c in stacked or (pa, ia, pb, jb) in apart or led(pa, ia, pb, jb):
             continue
         sa, sb = samples.of(pa), samples.of(pb)
         ka, kb = samples.member[sa][ia], samples.member[sb][[jb, min(sb.stop - sb.start - 1, jb + 1)]]
