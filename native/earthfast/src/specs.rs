@@ -1402,6 +1402,24 @@ impl RoadRules {
             free[i] = f;
         }
         swedish(&l, self, &prm, &mut out, true);
+        // a one-way deck's mapped width its lanes reject, kept for a twin to cap (roads.width_twin), and no twin paired
+        // its road (no median on the ground): its lanes' width, as road_specs gives the road on the ground. Kept, Bowker's
+        // two-lane link deck c657c3d8 was drawn 33.5 m wide, the overpass's 110 ft right-of-way, and the 3D solve held
+        // it one surface with roads 8-32 m off its lanes (#563)
+        if let Some(tw) = l.w_twin.as_ref() {
+            for i in 0..n {
+                if !tw[i] || !gmed[i].is_nan() {
+                    continue;
+                }
+                let Some(sp) = out[i].as_mut() else { continue };
+                if !sp.oneway || med_truthy(sp.median) {
+                    continue;
+                }
+                sp.width = self.cw(sp.cls, l.built(sp.kind), false, None, sp.oneway, sp.lanes.map(|v| v as f64),
+                                   sp.link).0;
+                sp.w32 = false;
+            }
+        }
         for i in 0..n {
             let Some(sp) = out[i].as_mut() else { continue };
             let gm = gmed[i];

@@ -130,6 +130,19 @@ class WidthRepair(unittest.TestCase):
             self.assertIsNotNone(sp.median, "paired: its twin caps it")
             self.assertGreater(sp.width, width, "not its lanes' width: the pairing's")
 
+    def test_a_one_way_deck_without_a_twin_takes_its_lanes_width_as_its_road_does(self):
+        """A deck's slab is the carriageway its lanes give, as the road's on the ground (#563): Bowker's two-lane link
+        deck c657c3d8, one way and twinless, mapped 33.5 m (the overpass's 110 ft right-of-way), was drawn 33.5 m
+        wide, and the 3D solve held it one surface with roads 8-32 m off its lanes."""
+        lone = features([[(-200, 50), (200, 50)]], ["motorway"], widths=[(0, 33.5)], levels=[(0, 1.0, 0.3, 0.7)])
+        lone.attrs["osm_width"] = np.array([33.5], np.float64)
+        lone.attrs["osm_lanes"] = np.array([2.0], np.float64)
+        lone.rules["oneway"] = rules([(0, 1.0)], "float")
+        deck, road = roads.bridge_specs(lone)[0], roads.road_specs(lone)[0]
+        self.assertIsNotNone(deck)
+        self.assertAlmostEqual(deck.width, road.width, places=4)
+        self.assertLess(deck.width, 15.0)
+
     def test_lanes_forward_and_backward_count(self):
         parts = [(0.0, 1.0, 1.0, {"lanes:forward": "3", "lanes:backward": "3"})]
         rule, _, _ = kept(layer("trunk", width=30.0, parts=parts))
