@@ -3983,6 +3983,11 @@ class _Planner:
             else:
                 zs, modes = self._shape_at(xy, xy, str(fid).split(":")[0], ("fill", "cut", "set"))
             z = solved_line(xy, zs, "road %s" % fid)    # (the solve's line, whole: its own height nowhere along it)
+            # (in the plans' datum, the road's surface less ROAD_LIFT, which apply adds back: the solve's line is the
+            # surface the car drives, the tunnel floor's and the deck's too. Taken as the datum, the road on the ground
+            # stood ROAD_LIFT over the floor it runs into, a 4 cm step at each portal of Porte Maillot's trunk tubes,
+            # #579)
+            z = z - ROAD_LIFT
             if np.abs(z - np.asarray(p.z, np.float64)).max() < 1e-6:
                 continue
             np_ = Plan(p.xy, z, p.half, p.abut, p.cut, p.road_half)

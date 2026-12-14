@@ -147,6 +147,38 @@ class CrestTest(unittest.TestCase):
         self.assertLess(np.abs(np.diff(slope)).max(), 0.02)
 
 
+class SolvedLineTest(unittest.TestCase):
+    """#579: the 3D solve's line is the surface the car drives, on the ground as on a tunnel's floor or a deck. A road
+    through a portal has no step at either end: the ground road the plans grade (with ROAD_LIFT, as the physics block
+    and the road mesh have it) lies on the solve's line, where the floor it runs into lies too. Taken as the plans'
+    datum, it stood ROAD_LIFT over the floor at each portal of Porte Maillot's trunk tubes."""
+
+    def test_a_road_through_a_portal_has_no_step(self):
+        line = lambda x: 30.0 + 0.03 * x + 0.0004 * (x - 50.0) ** 2     # noqa: E731 (the solve's line, m)
+
+        def piece(x0, x1):
+            return np.stack([np.arange(x0, x1 + 1e-9, 4.0), np.zeros(int(round((x1 - x0) / 4.0)) + 1)], axis=1)
+        # the road on the ground before and after a tube under x in [0, 100], its plans on their own heights until
+        # they take the solve's (_apply_shapes)
+        ground = [("road", grading.Plan(xy, line(xy[:, 0]) - 2.0, 4.5)) for xy in (piece(-120, 0), piece(100, 220))]
+        solver = types.SimpleNamespace(
+            _shape_at=lambda pts, _xy, _fid, modes, homes=None: (line(np.asarray(pts)[:, 0]), ["set"] * len(pts)))
+        self.assertTrue(grading._Planner._apply_shapes(solver, ground, [roads.Spec(7.0, "paved", False, "trunk")] * 2))
+        # the tube's section as _tunnel_sections lays it: its floor, on the solve's line, in the plans' datum
+        tube = grading.Plan(piece(0, 100), line(piece(0, 100)[:, 0]) - grading.ROAD_LIFT, 4.5)
+        plans = [ground[0][1], tube, ground[1][1]]
+        for p in plans:
+            p.rid = 7               # (one road: its pieces carry on into each other)
+        px = np.arange(-110.0, 210.0 + 1e-9, 1.0)       # (its free ends' last 10 m left out: the real road goes on)
+        drawn = grading.grade_points(px, np.zeros(len(px)), line(px) - 1.0, plans, lift=grading.ROAD_LIFT)
+        # (within the grading's own smoothing of a curved profile, 5 mm here; the datum's error was ROAD_LIFT)
+        np.testing.assert_allclose(drawn, line(px), atol=0.01, err_msg="the road on the solve's line")
+        for end in (0.0, 100.0):
+            k = int(np.argmin(np.abs(px - end)))
+            step = abs((drawn[k + 1] - line(px[k + 1])) - (drawn[k - 1] - line(px[k - 1])))
+            self.assertLess(step, 0.005, "no step at the portal at x=%g" % end)
+
+
 def slope_ground(x, y):
     """A hillside: 10 % up to the north, plus small bumps."""
     return 0.10 * y + 0.2 * np.sin(x / 7.0) * np.cos(y / 5.0)
