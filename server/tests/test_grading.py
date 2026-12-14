@@ -1115,10 +1115,12 @@ class MajorRoadTest(unittest.TestCase):
         e = np.asarray(e)
         return 100.0 + 0.04 * e + 3.0 * np.exp(-((e - 20.0) / 30.0) ** 2)
 
-    def plans(self):
+    def plans(self, link=True):
         # the motorway split at the slip road's junction (0, 0); the slip road leaves at 25 degrees
-        f = features([[(-400, 0), (0, 0)], [(0, 0), (400, 0)], [(0, 0), (180, -84)]], ["motorway"] * 3)
-        f.rules["subclass"] = rules([(2, "link")])
+        lines = [[(-400, 0), (0, 0)], [(0, 0), (400, 0)], [(0, 0), (180, -84)]][:3 if link else 2]
+        f = features(lines, ["motorway"] * len(lines))
+        if link:
+            f.rules["subclass"] = rules([(2, "link")])
         g = grading.Grader(FRAME, FakeMD(f), self.bumpy)
         return {fid: p for fid, p in g._cell_plans(mapcells.cell_of(LAT, LON))}
 
@@ -1163,8 +1165,11 @@ class MajorRoadTest(unittest.TestCase):
         mway, link = p["id001"], p["id002"]
         self.assertLess(abs(mway.z[0] - p["id000"].z[-1]), 0.01, "the motorway's parts meet")
         self.assertLess(abs(link.z[0] - mway.z[0]), 0.01, "the slip road ends at the motorway's height")
-        self.assertGreater(abs(link.z[0] - self.bumpy(np.array([LAT]), np.array([LON]))[0]), 0.5,
-                           "not at the bump's height")
+        # (a slip road joining doesn't move the motorway: the node is the motorway's own line. The coordinator on #559:
+        # the old bound, 0.5 m off the bump, held only while the motorway's samples past the link's start were held
+        # flat with it, 0.64 m under its own line)
+        alone = self.plans(link=False)["id001"]
+        self.assertLess(abs(mway.z[0] - alone.z[0]), 0.15, "the motorway at the node is where it is without the link")
 
 
 class OverTunnels(unittest.TestCase):

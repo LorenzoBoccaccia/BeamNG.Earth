@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import samples as _samples
+
 CLEAR_PAD_M = 1.5           # m past the upper's half width the lower is held under it (a shoulder, a parapet)
 MIN_STEP_M = 0.5            # m: a path whose step is shorter has no vertical curve
 MIN_SIN = 0.25              # the sine of the angle two paths cross at, at least (a crossing at 15 deg reaches 4x as far)
@@ -237,7 +239,8 @@ def shared(network, samples, couplings, laws):
       to pass 5.15 m under the trunk, no answer);
     - roads on the ground only: a deck or a tunnel leaving the node is no ground (its part is made to leave it: held to
       the road beside it, DC's Capitol Crossing motorway stayed at the street's level past its portal, its trench
-      across a street, a 9.6 m step, #230)."""
+      across a street, a 9.6 m step, #230); a deck's end only where a road the map joins at it overlaps its carriageway
+      (samples.shared_ground: the road meeting a bridge takes its height, AGENTS.md 5, #559)."""
     if not samples.shared:
         return []
     ground = np.array([m.kind == "ground" for m in network.members])
@@ -247,6 +250,7 @@ def shared(network, samples, couplings, laws):
     #                                      glim, the farthest that line can yield)])
 
     decked = np.array([m.kind in ("deck", "rail_deck") for m in network.members])
+    lands = bed | np.array([m.kind == "deck" for m in network.members])     # (a deck where a road merges with it)
 
     def reach_of(q, j, side, need):
         # (the lowest, side "over", or highest that line q's sample j can be: its ground where it is on the ground; a
@@ -293,22 +297,28 @@ def shared(network, samples, couplings, laws):
             if built[samples.member[sl][i]] and sl.stop - sl.start > 1:
                 g = float(laws.glim[sl.start + min(i, sl.stop - sl.start - 2)])
                 leads.setdefault(p, []).append((float(samples.s[sl][i]), float(r[0]) / g if g > 0 else np.inf, q))
-    into = set()
+    # (per pair, not per stretch, the coordinator on #559: the pairs within that reach are left out, the stretch's
+    # others stay one surface. Read per stretch, Boston Bowker's fork, its link and motorway's carriageways overlapping
+    # at the gore, was let go whole for the motorway's deck 20 m on, the two 1.1 m apart where they overlap)
+    near = {}                   # (path: [(s, reach m, the other road)]: its pairs with that road there are left out)
     for ja, ka, jb, kb in samples.joins:
-        for s_, k, p in ((ja, ka, jb), (jb, kb, ja)):
+        for s_, k, p, kp in ((ja, ka, jb, kb), (jb, kb, ja, ka)):
             sk = float(samples.s[samples.of(s_)][k % (samples.of(s_).stop - samples.of(s_).start)])
-            into.update(frozenset((p, q)) for s, reach, q in leads.get(s_, ()) if q != p and abs(sk - s) <= reach)
-    stacked |= {c for pa, _ia, pb, _jb, _t, _d, c in samples.shared if frozenset((pa, pb)) in into}
+            sp = float(samples.s[samples.of(p)][kp % (samples.of(p).stop - samples.of(p).start)])
+            near.setdefault(p, []).extend((sp, reach - abs(sk - s), q) for s, reach, q in leads.get(s_, ())
+                                          if q != p and abs(sk - s) <= reach)
+    for p, got in leads.items():  # (the road's own path going on into the structure: no join between them)
+        near.setdefault(p, []).extend((s, reach, q) for s, reach, q in got if q != p)
+
+    def led(pa, ia, pb, jb):
+        return any(q == o and abs(float(samples.s[samples.of(p)][i]) - s) <= reach
+                   for p, i, o in ((pa, ia, pb), (pb, jb, pa)) for s, reach, q in near.get(p, ()))
     span = {}                   # (stretch: {path: [s from, s to]})
     for pa, ia, pb, jb, _t, _d, c in samples.shared:
         for p, i in ((pa, ia), (pb, jb)):
             s = float(samples.s[samples.of(p)][i])
             lo, hi = span.setdefault(c, {}).get(p, (s, s))
             span[c][p] = (min(lo, s), max(hi, s))
-    for c, by in span.items():  # (the road's own path going on into the structure: no join between them)
-        if any(q in by and q != p and lo - reach <= s <= hi + reach
-               for p, (lo, hi) in by.items() for s, reach, q in leads.get(p, ())):
-            stacked.add(c)
 
     def lines(p, lo, hi, pair):
         return {(q, side) for s, q, side, reach, *_m in marks.get(p, ())
@@ -321,10 +331,15 @@ def shared(network, samples, couplings, laws):
             alone[c] = {pa: [m for m in marks.get(pa, ()) if (m[1], m[2]) in mine - theirs],
                         pb: [m for m in marks.get(pb, ()) if (m[1], m[2]) in theirs - mine]}
 
-    def lean_of(pa, ia, pb, jb, d):
-        # (one surface where their carriageways overlap; past it, the junction's grade over the ground between them)
-        la = float(network.members[samples.member[samples.of(pa)][ia]].lane)
-        lb = float(network.members[samples.member[samples.of(pb)][jb]].lane)
+    def lean_of(pa, ia, pb, jb, t, d):
+        # (one surface where their carriageways overlap; past it, the junction's grade over the ground between them. A
+        # sample past the other line's end is out along one pavement from that end: the junction's grade over the whole
+        # distance, one pavement leaning JUNCTION_GRADE at most every way (#321; the coordinator on #559: Maillot's trunk
+        # 0de1ee05 held flat with itself 9.8 m on, through the link 06600d5d joined to it, against its drive law))
+        if _samples.past_end(samples, pa, ia, pb, jb, t):
+            return SHARED_EPS_M + JUNCTION_GRADE * d
+        la = float(_samples.paint(network.members[samples.member[samples.of(pa)][ia]]))
+        lb = float(_samples.paint(network.members[samples.member[samples.of(pb)][jb]]))
         return SHARED_EPS_M + JUNCTION_GRADE * max(d - la - lb, 0.0)
 
     def off(p, i, other, marks_c):
@@ -339,15 +354,16 @@ def shared(network, samples, couplings, laws):
         sa, sb = samples.of(pa), samples.of(pb)
         ta = float(laws.t[sa.start + ia])
         tb = float((1.0 - t) * laws.t[sb.start + jb] + t * laws.t[sb.start + min(sb.stop - sb.start - 1, jb + 1)])
-        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > lean_of(pa, ia, pb, jb, d):
+        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > lean_of(pa, ia, pb, jb, t, d):
             stacked.add(c)
     out, posed = [], set()
     for pa, ia, pb, jb, t, d, c in samples.shared:
-        if c in stacked:
+        if c in stacked or led(pa, ia, pb, jb):
             continue
         sa, sb = samples.of(pa), samples.of(pb)
-        if not (bed[samples.member[sa][ia]] and bed[samples.member[sb][jb]]
-                and bed[samples.member[sb][min(sb.stop - sb.start - 1, jb + 1)]]):
+        ka, kb = samples.member[sa][ia], samples.member[sb][[jb, min(sb.stop - sb.start - 1, jb + 1)]]
+        if not (bed[kb].all() if bed[ka] else lands[ka] and lands[kb].all()):
+            # (a line on the ground held to a line on the ground; a deck's sample to a road or a deck it merges with)
             continue
         # (a lean whose foot is the other path's sample is a law of two samples, the same from either: posed once. Each
         # pair's two samples are each the other's foot, so samples.shared gives it from both; once its filters above
@@ -358,5 +374,5 @@ def shared(network, samples, couplings, laws):
             if key in posed:
                 continue
             posed.add(key)
-        out.append(((pa, ia, pb, jb, "lean", lean_of(pa, ia, pb, jb, d), float(t)), int(c)))
+        out.append(((pa, ia, pb, jb, "lean", lean_of(pa, ia, pb, jb, t, d), float(t)), int(c)))
     return out

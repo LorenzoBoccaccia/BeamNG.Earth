@@ -50,6 +50,7 @@ its neighbour's whole solve took 30 s (#206).
     conflict(problem[, block]) -> [str]   the contradiction of a problem (or of one of its blocks) with no answer"""
 from concurrent.futures import Future
 from dataclasses import dataclass, field
+import logging
 import os
 import queue
 import threading
@@ -59,12 +60,29 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import linprog
 
+log = logging.getLogger("earthd.grading")
+
 TIE = 1.0e-3                # of the median sample's cost: per m of path and unit of grade change
 TIE_FREE = 1.0e-6           # of the median sample's cost: per m a free piece's mean height lies off its ground's (_free)
 LOAD_BANDS = 4              # equal bands of the share of its curve law a sample's grade change uses (_rule's load)
 GROUND_TIE = 1.0e-3         # per m of path and m off its terrain, of the load's unit (_rule)
 FACE_TOL = 1.0e-9           # of the program's largest cost: a price below it is 0 (_face)
 FACE_AT_M = 1.0e-6          # m: an answer this near a row's limit or a bound is at it (_face; HiGHS's feasibility 1e-7)
+# The limits between two roads are soft and ranked (the user, #544, "soft limits, ranked"): the junctions' ground
+# ("lean", #321/#502), the room between roads beside each other ("within", #319) and a clearance ("ge"). Each metre one
+# is broken by costs its rank times SOFT_UNIT metres of the median sample's earthwork: it is broken only where keeping
+# it would cost more than that much earthwork, so where it can hold, it holds as before, and where it cannot, the block
+# still has an answer, breaking the least important by the least. The roads' own laws (grade, vertical curve, drive),
+# the joins and the invariants stay absolute.
+SOFT_RANK = {"lean": 1.0, "within": 2.0, "ge": 4.0}
+# High enough that no block whose limits can all hold trades one for earthwork, low enough for HiGHS's tolerances. LA's
+# block (1, 4) of region (175, 409), 223,560 rows, whose limits cannot all hold, breaks 12.6 m of them from 1e5 to 1e7;
+# at 1e4 14.7 m, trading 2 m for earthwork, and Vienna's S1 at Breitenleer, whose limits all hold, broke its junction's
+# ground (21 steps of up to 0.5 m). At 1e6 HiGHS ended Vienna A23's block (-1, -1) of region (558, 354) without an
+# answer (Status 15), at LA's whole earthwork's (3.9e7) LA's ("Not Set"), at FACE_FEAS: a cost range wider than its
+# tolerances hold.
+SOFT_UNIT = 1.0e5
+SOFT_LOG_M = 1.0e-3         # m: a soft limit broken by more is logged
 FACE_FEAS = 1.0e-8          # HiGHS's primal and dual feasibility tolerance for the least-cost program, a tenth of its
                             # default: _face reads every least-cost answer off its answer and the rule's program holds
                             # them at the default. At the default the answer held a straight run's grade change (both
@@ -335,6 +353,13 @@ def program(chains, couplings, why):
     ge = [k for k, c in enumerate(couplings) if c[4] == "ge"]
     lean = [k for k, c in enumerate(couplings) if c[4] == "lean"]
     within = [k for k, c in enumerate(couplings) if c[4] == "within"]
+    S0 = F0 + len(free)         # (each soft row's own slack column, SOFT_RANK: s >= 0 metres it is broken by)
+    soft = []                   # (each slack column's rank, in order)
+
+    def slack(k, rank):
+        cols = S0 + len(soft) + np.arange(k)
+        soft.extend([rank] * k)
+        return cols
     ncol = F0 + len(free)
     rows, eqs = _Rows(), _Rows()
     if eq:
@@ -374,13 +399,16 @@ def program(chains, couplings, why):
         rows.add([cols[:, k] for k in range(6)], [-coef[:, k] for k in range(6)], bound, ("drive", p))
     if ge:
         g = np.asarray(ge)
-        rows.add([ab[g, 1], ab[g, 0]], [1.0, -1.0], [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
+        rows.add([ab[g, 1], ab[g, 0], slack(len(ge), SOFT_RANK["ge"])], [1.0, -1.0, -1.0],
+                 [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
     if within:
         # (|z_a - z_b| <= its value: two roads beside each other no move in plan gives a wall's room, plan.laws)
         g = np.asarray(within)
         lim = [float(couplings[k][5]) for k in within]
-        rows.add([ab[g, 0], ab[g, 1]], [1.0, -1.0], lim, [why[k] for k in within])
-        rows.add([ab[g, 0], ab[g, 1]], [-1.0, 1.0], lim, [why[k] for k in within])
+        rows.add([ab[g, 0], ab[g, 1], slack(len(within), SOFT_RANK["within"])], [1.0, -1.0, -1.0], lim,
+                 [why[k] for k in within])
+        rows.add([ab[g, 0], ab[g, 1], slack(len(within), SOFT_RANK["within"])], [-1.0, 1.0, -1.0], lim,
+                 [why[k] for k in within])
     if lean:
         # (|z_a - ((1 - t) z_j + t z_j+1)| <= its value: the junctions' ground, problem.shared)
         g = np.asarray(lean)
@@ -389,13 +417,15 @@ def program(chains, couplings, why):
         j1 = j0 + (tt > 0)
         allow = np.array([float(couplings[k][5]) for k in lean])
         grp = [why[k] for k in lean]
-        rows.add([ab[g, 0], j0, j1], [1.0, -(1.0 - tt), -tt], allow, grp)
-        rows.add([ab[g, 0], j0, j1], [-1.0, 1.0 - tt, tt], allow, grp)
+        rows.add([ab[g, 0], j0, j1, slack(len(lean), SOFT_RANK["lean"])], [1.0, -(1.0 - tt), -tt, -1.0], allow, grp)
+        rows.add([ab[g, 0], j0, j1, slack(len(lean), SOFT_RANK["lean"])], [-1.0, 1.0 - tt, tt, -1.0], allow, grp)
+    ncol = S0 + len(soft)
     A, b = rows.matrix(ncol)
     A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
     unit = float(np.median(w[cost])) if m else 1.0
     tie = TIE * unit * (a_ds + b_ds) / 2.0
-    c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit)]
+    c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit),
+              SOFT_UNIT * unit * np.asarray(soft, np.float64)]
     # (a sample's floor, laws.lay's lo: the sea's, by its terrain; -inf none)
     lo = np.concatenate([np.asarray(c["lo"], np.float64) for c in chains]) if chains else np.zeros(0)
     bounds = [(None if not np.isfinite(v) else float(v), None) for v in lo] + [(0.0, None)] * (ncol - n)
@@ -405,7 +435,7 @@ def program(chains, couplings, why):
         ds = np.asarray(ch["ds"], np.float64)
         sl[off[p]:off[p + 1] - 1] += ds / 2.0
         sl[off[p] + 1:off[p + 1]] += ds / 2.0
-    lay = dict(t=t, sl=sl, vp=VP0, vq=VQ0, ell=(a_ds + b_ds) / 2.0, R=rad)
+    lay = dict(t=t, sl=sl, vp=VP0, vq=VQ0, ell=(a_ds + b_ds) / 2.0, R=rad, soft=(S0, np.asarray(soft, np.float64)))
     return c, A, b, A_eq, b_eq, bounds, rows.g, n, lay
 
 
@@ -535,11 +565,16 @@ def _solve(chains, couplings, why, names, what):
     one = _rule(c, A, b, A_eq, b_eq, bounds, n, dict(lay, t=_tube_line(chains, couplings, res.x[:n], lay["t"])), res)
     if one.status != 0:
         raise NotSolved("grade3d: %s: no one answer among its least-cost answers (_rule): %s" % (what, one.message))
+    s0, rank = lay["soft"]
+    broke = np.asarray(one.x[s0:s0 + len(rank)], np.float64)
+    soft = {k: round(float(np.max(broke[rank == r], initial=0.0)), 3) for k, r in SOFT_RANK.items()}
+    if max(soft.values()) > SOFT_LOG_M:
+        log.warning("grade3d: %s breaks a soft limit, most metres by kind: %s", what, soft)
     return one.x[:n], dict(status="Solved", rows=int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0])),
-                           objective=float(res.fun), lp=_lp_time(res), rule=_lp_time(one))
+                           objective=float(res.fun), lp=_lp_time(res), rule=_lp_time(one), soft=soft)
 
 
-def _face(res, c, A, b, A_eq, b_eq, bounds):
+def _face(res, c, A, b, A_eq, b_eq, bounds, s0=None):
     """Every least-cost answer of a solved program, as a program of its own: (A_ub, b_ub, A_eq, b_eq, bounds). Read by
     complementary slackness off the answer's prices (its dual): a column whose reduced cost is not 0 is at its bound in
     every least-cost answer, and a row whose price is not 0 is at its limit in every one. Any least-cost dual says the
@@ -549,8 +584,10 @@ def _face(res, c, A, b, A_eq, b_eq, bounds):
     answer: a row or a bound is held only where the answer is at it (within FACE_AT_M), as complementary slackness has
     it. HiGHS's prices hold to its tolerances, and a price on a row the answer leaves slack is its rounding: held, two
     such rows together had no point in common, and the rule's program had no answer though the first had one
-    (Compiegne's block (-9, -7) of region (520, 349), "_rule: The problem is infeasible", from #423)."""
-    tol = FACE_TOL * max(1.0, float(np.abs(c).max()))
+    (Compiegne's block (-9, -7) of region (520, 349), "_rule: The problem is infeasible", from #423). The largest cost
+    is of the columns before s0, the earthwork's and the laws': a soft limit's (SOFT_UNIT) is a million times theirs,
+    and read against it every earthwork price was 0."""
+    tol = FACE_TOL * max(1.0, float(np.abs(c[:s0]).max()))
     x = np.asarray(res.x, np.float64)
     lb = np.array([-np.inf if v[0] is None else v[0] for v in bounds], np.float64)
     ub = np.array([np.inf if v[1] is None else v[1] for v in bounds], np.float64)
@@ -621,7 +658,7 @@ def _rule(c, A, b, A_eq, b_eq, bounds, n, lay, res):
     """The one answer the rule takes among the least-cost answers of a solved program (res; _face): the least drive-law
     load, then the least change from the ground (the module's docstring). A highs() result of the second program; its
     x starts with the program's own columns."""
-    Au, bu, Ae, be, bn = _face(res, c, A, b, A_eq, b_eq, bounds)
+    Au, bu, Ae, be, bn = _face(res, c, A, b, A_eq, b_eq, bounds, lay["soft"][0])
     N = len(c)
     kv = len(lay["R"])
     B = LOAD_BANDS
@@ -666,15 +703,18 @@ def solve(problem):
 
 
 def conflict(problem, block=None):
-    """The contradiction of the problem (or of its block b, block_of) when it has no answer: an irreducible set of its
-    laws and clearances that cannot hold together with its joins, each named by its place and its paths; [] when it has
-    an answer. The test and eval side's search (NotSolved names only where): it solves the problem many times."""
+    """The contradiction of the problem (or of its block b, block_of) whose soft limits (SOFT_RANK) cannot all hold: an
+    irreducible set of its laws and limits that cannot hold together with its joins, each named by its place and its
+    paths; [] when they all hold. The test and eval side's search (the solve's log names only where a block breaks
+    one): it solves the problem many times, its soft limits held as hard as the laws."""
     if block is None:
         chains, couplings, why, names = problem.chains, problem.couplings, problem.why, problem.names
     else:
         chains, couplings, why = _chains_of(problem, block), block.couplings, block.why
         names = [problem.names[p] for p, _a, _e in block.runs]
-    c, A, b, A_eq, b_eq, bounds, groups, n, _lay = program(chains, couplings, why)
+    c, A, b, A_eq, b_eq, bounds, groups, n, lay = program(chains, couplings, why)
+    s0 = lay["soft"][0]
+    bounds = bounds[:s0] + [(0.0, 0.0)] * (len(bounds) - s0)
     if n == 0 or highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds).status != 2:
         return []
     return _named(chains, couplings, why, names, _irreducible(A, b, A_eq, b_eq, bounds, groups))

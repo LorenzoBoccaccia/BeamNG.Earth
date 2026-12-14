@@ -146,7 +146,7 @@ class _Cell:
         self.lock = threading.RLock()
 
     def _cell_enu(self, _k):
-        return {"ground": [], "ground_lane": [], "ground_core": [], "bridges": [], "bridge_lane": [],
+        return {"ground": [], "ground_lane": [], "ground_core": [], "ground_paint": [], "bridges": [], "bridge_lane": [],
                 "rail_ground": [_line(0, 0, 100, 0)], "rail_ground_ids": ["t1"],
                 "rail_bridges": [_line(100, 0, 200, 0)], "rail_bridge_ids": ["t1"], "rail_bridge_levels": [1.0]}
 
@@ -175,7 +175,7 @@ class _LinkCell(_Cell):
     def _cell_enu(self, _k):
         return {"ground": [(_line(0, 0, 100, 0), 5.0, "motorway"), (_line(0, 10, 100, 10), 3.0, "motorway")],
                 "ground_ids": [("m", 0, 1.0, 1.0), ("l", 0, 1.0, 1.0)], "ground_link": [False, True],
-                "ground_lane": [4.0, 2.0], "ground_core": [5.0, 3.0], "bridges": [],
+                "ground_lane": [4.0, 2.0], "ground_core": [5.0, 3.0], "ground_paint": [4.0, 2.0], "bridges": [],
                 "bridge_lane": []}
 
     def _cell_nodes(self, _k):
@@ -331,11 +331,11 @@ def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_ma
     assert mapdata.MapData._planned(SimpleNamespace(plan_store_fn=None), "16/1/2", "roads", layer) is layer
 
 
-def test_a_block_with_no_answer_names_where_and_the_test_side_what():
-    # (#210: the server names the block and its place, no player waiting minutes for the search; the test and eval
-    # side search what contradicts there: region.conflict, server/evals/block_conflict.py)
-    import pytest
-    from grade3d import solve
+def test_a_block_whose_clearances_contradict_has_an_answer_and_names_where_it_breaks_them(caplog):
+    # (#544, the user: "soft limits, ranked": the block answers, the clearances broken by the least, and the server
+    # names the block and its place in its log (#210); the test and eval side search what contradicts there:
+    # region.conflict, server/evals/block_conflict.py)
+    import logging
     # (a level-2 deck, and a road under it at level 1 that turns and comes back over it at level 3 20 m on, in the
     # middle of block (0, 0): two clearances that cannot both hold, as test_grade3d_solve's)
     c = 750.0
@@ -347,9 +347,9 @@ def test_a_block_with_no_answer_names_where_and_the_test_side_what():
                  None, None, lane=4.0)]
     pl = _Planner(ms)
     pl.region = (12, -3)
-    with pytest.raises(solve.NotSolved) as e:
+    with caplog.at_level(logging.WARNING, logger="earthd.grading"):
         region.block(pl, 0, 0)
-    msg = str(e.value)
+    msg = next(r.getMessage() for r in caplog.records if "breaks a soft limit" in r.getMessage())
     la, lo, _ = pl.frame.enu_to_geodetic(np.array([c]), np.array([c]), 0.0)
     assert region.where_of(msg) == [((12, -3), (0, 0), (round(float(la[0]), 5), round(float(lo[0]), 5)))], msg
     assert "\n" not in msg

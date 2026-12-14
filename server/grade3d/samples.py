@@ -174,13 +174,20 @@ def _foot(sm, pid, a, b):
     return j, t, d
 
 
+def paint(m):
+    """Member m's carriageway half width as the build lays it (Member.paint; a track's, its train's, Member.lane): one
+    surface where two overlap in the solve as in the build (grading.lane_surface). By the travel lanes alone, Südtiroler's
+    link, its carriageway widened to its lanes by #530, lay over a deck's slab the solve did not see it reach (#559)."""
+    return m.lane if m.paint is None else m.paint
+
+
 def shared_ground(network, sm):
     """[(path a, sample a, path b, sample j, t, d, stretch)]: the junctions' ground (#230, the user: "road leading to
     junctions should not be fixed separatedly we should expand junction ground road grading, up to a distance variable
     depending on grade and movement on the ground connection node").
 
     Two roads the map joins leave their node side by side: for as long as no wall fits between them (their lines
-    nearer than their travel lanes' half widths, Member.lane, and a wall's band, shoulders.wall_band: the grading's
+    nearer than their carriageways' half widths as the build lays them, paint(), and a wall's band, shoulders.wall_band: the grading's
     ground flat at the lower's level, then its climb), the two are on one pavement, which holds one height at a place
     (#410: Kawazu's two roads forking and joining again 6.4 to 7.3 m apart and 2 to 3.3 m apart in height, a wall's faces
     inside both carriageways, 0.77 m ledges on their wheel tracks). Farther apart their room and wall take it
@@ -200,32 +207,60 @@ def shared_ground(network, sm):
     over the roundabout's wheel track: a 1.6 m step there (#321). Which of them hold (not where one passes over the
     other) is the problem's (problem.pose). Two tracks on the ground alike, by their gauges (Member.lane): the two
     the map joins at a switch lie on one bed into it (Silistra's, 0.7 to 1.4 m apart, left 0.25 to 0.3 m apart in
-    height there, #512); a road and a track never (a level crossing is the map's join, not a pavement)."""
+    height there, #512); a road and a track never (a level crossing is the map's join, not a pavement).
+    A deck's end is one pavement with a road on the ground the map joins at it, where their carriageways overlap on the
+    stretch running into that join, and only there: each of the deck's samples there, with the road's line beside it
+    (the road past the deck's end is the road's own, its laws' from the joint) (not the band: past the overlap the deck rises off the junction's
+    ground by its own laws): the bridge lands where the map says it lands and the road meeting it takes its height
+    (AGENTS.md 5). Vienna's Südtiroler Platz (#559): a link whose carriageway, widened to its lanes (#530), reached over
+    the deck's slab by its end was solved 0.15 m above it, a 0.2 m step where the two met (0.72 g). A tunnel's mouth
+    never (DC's Capitol Crossing, its trench held to the street beside it, a 9.6 m step, #230)."""
     from scipy.spatial import cKDTree
     if len(sm.s) < 2:
         return []
     pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
     from . import shoulders
     band = shoulders.wall_band()
-    lane = np.array([float(m.lane) for m in network.members])[sm.member]
-    ground = np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
-    rail = np.array([m.kind == "rail" for m in network.members])[sm.member]
-    pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + band + float(sm.h.max()), output_type="ndarray")
+    lane = wide = np.array([float(paint(m)) for m in network.members])[sm.member]   # (as the build lays them)
+    kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
+    ground = np.isin(kind, ("ground", "rail"))
+    rail = kind == "rail"
+    deck = kind == "deck"
+    reach = max(2.0 * float(lane.max()) + band, 2.0 * float(wide.max()))
+    pr = cKDTree(sm.xy).query_pairs(reach + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
-    ok = (pid[a] != pid[b]) & ground[a] & ground[b] & (rail[a] == rail[b])     # (two roads, or two tracks)
-    a, b = a[ok], b[ok]
+    # (a deck's sample by a road on the ground or another deck: a deck's end, a merge or a fork on a bridge)
+    ends = deck[a] & (deck[b] | (kind[b] == "ground"))
+    ok = (pid[a] != pid[b]) & ((ground[a] & ground[b] & (rail[a] == rail[b])) | ends)    # (two roads, or two tracks)
+    a, b, ends = a[ok], b[ok], ends[ok]
     apart = _to_line(sm, pid, a, b)
-    ok = apart < lane[a] + lane[b] + band
-    a, b, apart = a[ok], b[ok], apart[ok]
+    ok = (apart < lane[a] + lane[b] + band) | (apart < wide[a] + wide[b])
+    a, b, apart, ends = a[ok], b[ok], apart[ok], ends[ok]
     if not len(a):
         return []
-    stretch = _stretches(sm, pid, a, b)
-    into = _merging(sm, a, b, stretch)
-    # (into a join: the band; joined or not: where the carriageways overlap)
-    ok = np.isin(stretch, np.fromiter(into, np.int64, len(into))) | (apart < lane[a] + lane[b])
+    # (the ground's stretches by its own pairs alone: the ground past a deck is not its node's ground, Prague's two
+    # decks meeting at one node, their ground approaches side by side 35 m before it; a deck's by every pair, its join
+    # often a road's sample on the ground at its end)
+    stretch = np.zeros(len(a), np.int64)
+    into = np.zeros(len(a), bool)
+    joined = []
+    for part, by, base in ((~ends, ~ends, 0), (ends, np.ones(len(a), bool), len(a))):
+        if not part.any():
+            continue
+        st = _stretches(sm, pid, a[by], b[by])
+        got = _merging(sm, a[by], b[by], st)
+        stretch[part] = st[part[by]] + base
+        into[part] = np.isin(st[part[by]], np.fromiter(got, np.int64, len(got)))
+        if base:
+            joined += [k for js in got.values() for jn in js for k in jn]
+    joined = np.asarray(joined, np.int64)
+    over = apart < wide[a] + wide[b]
+    # (into a join: the band; joined or not: where the carriageways overlap; a deck: both, the join's own sample held by
+    # the join)
+    ok = np.where(ends, into & over & ~np.isin(a, joined), into | over)
     a, b, stretch = a[ok], b[ok], stretch[ok]
     if not len(a):
         return []
@@ -250,6 +285,25 @@ def _to_line(sm, pid, a, b):
         t = np.clip(np.einsum("ij,ij->i", q - u, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
         best = np.where(ok, np.minimum(best, np.hypot(*(u + t[:, None] * ab - q).T)), best)
     return best
+
+
+def past_end(sm, pa, ia, pb, jb, t):
+    """Whether a junction ground row's sample (path pa, sample ia) lies past the end of path pb's line, its place on
+    that line (sample jb, t of the way to jb + 1) that line's first or last sample: out along the pavement from that
+    end, not beside the line (problem.shared leans it by the distance, #559)."""
+    sb = sm.of(pb)
+    n = sb.stop - sb.start
+    if n < 2:
+        return False
+    xy = sm.xy[sb]
+    q = sm.xy[sm.of(pa)][ia]
+    if jb == 0 and t <= 0.0:
+        e, k = 0, 1
+    elif jb >= n - 1 or (jb == n - 2 and t >= 1.0):
+        e, k = n - 1, n - 2
+    else:
+        return False
+    return float(np.dot(q - xy[e], xy[e] - xy[k])) > 0.0
 
 
 def _stretches(sm, pid, a, b):
