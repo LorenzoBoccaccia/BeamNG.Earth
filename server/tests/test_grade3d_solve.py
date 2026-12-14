@@ -886,7 +886,9 @@ def test_the_rule_re_solved_from_the_least_cost_basis_is_its_program_s_answer(mo
     cold = solve.highs(cost, A_ub=kw["A_ub"], b_ub=bu, A_eq=kw["A_eq"], b_eq=be, bounds=kw["bounds"])
     assert least.status == warm.status == cold.status == 0
     assert abs(float(np.asarray(c) @ least.x[:len(c)]) - least.fun) <= 1e-9 * abs(least.fun)
-    assert abs(warm.fun - cold.fun) <= 1e-7 * abs(cold.fun)
+    # (the rule's value to HiGHS's tolerance: 1e-7 on its scaled program, whose costs run to R (2k + 1) / B per unit of
+    # grade change, hundreds; the heights to a tenth of a millimetre)
+    assert abs(warm.fun - cold.fun) <= 1e-6 * abs(cold.fun)
     assert np.abs(warm.x[:n] - cold.x[:n]).max() < 1e-4
 
 
@@ -901,8 +903,12 @@ def test_one_answer_among_many_of_least_cost_whatever_the_rows_order():
     k = np.random.default_rng(0).permutation(len(pr.couplings))
     again = solve.solve(problem.Problem(pr.chains, [pr.couplings[i] for i in k], [pr.why[i] for i in k], pr.names))
     assert np.abs(again.z - sol.z).max() < 1e-4
-    assert abs(sol.diagnostics["objective"] - again.diagnostics["objective"]) < 1e-6 * sol.diagnostics["objective"]
-    assert solve.measure(pr, sol.z)["earthwork"] <= solve.measure(pr, _vertex(pr))["earthwork"] + 1e-6
+    assert abs(sol.diagnostics["objective"] - again.diagnostics["objective"]) <= 1e-6 * sol.diagnostics["objective"]
+    # (no more than the least and the rule's gap: RULE_GAP of the larger of the least and the cost's own unit, its
+    # largest coefficient, solve._cap: this deck's least is 0)
+    least = solve.measure(pr, _vertex(pr))["earthwork"]
+    unit = float(np.max(np.abs(solve.program(pr.chains, pr.couplings, pr.why)[0])))
+    assert solve.measure(pr, sol.z)["earthwork"] <= least + solve.RULE_GAP * max(least, unit) + 1e-9
 
 
 def test_an_unrelated_join_changed_moves_the_deck_no_more_than_the_rule_leaves_free():

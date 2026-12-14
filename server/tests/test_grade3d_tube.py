@@ -72,35 +72,45 @@ def _chain(x, tube):
     return dict(t=np.zeros(len(x)), ds=np.diff(np.asarray(x, np.float64)), tube=np.asarray(tube, bool))
 
 
+def _measured(chains, couplings, z):
+    """What the rule measures each sample of heights z from (solve._profile): H z + g."""
+    t = np.concatenate([c["t"] for c in chains])
+    H, g = solve._profile(chains, couplings, t)
+    return H @ z + g
+
+
 def test_a_tube_s_profile_meets_each_junction_and_runs_level_past_its_last():
-    # (solve._tube_line: an end with a road outside it in its chain meets its height and grade; a chain's end the map
+    # (solve._profile: an end with a road outside it in its chain meets its height and grade; a chain's end the map
     # joins to another road meets its height, its grade free; an end with neither, where the map stops in the rock,
     # leaves the tube level from its junction (c84f6867 on #451: the Galleria Adige-Garda at Torbole, mapped 167 m in
-    # from the lake, went down at -17 %, the first answer's grade carried on))
+    # from the lake, went down at -17 %, the first answer's grade carried on). The profile is of the answer's own
+    # heights, rows of the rule's program: no answer is read to lay it (#562))
     x = np.arange(0.0, 101.0, 10.0)
-    first = 10.0 + 0.02 * x + 0.001 * (x - 50.0) ** 2           # (the first answer: any shape)
+    z = 10.0 + 0.02 * x + 0.001 * (x - 50.0) ** 2               # (an answer: any shape)
     inner = [False] + [True] * 9 + [False]                      # (a road outside the tube at both ends)
-    got = solve._tube_line([_chain(x, inner)], [], first, np.zeros(len(x)))
-    g0, g1 = (first[1] - first[0]) / 10.0, (first[10] - first[9]) / 10.0
+    got = _measured([_chain(x, inner)], [], z)
+    g0, g1 = (z[1] - z[0]) / 10.0, (z[10] - z[9]) / 10.0
     u = (x[1:10] - 10.0) / 80.0
-    want = ((2 * u ** 3 - 3 * u ** 2 + 1) * first[1] + (u ** 3 - 2 * u ** 2 + u) * 80.0 * g0
-            + (-2 * u ** 3 + 3 * u ** 2) * first[9] + (u ** 3 - u ** 2) * 80.0 * g1)
+    want = ((2 * u ** 3 - 3 * u ** 2 + 1) * z[1] + (u ** 3 - 2 * u ** 2 + u) * 80.0 * g0
+            + (-2 * u ** 3 + 3 * u ** 2) * z[9] + (u ** 3 - u ** 2) * 80.0 * g1)
     assert np.allclose(got[1:10], want) and got[0] == 0.0 and got[10] == 0.0
     dead = [False] + [True] * 10                                # (the map stops in the rock at its far end)
-    got = solve._tube_line([_chain(x, dead)], [], first, np.zeros(len(x)))
-    assert np.allclose(got[1:], first[1])
+    got = _measured([_chain(x, dead)], [], z)
+    assert np.allclose(got[1:], z[1])
     # (its far end joined to another road's sample (a coupling "eq"): its height met there, its grade free: the curve
     # meeting the near end's grade straightens into it)
     other = dict(t=np.zeros(2), ds=np.array([10.0]), tube=np.zeros(2, bool))
-    z = np.r_[first, 30.0, 30.0]
-    got = solve._tube_line([_chain(x, dead), other], [(0, 10, 1, 0, "eq", 0.0)], z, np.zeros(len(z)))
+    zz = np.r_[z, 30.0, 30.0]
+    got = _measured([_chain(x, dead), other], [(0, 10, 1, 0, "eq", 0.0)], zz)
     v = (x[1:] - 10.0) / 90.0
-    d = -(first[10] - first[1] - 90.0 * (first[1] - first[0]) / 10.0) / 2
-    assert np.allclose(got[1:11], first[1] + 90.0 * (first[1] - first[0]) / 10.0 * v - 3 * d * v ** 2 + d * v ** 3)
-    # (no junction at either end: nothing to measure it from, the first answer)
+    d = -(z[10] - z[1] - 90.0 * (z[1] - z[0]) / 10.0) / 2
+    assert np.allclose(got[1:11], z[1] + 90.0 * (z[1] - z[0]) / 10.0 * v - 3 * d * v ** 2 + d * v ** 3)
+    # (no junction at either end: nothing to measure it from but its own ground, #155)
     alone = [True] * 11
-    got = solve._tube_line([_chain(x, alone)], [], first, np.zeros(len(x)))
-    assert np.allclose(got, first)
+    ch = _chain(x, alone)
+    ch["t"] = 5.0 + 0.1 * x
+    got = _measured([ch], [], z)
+    assert np.allclose(got, ch["t"])
 
 
 def test_a_tube_between_ends_at_two_heights_follows_the_curve_meeting_their_grades():
