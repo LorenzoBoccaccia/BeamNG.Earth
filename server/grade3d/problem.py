@@ -287,22 +287,28 @@ def shared(network, samples, couplings, laws):
             if built[samples.member[sl][i]] and sl.stop - sl.start > 1:
                 g = float(laws.glim[sl.start + min(i, sl.stop - sl.start - 2)])
                 leads.setdefault(p, []).append((float(samples.s[sl][i]), float(r[0]) / g if g > 0 else np.inf, q))
-    into = set()
+    # (per pair, not per stretch, the coordinator on #559: the pairs within that reach are left out, the stretch's
+    # others stay one surface. Read per stretch, Boston Bowker's fork, its link and motorway's carriageways overlapping
+    # at the gore, was let go whole for the motorway's deck 20 m on, the two 1.1 m apart where they overlap)
+    near = {}                   # (path: [(s, reach m, the other road)]: its pairs with that road there are left out)
     for ja, ka, jb, kb in samples.joins:
-        for s_, k, p in ((ja, ka, jb), (jb, kb, ja)):
+        for s_, k, p, kp in ((ja, ka, jb, kb), (jb, kb, ja, ka)):
             sk = float(samples.s[samples.of(s_)][k % (samples.of(s_).stop - samples.of(s_).start)])
-            into.update(frozenset((p, q)) for s, reach, q in leads.get(s_, ()) if q != p and abs(sk - s) <= reach)
-    stacked |= {c for pa, _ia, pb, _jb, _t, _d, c in samples.shared if frozenset((pa, pb)) in into}
+            sp = float(samples.s[samples.of(p)][kp % (samples.of(p).stop - samples.of(p).start)])
+            near.setdefault(p, []).extend((sp, reach - abs(sk - s), q) for s, reach, q in leads.get(s_, ())
+                                          if q != p and abs(sk - s) <= reach)
+    for p, got in leads.items():  # (the road's own path going on into the structure: no join between them)
+        near.setdefault(p, []).extend((s, reach, q) for s, reach, q in got if q != p)
+
+    def led(pa, ia, pb, jb):
+        return any(q == o and abs(float(samples.s[samples.of(p)][i]) - s) <= reach
+                   for p, i, o in ((pa, ia, pb), (pb, jb, pa)) for s, reach, q in near.get(p, ()))
     span = {}                   # (stretch: {path: [s from, s to]})
     for pa, ia, pb, jb, _t, _d, c in samples.shared:
         for p, i in ((pa, ia), (pb, jb)):
             s = float(samples.s[samples.of(p)][i])
             lo, hi = span.setdefault(c, {}).get(p, (s, s))
             span[c][p] = (min(lo, s), max(hi, s))
-    for c, by in span.items():  # (the road's own path going on into the structure: no join between them)
-        if any(q in by and q != p and lo - reach <= s <= hi + reach
-               for p, (lo, hi) in by.items() for s, reach, q in leads.get(p, ())):
-            stacked.add(c)
 
     def lines(p, lo, hi, pair):
         return {(q, side) for s, q, side, reach, *_m in marks.get(p, ())
@@ -337,7 +343,7 @@ def shared(network, samples, couplings, laws):
             stacked.add(c)
     out = []
     for pa, ia, pb, jb, t, d, c in samples.shared:
-        if c in stacked:
+        if c in stacked or led(pa, ia, pb, jb):
             continue
         sa, sb = samples.of(pa), samples.of(pb)
         ka, kb = samples.member[sa][ia], samples.member[sb][[jb, min(sb.stop - sb.start - 1, jb + 1)]]
