@@ -812,10 +812,10 @@ def _vertex(pr):
 
 
 def _least_cost_width(pr, idx):
-    """How far each sample idx ranges over the least-cost answers (solve._face)."""
+    """How far each sample idx ranges over the least-cost answers (solve._least)."""
     c, A, b, A_eq, b_eq, bounds, _g, _n, _lay = solve.program(pr.chains, pr.couplings, pr.why)
-    Au, bu, Ae, be, bn = solve._face(solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds),
-                                      c, A, b, A_eq, b_eq, bounds)
+    Au, bu, Ae, be, bn = solve._least(solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds),
+                                       c, A, b, A_eq, b_eq, bounds)
     out = []
     for k in idx:
         g = np.zeros(len(c))
@@ -826,20 +826,70 @@ def _least_cost_width(pr, idx):
     return np.array(out)
 
 
-def test_the_least_cost_face_holds_the_answer_it_was_read_from():
-    # (#423's rule, Compiegne's block (-9, -7) of region (520, 349): HiGHS's prices hold to its tolerances, and a price on
-    # a row its answer leaves slack is its rounding. Held as the row's limit, with another row it had no point in
-    # common: the rule's program had no answer though the first had one. min x, 1 <= x <= 5 as rows: the answer x = 1
-    # with a rounding's price on the slack row x <= 5)
+def test_the_least_cost_answers_hold_the_answer_they_were_read_from():
+    # (#423, Compiegne's block (-9, -7) of region (520, 349): read off HiGHS's prices, a rounding's price on a slack row
+    # held it at its limit, and the rule's program had no answer though the first had one. Read off its cost (#562), the
+    # answer is always one of them, whatever its prices. min x, 1 <= x <= 5 as rows: the answer x = 1 with a rounding's
+    # price on the slack row x <= 5)
     from types import SimpleNamespace as NS
     import scipy.sparse as sp
     A, b, c = sp.csr_matrix(np.array([[-1.0], [1.0]])), np.array([-1.0, 5.0]), np.array([1.0])
-    res = NS(x=np.array([1.0]), ineqlin=NS(marginals=np.array([-1.0, -1e-6])),
+    res = NS(x=np.array([1.0]), fun=1.0, ineqlin=NS(marginals=np.array([-1.0, -1e-6])),
              lower=NS(marginals=np.array([0.0])), upper=NS(marginals=np.array([0.0])))
-    Au, bu, Ae, be, bn = solve._face(res, c, A, b, None, None, [(None, None)])
-    assert np.all(Au @ res.x <= bu + 1e-9) and np.allclose(Ae @ res.x, be)
-    got = solve.highs(np.zeros(1), A_ub=Au, b_ub=bu, A_eq=Ae, b_eq=be, bounds=bn)
-    assert got.status == 0 and abs(got.x[0] - 1.0) < 1e-9
+    Au, bu, Ae, be, bn = solve._least(res, c, A, b, None, None, [(None, None)])
+    assert np.all(Au @ res.x <= bu + 1e-9) and Ae.shape[0] == 0
+    for g in (1.0, -1.0):       # (its least-cost answers: x = 1, to RULE_GAP)
+        got = solve.highs(np.array([g]), A_ub=Au, b_ub=bu, A_eq=Ae, b_eq=be, bounds=bn)
+        assert got.status == 0 and abs(got.x[0] - 1.0) <= 2 * solve.RULE_GAP
+
+
+def test_the_rule_s_answer_is_the_same_with_a_row_given_twice():
+    # (#562: a price split between two rows the same moved Maillot's rule; read off no price, the program with some of
+    # its rows given twice has the rule's one answer still)
+    import scipy.sparse as sp
+    _net, _sm, pr, _deck = _viaduct_and_a_junction()
+    c, A, b, A_eq, b_eq, bounds, _g, n, lay = solve.program(pr.chains, pr.couplings, pr.why)
+
+    def rule(A, b):
+        return solve._rule(c, A, b, A_eq, b_eq, bounds, n, lay)[1].x[:n]
+    k = np.arange(0, A.shape[0], 3)
+    once, twice = rule(A, b), rule(sp.vstack([A, A[k]], format="csr"), np.r_[b, b[k]])
+    assert np.abs(once - twice).max() < 1e-4
+
+
+def test_the_rule_re_solved_from_the_least_cost_basis_is_its_program_s_answer(monkeypatch):
+    # (#562: the rule's program, solved afresh, took the dual simplex 28 to 115 s a block; _rule solves it from the
+    # least-cost answer's basis. The same program solved afresh has the same value, the same heights)
+    _net, _sm, pr, _deck = _viaduct_and_a_junction()
+    c, A, b, A_eq, b_eq, bounds, _g, n, lay = solve.program(pr.chains, pr.couplings, pr.why)
+    seen = {}
+    inner = solve.highs
+
+    def highs(c0, then=None, **kw):
+        def watch(first):
+            seen["kw"], seen["out"] = kw, then(first)
+            return seen["out"]
+        return inner(c0, then=watch, **kw)
+    monkeypatch.setattr(solve, "highs", highs)
+    least, warm = solve._rule(c, A, b, A_eq, b_eq, bounds, n, lay)
+    monkeypatch.undo()
+    cost, rows, lo, hi = seen["out"]
+    kw = seen["kw"]
+    nub = kw["A_ub"].shape[0]
+    bu, be = np.array(kw["b_ub"], np.float64), np.array(kw["b_eq"], np.float64)
+    for r, a, z in zip(rows, lo, hi):
+        if r < nub:
+            bu[r] = z
+        else:
+            assert a == z
+            be[r - nub] = z
+    cold = solve.highs(cost, A_ub=kw["A_ub"], b_ub=bu, A_eq=kw["A_eq"], b_eq=be, bounds=kw["bounds"])
+    assert least.status == warm.status == cold.status == 0
+    assert abs(float(np.asarray(c) @ least.x[:len(c)]) - least.fun) <= 1e-9 * abs(least.fun)
+    # (the rule's value to HiGHS's tolerance: 1e-7 on its scaled program, whose costs run to R (2k + 1) / B per unit of
+    # grade change, hundreds; the heights to a tenth of a millimetre)
+    assert abs(warm.fun - cold.fun) <= 1e-6 * abs(cold.fun)
+    assert np.abs(warm.x[:n] - cold.x[:n]).max() < 1e-4
 
 
 def test_one_answer_among_many_of_least_cost_whatever_the_rows_order():
@@ -853,8 +903,12 @@ def test_one_answer_among_many_of_least_cost_whatever_the_rows_order():
     k = np.random.default_rng(0).permutation(len(pr.couplings))
     again = solve.solve(problem.Problem(pr.chains, [pr.couplings[i] for i in k], [pr.why[i] for i in k], pr.names))
     assert np.abs(again.z - sol.z).max() < 1e-4
-    assert abs(sol.diagnostics["objective"] - again.diagnostics["objective"]) < 1e-6 * sol.diagnostics["objective"]
-    assert solve.measure(pr, sol.z)["earthwork"] <= solve.measure(pr, _vertex(pr))["earthwork"] + 1e-6
+    assert abs(sol.diagnostics["objective"] - again.diagnostics["objective"]) <= 1e-6 * sol.diagnostics["objective"]
+    # (no more than the least and the rule's gap: RULE_GAP of the larger of the least and the cost's own unit, its
+    # largest coefficient, solve._cap: this deck's least is 0)
+    least = solve.measure(pr, _vertex(pr))["earthwork"]
+    unit = float(np.max(np.abs(solve.program(pr.chains, pr.couplings, pr.why)[0])))
+    assert solve.measure(pr, sol.z)["earthwork"] <= least + solve.RULE_GAP * max(least, unit) + 1e-9
 
 
 def test_an_unrelated_join_changed_moves_the_deck_no_more_than_the_rule_leaves_free():
@@ -935,9 +989,10 @@ def test_two_tracks_into_their_switch_lie_on_one_bed():
 
 
 def test_a_program_highs_presolve_broke_on_solves():
-    # (#497: Popoli's block (-3, -2), its least-cost program as the solve posed it, 47,462 columns: HiGHS's presolve took
-    # it to "Solve error" (Status 4) though it is feasible and solves in 2 s without it; solve.highs runs every program
-    # without presolve. Saved by agent de0f6896)
+    # (#497, #558: Popoli's block (-3, -2), its least-cost program as the solve poses it, 47,334 columns. Posed with 188
+    # rows twice (47,462 columns), HiGHS's presolve took it to "Solve error" (Status 4); each law posed once (#561), it
+    # solves with presolve, HiGHS's default, as solve.highs runs every program. Saved by agent de0f6896 from the eval's
+    # popoli_a25_tubes area, 2026-12-14)
     import os
     import scipy.sparse as sp
     d = np.load(os.path.join(os.path.dirname(__file__), "fixtures", "highs_popoli_block.npz"), allow_pickle=False)
@@ -945,6 +1000,5 @@ def test_a_program_highs_presolve_broke_on_solves():
     E = sp.csr_matrix((d["eq_data"], d["eq_indices"], d["eq_indptr"]), shape=tuple(d["eq_shape"]))
     bounds = [(None if not np.isfinite(a) else float(a), None if not np.isfinite(b) else float(b))
               for a, b in zip(d["lo"], d["hi"])]
-    res = solve.highs(d["c"], A_ub=A, b_ub=d["b_ub"], A_eq=E, b_eq=d["b_eq"], bounds=bounds,
-                      options=dict(primal_feasibility_tolerance=solve.FACE_FEAS, dual_feasibility_tolerance=solve.FACE_FEAS))
+    res = solve.highs(d["c"], A_ub=A, b_ub=d["b_ub"], A_eq=E, b_eq=d["b_eq"], bounds=bounds)
     assert res.status == 0, res.message

@@ -120,29 +120,47 @@ def program_key(args, kw, version):
 
 def keep_answers(solve, folder, stats):
     """Wrap solve.highs (grade3d.solve's one door to HiGHS) so each program's answer is kept in folder under
-    program_key: a program solved by an earlier run, unchanged and by the same solver code (solve.highs's own source,
-    scipy's version), gets that run's answer without solving. stats counts the calls, the answers kept and the seconds
-    HiGHS took."""
+    program_key: a program solved by an earlier run, unchanged and by the same solver code (solve.highs's, _model's and
+    _run's source, highspy's version), gets that run's answer without solving. A program re-solved from its answer
+    (highs' then) is kept with what then gave: kept, it is that run's answer while then gives the same of the kept first
+    answer. stats counts the calls, the answers kept and the seconds HiGHS took."""
+    import hashlib
     import inspect
     import pickle
-    import scipy
+    import highspy
     os.makedirs(folder, exist_ok=True)
-    version = "%s\0%s" % (scipy.__version__, inspect.getsource(solve.highs))
+    version = "%s\0%s" % (highspy.Highs().version(), "".join(
+        inspect.getsource(getattr(solve, n)) for n in ("highs", "_model", "_run") if hasattr(solve, n)))
     inner = solve.highs
 
-    def highs(*args, **kw):
+    def then_key(out):
+        h = hashlib.sha256()
+        for v in out:
+            _arrays_digest(h, v)
+        return h.hexdigest()
+
+    def highs(*args, then=None, **kw):
         key = program_key(args, kw, version)
         p = os.path.join(folder, key[:2], key + ".pkl")
         stats["programs"] += 1
         try:
             with open(p, "rb") as f:
                 res = pickle.load(f)
-            stats["kept"] += 1
-            return res
+            if then is None or not hasattr(res, "first") or then_key(then(res.first)) == res.then_key:
+                stats["kept"] += 1
+                return res
         except (OSError, EOFError, pickle.UnpicklingError):
             pass
+        seen = {}
+
+        def watched(first):
+            out = then(first)
+            seen["key"] = then_key(out)
+            return out
         t0 = time.perf_counter()
-        res = inner(*args, **kw)
+        res = inner(*args, **kw, **({"then": watched} if then is not None else {}))
+        if "key" in seen:
+            res.then_key = seen["key"]
         stats["highs_s"] += time.perf_counter() - t0
         os.makedirs(os.path.dirname(p), exist_ok=True)
         tmp = "%s.%d.tmp" % (p, os.getpid())

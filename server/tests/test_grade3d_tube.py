@@ -32,7 +32,7 @@ def _hill(xy):
 
 
 def _cubic(sm, z, t):
-    """The curve between the tube's end samples meeting the grades of the roads at its ends (solve._tube_line)."""
+    """The curve between the tube's end samples meeting the grades of the roads at its ends (solve._profile)."""
     s = sm.s[t]
     i0, i1 = np.flatnonzero(t)[[0, -1]]
     g0 = (z[i0] - z[i0 - 1]) / (sm.s[i0] - sm.s[i0 - 1])
@@ -41,6 +41,18 @@ def _cubic(sm, z, t):
     u = (s - s[0]) / L
     return ((2 * u ** 3 - 3 * u ** 2 + 1) * z[i0] + (u ** 3 - 2 * u ** 2 + u) * L * g0
             + (-2 * u ** 3 + 3 * u ** 2) * z[i1] + (u ** 3 - u ** 2) * L * g1)
+
+
+TRANSITION_M = 20.0     # m in from a portal: where the rule may spread the portal's bend (the coordinator, #562)
+
+
+def _load(chain, z):
+    """The drive-law load of a chain's heights z (solve's module docstring): per curve sample, its metres of path ell
+    times u^2, u = |grade change| R / ell the share of its curve law."""
+    R, ds = np.asarray(chain["R"], np.float64)[1:-1], np.asarray(chain["ds"], np.float64)
+    ell = (ds[:-1] + ds[1:]) / 2.0
+    u = np.abs(np.diff(np.diff(z) / ds)) * R / ell
+    return float((ell * u * u)[R > 0].sum())
 
 
 def _solved(ms):
@@ -72,35 +84,45 @@ def _chain(x, tube):
     return dict(t=np.zeros(len(x)), ds=np.diff(np.asarray(x, np.float64)), tube=np.asarray(tube, bool))
 
 
+def _measured(chains, couplings, z):
+    """What the rule measures each sample of heights z from (solve._profile): H z + g."""
+    t = np.concatenate([c["t"] for c in chains])
+    H, g = solve._profile(chains, couplings, t)
+    return H @ z + g
+
+
 def test_a_tube_s_profile_meets_each_junction_and_runs_level_past_its_last():
-    # (solve._tube_line: an end with a road outside it in its chain meets its height and grade; a chain's end the map
+    # (solve._profile: an end with a road outside it in its chain meets its height and grade; a chain's end the map
     # joins to another road meets its height, its grade free; an end with neither, where the map stops in the rock,
     # leaves the tube level from its junction (c84f6867 on #451: the Galleria Adige-Garda at Torbole, mapped 167 m in
-    # from the lake, went down at -17 %, the first answer's grade carried on))
+    # from the lake, went down at -17 %, the first answer's grade carried on). The profile is of the answer's own
+    # heights, rows of the rule's program: no answer is read to lay it (#562))
     x = np.arange(0.0, 101.0, 10.0)
-    first = 10.0 + 0.02 * x + 0.001 * (x - 50.0) ** 2           # (the first answer: any shape)
+    z = 10.0 + 0.02 * x + 0.001 * (x - 50.0) ** 2               # (an answer: any shape)
     inner = [False] + [True] * 9 + [False]                      # (a road outside the tube at both ends)
-    got = solve._tube_line([_chain(x, inner)], [], first, np.zeros(len(x)))
-    g0, g1 = (first[1] - first[0]) / 10.0, (first[10] - first[9]) / 10.0
+    got = _measured([_chain(x, inner)], [], z)
+    g0, g1 = (z[1] - z[0]) / 10.0, (z[10] - z[9]) / 10.0
     u = (x[1:10] - 10.0) / 80.0
-    want = ((2 * u ** 3 - 3 * u ** 2 + 1) * first[1] + (u ** 3 - 2 * u ** 2 + u) * 80.0 * g0
-            + (-2 * u ** 3 + 3 * u ** 2) * first[9] + (u ** 3 - u ** 2) * 80.0 * g1)
+    want = ((2 * u ** 3 - 3 * u ** 2 + 1) * z[1] + (u ** 3 - 2 * u ** 2 + u) * 80.0 * g0
+            + (-2 * u ** 3 + 3 * u ** 2) * z[9] + (u ** 3 - u ** 2) * 80.0 * g1)
     assert np.allclose(got[1:10], want) and got[0] == 0.0 and got[10] == 0.0
     dead = [False] + [True] * 10                                # (the map stops in the rock at its far end)
-    got = solve._tube_line([_chain(x, dead)], [], first, np.zeros(len(x)))
-    assert np.allclose(got[1:], first[1])
+    got = _measured([_chain(x, dead)], [], z)
+    assert np.allclose(got[1:], z[1])
     # (its far end joined to another road's sample (a coupling "eq"): its height met there, its grade free: the curve
     # meeting the near end's grade straightens into it)
     other = dict(t=np.zeros(2), ds=np.array([10.0]), tube=np.zeros(2, bool))
-    z = np.r_[first, 30.0, 30.0]
-    got = solve._tube_line([_chain(x, dead), other], [(0, 10, 1, 0, "eq", 0.0)], z, np.zeros(len(z)))
+    zz = np.r_[z, 30.0, 30.0]
+    got = _measured([_chain(x, dead), other], [(0, 10, 1, 0, "eq", 0.0)], zz)
     v = (x[1:] - 10.0) / 90.0
-    d = -(first[10] - first[1] - 90.0 * (first[1] - first[0]) / 10.0) / 2
-    assert np.allclose(got[1:11], first[1] + 90.0 * (first[1] - first[0]) / 10.0 * v - 3 * d * v ** 2 + d * v ** 3)
-    # (no junction at either end: nothing to measure it from, the first answer)
+    d = -(z[10] - z[1] - 90.0 * (z[1] - z[0]) / 10.0) / 2
+    assert np.allclose(got[1:11], z[1] + 90.0 * (z[1] - z[0]) / 10.0 * v - 3 * d * v ** 2 + d * v ** 3)
+    # (no junction at either end: nothing to measure it from but its own ground, #155)
     alone = [True] * 11
-    got = solve._tube_line([_chain(x, alone)], [], first, np.zeros(len(x)))
-    assert np.allclose(got, first)
+    ch = _chain(x, alone)
+    ch["t"] = 5.0 + 0.1 * x
+    got = _measured([ch], [], z)
+    assert np.allclose(got, ch["t"])
 
 
 def test_a_tube_between_ends_at_two_heights_follows_the_curve_meeting_their_grades():
@@ -114,5 +136,25 @@ def test_a_tube_between_ends_at_two_heights_follows_the_curve_meeting_their_grad
     pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm))))
     sol = solve.solve(pr)
     t = _of(net, sm, "t")
-    assert np.abs(sol.z[t] - _cubic(sm, sol.z, t)).max() < 0.1
+    z = sol.z
     assert sol.z[t].max() < max(sol.z[t][0], sol.z[t][-1]) + 0.5      # (not up towards the 30 m hill)
+    # (the rule spreads each portal's bend over the tube's first and last metres, where that drives smoother than one
+    # sample's kink: the coordinator on #562 and #412. Past those transitions the tube follows #412's curve between
+    # its ends, meeting their grades)
+    i = np.flatnonzero(t)
+    past = t & (sm.s >= sm.s[i[0]] + TRANSITION_M) & (sm.s <= sm.s[i[-1]] - TRANSITION_M)
+    assert np.abs(z[past] - _cubic(sm, z, past)).max() < 0.05
+    # (each transition's sample within its curve law)
+    c = pr.chains[0]
+    R, ds = np.asarray(c["R"], np.float64), np.asarray(c["ds"], np.float64)
+    assert len(c["t"]) == len(z)
+    dg = np.abs(np.diff(np.diff(z) / ds))
+    law = (ds[:-1] + ds[1:]) / 2.0 / np.where(R[1:-1] > 0, R[1:-1], np.inf)
+    near = np.zeros(len(z), bool)
+    near[(np.abs(sm.s - sm.s[i[0]]) <= TRANSITION_M) | (np.abs(sm.s - sm.s[i[-1]]) <= TRANSITION_M)] = True
+    assert (dg - law)[near[1:-1]].max() < 1e-6
+    # (its drive load no greater than the straight tube's between the approaches' ends, its bends one sample each)
+    straight = z.copy()
+    a, b = i[0] - 1, i[-1] + 1
+    straight[a:b + 1] = np.interp(sm.s[a:b + 1], sm.s[[a, b]], z[[a, b]])
+    assert _load(c, z) <= _load(c, straight) + 1e-9

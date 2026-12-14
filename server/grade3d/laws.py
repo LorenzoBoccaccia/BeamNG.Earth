@@ -227,7 +227,8 @@ def stacked(network, samples):
 
 
 def yields(network, samples, grade, R):
-    """(keep, free) bool (N,) each: where a road on the ground crosses under or over a deck or a railway at two layers,
+    """(keep, free) bool (N,) each: where a road on the ground crosses under or over a deck, a railway or a tunnel at
+    two layers,
     the structure takes the clearance and the road keeps its ground (AGENTS.md 3: "a road that is neither an overpass
     nor a tunnel stays at ground level ... it is not dug under its ground, nor lifted off it, to make room for another
     structure"; AGENTS.md 5: the bridge lands where the map says, the road meeting it rises or falls back from it within
@@ -245,7 +246,10 @@ def yields(network, samples, grade, R):
             continue
         ends = ((pa, ia, lay.a), (pb, ib, lay.b))
         road = [kind[m] == "ground" for _p, _i, m in ends]
-        built = [kind[m] in ("deck", "rail_deck", "rail") for _p, _i, m in ends]     # (a deck, or a railway)
+        # (a deck, a railway, or a tunnel: AGENTS.md 1, "the roads at ground level are held near their natural ground,
+        # the tunnel is pushed around to clear them"; a street over a tunnel, its crossing's samples freed and nothing
+        # else holding them, rose 0.47 m in the least-cost answers, its height left to a tie-break, #562)
+        built = [kind[m] in ("deck", "rail_deck", "rail", "tunnel") for _p, _i, m in ends]
         if road[0] and built[1]:
             (pr, ir, mr), (pl, il, ml) = ends
         elif road[1] and built[0]:

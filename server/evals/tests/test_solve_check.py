@@ -81,3 +81,25 @@ def test_an_unchanged_program_gets_its_kept_answer_without_solving(tmp_path):
     again.highs(np.array([1.0, 3.0]), b_ub=None)
     assert len(calls) == 2 and stats["programs"] == 3 and stats["kept"] == 1
     assert np.array_equal(a["x"], b["x"]) and b["status"] == 0
+
+
+def test_a_re_solved_program_is_kept_while_its_second_solve_is_the_same(tmp_path):
+    # (highs' then: the second solve's costs and rows come of the first answer, so its key is what then gives)
+    import types
+    import numpy as np
+    calls = []
+
+    def highs(c, then=None, **kw):
+        calls.append(1)
+        first = types.SimpleNamespace(x=np.asarray(c, np.float64), status=0)
+        cost, _rows, _lo, _hi = then(first)
+        return types.SimpleNamespace(x=cost, status=0, first=first)
+
+    def run(shift):
+        solve = types.SimpleNamespace(highs=highs)
+        sc.keep_answers(solve, str(tmp_path), stats)
+        return solve.highs(np.array([1.0, 2.0]), then=lambda f: (f.x + shift, np.array([0]), np.zeros(1), np.ones(1)))
+    stats = dict(programs=0, kept=0, highs_s=0.0)
+    a, b, c = run(1.0), run(1.0), run(2.0)
+    assert len(calls) == 2 and stats["kept"] == 1
+    assert np.array_equal(a.x, b.x) and np.array_equal(c.x, [3.0, 4.0])
