@@ -321,8 +321,13 @@ def shared(network, samples, couplings, laws):
             alone[c] = {pa: [m for m in marks.get(pa, ()) if (m[1], m[2]) in mine - theirs],
                         pb: [m for m in marks.get(pb, ()) if (m[1], m[2]) in theirs - mine]}
 
-    def lean_of(pa, ia, pb, jb, d):
-        # (one surface where their carriageways overlap; past it, the junction's grade over the ground between them)
+    def lean_of(pa, ia, pb, jb, t, d):
+        # (one surface where their carriageways overlap; past it, the junction's grade over the ground between them. A
+        # sample past the other line's end is out along one pavement from that end: the junction's grade over the whole
+        # distance, one pavement leaning JUNCTION_GRADE at most every way (#321; the coordinator on #559: Maillot's trunk
+        # 0de1ee05 held flat with itself 9.8 m on, through the link 06600d5d joined to it, against its drive law))
+        if _samples.past_end(samples, pa, ia, pb, jb, t):
+            return SHARED_EPS_M + JUNCTION_GRADE * d
         la = float(_samples.paint(network.members[samples.member[samples.of(pa)][ia]]))
         lb = float(_samples.paint(network.members[samples.member[samples.of(pb)][jb]]))
         return SHARED_EPS_M + JUNCTION_GRADE * max(d - la - lb, 0.0)
@@ -339,7 +344,7 @@ def shared(network, samples, couplings, laws):
         sa, sb = samples.of(pa), samples.of(pb)
         ta = float(laws.t[sa.start + ia])
         tb = float((1.0 - t) * laws.t[sb.start + jb] + t * laws.t[sb.start + min(sb.stop - sb.start - 1, jb + 1)])
-        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > lean_of(pa, ia, pb, jb, d):
+        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > lean_of(pa, ia, pb, jb, t, d):
             stacked.add(c)
     out = []
     for pa, ia, pb, jb, t, d, c in samples.shared:
@@ -350,5 +355,5 @@ def shared(network, samples, couplings, laws):
         if not (bed[kb].all() if bed[ka] else lands[ka] and lands[kb].all()):
             # (a line on the ground held to a line on the ground; a deck's sample to a road or a deck it merges with)
             continue
-        out.append(((pa, ia, pb, jb, "lean", lean_of(pa, ia, pb, jb, d), float(t)), int(c)))
+        out.append(((pa, ia, pb, jb, "lean", lean_of(pa, ia, pb, jb, t, d), float(t)), int(c)))
     return out

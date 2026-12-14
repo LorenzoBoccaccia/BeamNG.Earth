@@ -551,6 +551,22 @@ def _ground_rows(pr):
     return [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "ground"]
 
 
+def test_a_sample_past_the_other_road_s_end_leans_the_junction_s_grade_over_its_distance():
+    # (#559, the coordinator: Maillot's trunk 0de1ee05, past the start of the link 06600d5d joined to it, was held flat
+    # with itself 9.8 m on through that start. One pavement leans JUNCTION_GRADE at most every way: past the other's
+    # end, over the whole distance; beside it, over the gap between their carriageways)
+    ms = [_m("w", _line(-200, 0, 0, 0, 51)), _m("e", _line(0, 0, 200, 0, 51)), _m("link", _line(0, 0, -80, 12, 21))]
+    net, sm, _lw, pr = _pose(ms)
+    key = [str(m.key) for m in net.members]
+    trunk = {key.index("w"), key.index("e")}
+    past = [c for c in _ground_rows(pr)
+            if int(sm.member[sm.of(c[0])][c[1]]) in trunk and sm.xy[sm.of(c[0])][c[1]][0] > 0.5]
+    assert past                                     # (the trunk east of the node, out along from the link's start)
+    for c in past:
+        assert samples.past_end(sm, c[0], c[1], c[2], c[3], c[6])
+        assert abs(c[5] - (problem.SHARED_EPS_M + problem.JUNCTION_GRADE * _row_d(sm, c))) < 1e-6, c
+
+
 def _row_d(sm, c):
     """m between a junction ground row's sample and the other line's place it is held to."""
     pa, ia, pb, jb, _k, _v, t = c

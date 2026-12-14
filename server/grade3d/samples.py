@@ -287,6 +287,25 @@ def _to_line(sm, pid, a, b):
     return best
 
 
+def past_end(sm, pa, ia, pb, jb, t):
+    """Whether a junction ground row's sample (path pa, sample ia) lies past the end of path pb's line, its place on
+    that line (sample jb, t of the way to jb + 1) that line's first or last sample: out along the pavement from that
+    end, not beside the line (problem.shared leans it by the distance, #559)."""
+    sb = sm.of(pb)
+    n = sb.stop - sb.start
+    if n < 2:
+        return False
+    xy = sm.xy[sb]
+    q = sm.xy[sm.of(pa)][ia]
+    if jb == 0 and t <= 0.0:
+        e, k = 0, 1
+    elif jb >= n - 1 or (jb == n - 2 and t >= 1.0):
+        e, k = n - 1, n - 2
+    else:
+        return False
+    return float(np.dot(q - xy[e], xy[e] - xy[k])) > 0.0
+
+
 def _stretches(sm, pid, a, b):
     """(stretch of each pair (a[k], b[k]): an int), for pairs of samples a sample's line inside the other's volume: one
     stretch where such pairs of two paths touch one another along those paths (a sample and the next on its path both
