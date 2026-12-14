@@ -8122,11 +8122,12 @@ def tunnel_entrances(lines):
 
 def lane_surface(px, py, pack, lift=0.0, decks=None, portals=None):
     """(surface (n,), share (n,)) of the roads at the points, or None (#154: the solve is the decision, the build only
-    realises it). Under a road plan's carriageway (road_half each side) the ground is its solved line, tilted by its
-    bank, plus lift: share 1. Over its shoulder (to its core's half width, round past its ends as the grading's core)
-    the share falls to 0, the grading round it taking over. Round past its end a road has no solved line: its last
-    height goes on there, and under the deck it goes on into (decks: a DeckPack; joined_tops) no higher than that
-    deck's own top, the road its ground goes on under. The road a deck comes off ended round under the deck's first
+    realises it). Under a road plan's carriageway (road_half each side) the ground is its plan's line (the solved
+    line less ROAD_LIFT, _apply_shapes), tilted by its bank, plus lift: share 1. Over its shoulder (to its core's half
+    width, round past its ends as the grading's core) the share falls to 0, the grading round it taking over. Round
+    past its end a road has no solved line: its last height goes on there, and under the deck it goes on into (decks:
+    a DeckPack; joined_tops) no higher than that deck's own top (less ROAD_LIFT in the plans' datum: lifted, at the
+    top, #579), the road its ground goes on under. The road a deck comes off ended round under the deck's first
     5 m at its own last height, and where the deck falls away from it that ground stood over the deck's asphalt: a
     half circle of earth 0.42 m high on a bridge of Mount Fuji's Subaru Line, which falls at 10 % there (#235). At the
     deck's top and not under it as the ground further in (DECK_UNDER_M): the road drives on the terrain up to the
@@ -8283,7 +8284,9 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
         k = S[past]             # goes on into, #235; tilted and lifted as the road, as the deck it joins is)
         end = np.where((tc[past] <= 0.0)[:, None], a[k], b[k])
         tops = joined_tops(px[P[past]], py[P[past]], end, decks)
-        z[past] = np.minimum(z[past], tops)
+        # (the deck's top is its surface; z is in the plans' datum, the surface less ROAD_LIFT, #579: taken as the
+        # datum, the ground round a road's end stood ROAD_LIFT over the deck it goes on into)
+        z[past] = np.minimum(z[past], tops - ROAD_LIFT)
         decked[past] = np.isfinite(tops)
     z = z + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)

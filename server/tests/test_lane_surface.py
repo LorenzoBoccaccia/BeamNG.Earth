@@ -29,8 +29,9 @@ def _at(plans, pts, lift=0.0, decks=None):
 
 
 def _deck(x0, x1, z0, z1, y=0.0, half=4.35):
+    """A deck whose top is at z0 .. z1 in the plans' datum: its line at the surface, ROAD_LIFT over that (#579)."""
     x = np.linspace(x0, x1, 24)
-    return np.c_[x, np.full_like(x, y), np.linspace(z0, z1, len(x))], half
+    return np.c_[x, np.full_like(x, y), np.linspace(z0, z1, len(x)) + grading.ROAD_LIFT], half
 
 
 def test_the_carriageway_is_the_solved_line_its_shoulder_fades_and_its_core_ends_round():
@@ -192,8 +193,10 @@ def test_past_its_end_a_road_s_ground_stays_under_the_deck_it_goes_on_into():
     # (and no dip at the joint: the road drives on the terrain up to it, and held DECK_UNDER_M under the deck's top
     # past it, as the ground further in, a square of the lattice across the joint went down 0.14 m before the deck)
     x = np.linspace(99.0, 101.0, 41)
-    zj, _share = _at([road], np.c_[x, np.zeros_like(x)], lift=0.04, decks=[deck])
-    assert np.allclose(zj, 0.04 + np.minimum(10.0, 10.0 - 0.1 * (x - 100.0)))
+    # (lifted, as the physics block: the road's surface up to the joint, the deck's top past it, never over it, #579)
+    zj, _share = _at([road], np.c_[x, np.zeros_like(x)], lift=grading.ROAD_LIFT, decks=[deck])
+    assert np.allclose(zj, grading.ROAD_LIFT + np.minimum(10.0, 10.0 - 0.1 * (x - 100.0)))
+    assert (zj <= np.interp(x, deck[0][:, 0], deck[0][:, 2]) + 1e-9)[x >= 100.0].all()
 
 
 def test_past_its_end_a_road_s_ground_is_under_the_deck_it_goes_on_into_not_any_deck_over_the_point():
@@ -207,7 +210,8 @@ def test_past_its_end_a_road_s_ground_is_under_the_deck_it_goes_on_into_not_any_
     assert np.allclose(z, 10.0)
     z, _share = _at([road], [(102.0, 0.0)], decks=[wide])       # (and a deck the road does not go on into: none)
     assert np.isclose(z[0], 10.0)
-    fork = (np.c_[np.linspace(100.0, 123.0, 24), np.linspace(0.0, 6.0, 24), np.linspace(10.0, 8.0, 24)], 4.35)
+    fork = (np.c_[np.linspace(100.0, 123.0, 24), np.linspace(0.0, 6.0, 24),
+                  np.linspace(10.0, 8.0, 24) + grading.ROAD_LIFT], 4.35)
     z, _share = _at([road], [(102.0, 0.0)], decks=[own, fork])  # (two decks from its end: under the lower of the two)
     assert 9.8 < z[0] < 9.9
 
@@ -217,7 +221,7 @@ def test_a_road_s_end_line_is_its_own_whichever_side_of_it_a_point_s_round_off_f
     # back from the node, falling at 10 %. A wheel track's first point lies on that line, and by the round-off of its
     # coordinates it was the road's or past its end, 0.25 m lower)
     road = _plan(0.0, 10.0, 10.0)
-    deck = (np.c_[np.full(31, 100.0), np.linspace(-30.0, 0.0, 31), np.linspace(7.0, 10.0, 31)], 4.35)
+    deck = (np.c_[np.full(31, 100.0), np.linspace(-30.0, 0.0, 31), np.linspace(7.0, 10.0, 31) + grading.ROAD_LIFT], 4.35)
     z, _share = _at([road], [(100.0 - 1e-7, -2.5), (100.0, -2.5), (100.0 + 1e-7, -2.5), (100.5, -2.5)], decks=[deck])
     assert np.allclose(z[:3], 10.0)
     assert np.isclose(z[3], 9.75)
