@@ -951,9 +951,10 @@ def test_two_tracks_into_their_switch_lie_on_one_bed():
 
 
 def test_a_program_highs_presolve_broke_on_solves():
-    # (#497: Popoli's block (-3, -2), its least-cost program as the solve posed it, 47,462 columns: HiGHS's presolve took
-    # it to "Solve error" (Status 4) though it is feasible and solves in 2 s without it; solve.highs runs every program
-    # without presolve. Saved by agent de0f6896)
+    # (#497, #558: Popoli's block (-3, -2), its least-cost program as the solve poses it, 47,334 columns. Posed with 188
+    # rows twice (47,462 columns), HiGHS's presolve took it to "Solve error" (Status 4); each law posed once (#561), it
+    # solves with presolve, HiGHS's default, as solve.highs runs every program. Saved by agent de0f6896 from the eval's
+    # popoli_a25_tubes area, 2026-12-14)
     import os
     import scipy.sparse as sp
     d = np.load(os.path.join(os.path.dirname(__file__), "fixtures", "highs_popoli_block.npz"), allow_pickle=False)
@@ -961,6 +962,5 @@ def test_a_program_highs_presolve_broke_on_solves():
     E = sp.csr_matrix((d["eq_data"], d["eq_indices"], d["eq_indptr"]), shape=tuple(d["eq_shape"]))
     bounds = [(None if not np.isfinite(a) else float(a), None if not np.isfinite(b) else float(b))
               for a, b in zip(d["lo"], d["hi"])]
-    res = solve.highs(d["c"], A_ub=A, b_ub=d["b_ub"], A_eq=E, b_eq=d["b_eq"], bounds=bounds,
-                      options=dict(primal_feasibility_tolerance=solve.FACE_FEAS, dual_feasibility_tolerance=solve.FACE_FEAS))
+    res = solve.highs(d["c"], A_ub=A, b_ub=d["b_ub"], A_eq=E, b_eq=d["b_eq"], bounds=bounds)
     assert res.status == 0, res.message

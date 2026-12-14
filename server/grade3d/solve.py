@@ -66,8 +66,6 @@ GROUND_TIE = 1.0e-3         # per m of path and m off its terrain, of the load's
 RULE_GAP = 1.0e-7           # of the least cost: an answer costing at most this share more is of least cost (_least). HiGHS
                             # reaches the least cost to its tolerances, 1e-7 its default: nearer, the least-cost answer it
                             # gave would not hold itself
-FACE_FEAS = 1.0e-8          # HiGHS's primal and dual feasibility tolerance for the least-cost program, a tenth of its
-                            # default (#321: set for the price-held face _least replaced, #562; checked with presolve, #558)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS (scipy's linprog "highs") keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -98,12 +96,9 @@ def _highs_worker():
 def highs(*args, **kw):
     """scipy.optimize.linprog(*args, method="highs", **kw) on one of the process's HiGHS threads, waited for; the result
     also says the seconds it was queued (queued_s), its wall seconds (wall_s) and its thread's CPU seconds (cpu_s).
-    Without HiGHS's presolve, for every program: its presolve failed on programs that solve as they are (Popoli's block
-    (-3, -2), its least-cost program optimal in 2 s with presolve off and "Solve error", Status 4, with it on, whatever
-    row group or tiny coefficient was changed; Storrow's and Bowker's "Not Set" alike: found by agent de0f6896). One
-    setting for every solve, no retry; the solves take about 1.9 times as long (937 programs of the 33 sites: 1462 s
-    against 759 s)."""
-    kw["options"] = dict(kw.get("options") or {}, presolve=False)
+    With HiGHS's presolve, its default. Its failures at Popoli's block (-3, -2) ("Solve error", Status 4), Storrow and
+    Bowker ("Not Set") came of laws the solve posed twice, rows repeated, and #561 poses each once; the rule's program
+    holds no price (#562), so presolve, which changes the duals HiGHS returns, cannot change the answer (#558)."""
     with _HIGHS_LOCK:
         while len(_HIGHS_RUNNING) < HIGHS_THREADS:
             t = threading.Thread(target=_highs_worker, daemon=True, name="highs_%d" % len(_HIGHS_RUNNING))
@@ -521,8 +516,7 @@ def _solve(chains, couplings, why, names, what):
     c, A, b, A_eq, b_eq, bounds, _groups, n, lay = program(chains, couplings, why)
     if n == 0:
         return np.zeros(0), dict(status="Solved", rows=0)
-    res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds,
-                options=dict(primal_feasibility_tolerance=FACE_FEAS, dual_feasibility_tolerance=FACE_FEAS))
+    res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
     if res.status == 2:
         raise NotSolved("grade3d: %s has no answer: its laws and clearances cannot hold together with the map's joins "
                         "(%d paths, %d rows, LP %s; what contradicts: server/evals/block_conflict.py)" % (
@@ -545,9 +539,16 @@ def _least(res, c, A, b, A_eq, b_eq, bounds):
     whichever order, whichever of its duals HiGHS reaches (#562). Read off one dual (complementary slackness: each row
     whose price was not 0 held at its limit), it was read through tolerances: a price split between two rows the same
     moved Maillot's rule 3e-3 (#558), and a rounding's price on a slack row left the rule's program with no answer at
-    Compiegne's block (-9, -7) of region (520, 349) (#423)."""
-    A_ub = sp.vstack([A, sp.csr_matrix(np.asarray(c, np.float64)[None, :])], format="csr")
-    b_ub = np.r_[b, float(res.fun) + RULE_GAP * abs(float(res.fun))]
+    Compiegne's block (-9, -7) of region (520, 349) (#423).
+    The row is the cost over its largest coefficient, its right side alike: the same row, at the scale of a law's.
+    Written in the cost's own numbers, HiGHS's presolve took the rule's program to "Not Set" at its first iteration
+    (test_grade3d_outputs' scene: coefficients to 92, a right side of 0.06), at any slack up to a tenth of the cost;
+    over its largest coefficient it solves, with presolve or without, to one answer (#562)."""
+    cv = np.asarray(c, np.float64)
+    top = float(np.max(np.abs(cv))) if len(cv) else 0.0
+    top = top if top > 0.0 else 1.0
+    A_ub = sp.vstack([A, sp.csr_matrix(cv[None, :] / top)], format="csr")
+    b_ub = np.r_[b, (float(res.fun) + RULE_GAP * abs(float(res.fun))) / top]
     if A_eq is None:
         A_eq, b_eq = sp.csr_matrix((0, len(c))), np.zeros(0)
     return A_ub, b_ub, A_eq, b_eq, list(bounds)
