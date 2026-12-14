@@ -32,7 +32,7 @@ def _hill(xy):
 
 
 def _cubic(sm, z, t):
-    """The curve between the tube's end samples meeting the grades of the roads at its ends (solve._tube_line)."""
+    """The curve between the tube's end samples meeting the grades of the roads at its ends (solve._profile)."""
     s = sm.s[t]
     i0, i1 = np.flatnonzero(t)[[0, -1]]
     g0 = (z[i0] - z[i0 - 1]) / (sm.s[i0] - sm.s[i0 - 1])
@@ -41,6 +41,18 @@ def _cubic(sm, z, t):
     u = (s - s[0]) / L
     return ((2 * u ** 3 - 3 * u ** 2 + 1) * z[i0] + (u ** 3 - 2 * u ** 2 + u) * L * g0
             + (-2 * u ** 3 + 3 * u ** 2) * z[i1] + (u ** 3 - u ** 2) * L * g1)
+
+
+TRANSITION_M = 20.0     # m in from a portal: where the rule may spread the portal's bend (the coordinator, #562)
+
+
+def _load(chain, z):
+    """The drive-law load of a chain's heights z (solve's module docstring): per curve sample, its metres of path ell
+    times u^2, u = |grade change| R / ell the share of its curve law."""
+    R, ds = np.asarray(chain["R"], np.float64)[1:-1], np.asarray(chain["ds"], np.float64)
+    ell = (ds[:-1] + ds[1:]) / 2.0
+    u = np.abs(np.diff(np.diff(z) / ds)) * R / ell
+    return float((ell * u * u)[R > 0].sum())
 
 
 def _solved(ms):
@@ -124,5 +136,25 @@ def test_a_tube_between_ends_at_two_heights_follows_the_curve_meeting_their_grad
     pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm))))
     sol = solve.solve(pr)
     t = _of(net, sm, "t")
-    assert np.abs(sol.z[t] - _cubic(sm, sol.z, t)).max() < 0.1
+    z = sol.z
     assert sol.z[t].max() < max(sol.z[t][0], sol.z[t][-1]) + 0.5      # (not up towards the 30 m hill)
+    # (the rule spreads each portal's bend over the tube's first and last metres, where that drives smoother than one
+    # sample's kink: the coordinator on #562 and #412. Past those transitions the tube follows #412's curve between
+    # its ends, meeting their grades)
+    i = np.flatnonzero(t)
+    past = t & (sm.s >= sm.s[i[0]] + TRANSITION_M) & (sm.s <= sm.s[i[-1]] - TRANSITION_M)
+    assert np.abs(z[past] - _cubic(sm, z, past)).max() < 0.05
+    # (each transition's sample within its curve law)
+    c = pr.chains[0]
+    R, ds = np.asarray(c["R"], np.float64), np.asarray(c["ds"], np.float64)
+    assert len(c["t"]) == len(z)
+    dg = np.abs(np.diff(np.diff(z) / ds))
+    law = (ds[:-1] + ds[1:]) / 2.0 / np.where(R[1:-1] > 0, R[1:-1], np.inf)
+    near = np.zeros(len(z), bool)
+    near[(np.abs(sm.s - sm.s[i[0]]) <= TRANSITION_M) | (np.abs(sm.s - sm.s[i[-1]]) <= TRANSITION_M)] = True
+    assert (dg - law)[near[1:-1]].max() < 1e-6
+    # (its drive load no greater than the straight tube's between the approaches' ends, its bends one sample each)
+    straight = z.copy()
+    a, b = i[0] - 1, i[-1] + 1
+    straight[a:b + 1] = np.interp(sm.s[a:b + 1], sm.s[[a, b]], z[[a, b]])
+    assert _load(c, z) <= _load(c, straight) + 1e-9
