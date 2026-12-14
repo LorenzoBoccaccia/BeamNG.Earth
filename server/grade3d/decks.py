@@ -9,7 +9,8 @@ model that, the upper road is a deck over the tube instead, the ground under it 
   the terrain cannot hold the opening between them. The A23's residential street crosses Erzherzog-Karl-Strasse 5.9 m
   inside its tunnel: the mouth graded the ground to the floor 4 m in from the portal, under the street's half, and the
   street stood 0.5-2 m over its own ground, a 3.7 m step.
-- the cover over the tube's vault thinner than SOIL_M: the solve's upper less its lower less the clearance it needs.
+- the cover over the tube's vault thinner than SOIL_M, by more than a shortfall that is none (plan.TOL_M): the solve's
+  upper less its lower less the clearance it needs.
 One decision per crossing of an upper road over a tube, taken on the least cover over the clearance's reach. The deck
 spans the lower road's half width and CLEAR_PAD_M either side, across the angle, and its ends are square: at a skewed
 crossing an end whose acute corner lies beside the lower road where it is out of its tube is made longer, until the
@@ -121,7 +122,7 @@ def find(net, sm, pr, z, lo=None, hi=None):
 
 def spans(net, sm, pr, z, lo=None, hi=None):
     """{(path, fid): [(s_a, s_b)]} of find's decks, as arcs along the upper road's path (merged, in order)."""
-    from . import outputs
+    from . import outputs, plan
     spans = {}                  # (path, fid) -> [(s_a, s_b)]
     bands = None                # (_bands, made when an end is made longer)
     for pa, ia, pb, ib, lay in sm.crossings:
@@ -145,7 +146,10 @@ def spans(net, sm, pr, z, lo=None, hi=None):
         cover = min(cover, min(float(z[ou + j] - z[ol + il]) for j in ru)) - float(lay.need)
         portals = _to_portals(net, sm, pl, il)
         gap = min(portals) - float(mU.half) / sin
-        if gap >= MOUTH_M and cover >= SOIL_M:
+        # (the cover's shortfall read as plan reads one, plan.TOL_M: where the solve holds SOIL_M as its law, its answer
+        # lies on it to the last bits, and an exact comparison laid a deck or none by rounding: 2e-16 over, 2e-15 under,
+        # for one answer written in two scales of one row, #562)
+        if gap >= MOUTH_M and SOIL_M - cover <= plan.TOL_M:
             continue
         # (square ends: each end's acute corner, at the upper's half width or its wider core, lies |cos| r + |sin| w
         # along the lower road from the crossing, its way along it the end's times the sign of the cosine; where the
@@ -166,7 +170,6 @@ def spans(net, sm, pr, z, lo=None, hi=None):
                 far = _alone(bands, sm, pu, pl, float(mU.level), s0, side, (H + wide * cos) / sin, wide)
                 r[e] = max(r[e], far)
         spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - r[0], s0 + r[1]))
-    from . import plan
     for pu, _pl, sa, sb, iu in plan.approaches(net, sm, pr, z):     # (each crossing's approach: the module's doc)
         q = sm.xy[sm.of(pu)][iu]
         if lo is not None and (np.any(q < lo) or np.any(q >= hi)):
