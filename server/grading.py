@@ -1150,22 +1150,9 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             for ap_, c_, own_, other_, ids_, v_, ln_ in lines_:
                 if c_ == spec.cls and ln_ is not None:
                     zx = gap_apply(zx, q_, ap_, ln_, own_, other_, sid, ids_, v_)
-        # Curvature and its runoff need the joined-road context too. Computing
-        # banking on xy alone puts a partial curvature window at every map
-        # segment end, even where the longitudinal profile is continuous.
-        thr = (False, False)
-        if bank_through is not None and (ab[0] or ab[1]) and BANK_ON and spec.cls in BANK_DESIGN:
-            thr = (bool(ab[0] and bank_through(xy[0])), bool(ab[1] and bank_through(xy[-1])))
-        if ab[0] and not thr[0]:
-            bank_before = bank_before[:0]
-        if ab[1] and not thr[1]:
-            bank_after = bank_after[:0]
-        bank_xy = np.concatenate([bank_before, xy, bank_after])
-        p = _plan(xy, zx, spec, ab, (nb, na), step, bank_xy=bank_xy,
-                  bank_ext=(len(bank_before), len(bank_after)),
+        p = _plan(xy, zx, spec, ab, (nb, na), step, bank_before=bank_before, bank_after=bank_after,
                   banked=not (RING_LEVEL_ON and rings is not None and rings[j]), coarse=coarse,
-                  bank_abut=(ab[0] and not thr[0], ab[1] and not thr[1]) if thr != (False, False) else None,
-                  rough=None if rough is None else rough[j])
+                  through=bank_through, rough=None if rough is None else rough[j])
         # (road roughness, PR #639 by subformatdnb: off unless BNE_BUMPS > 0; cached plans keep whatever they were
         # planned with, so a change takes effect on places planned after it)
         out.append(bumps.apply(frame, p, spec, ab) if bumps.SCALE > 0 else p)
@@ -1547,11 +1534,10 @@ def plan_halves(spec):
     return paint / 2, width / 2 + shoulder(spec)
 
 
-def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_xy=None, bank_ext=None, banked=True,
-          coarse=False, bank_abut=None, rough=None):
+def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_before=None, bank_after=None,
+          banked=True, coarse=False, through=None, rough=None):
     """ext: (before, after), samples of z past the part's ends (plan_roads): smoothed with it, then dropped. step: m
-    between the samples. bank_xy: the matching extended geometry, trimmed after the curvature/runoff pass. banked
-    False: level across (a roundabout's ring)."""
+    between the samples. bank_before, bank_after, banked, through: the bank's context, part_bank's."""
     built = spec.kind in roadsmod.BUILT
     zs = smooth_profile(median_profile(z, step, profile_median(spec)), step,
                         profile_sigma(spec, coarse))[ext[0]:len(z) - ext[1]]
@@ -1595,17 +1581,42 @@ def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_
     plan.rank = grade_rank(spec)
     plan.max_wall = wall_max_h(spec)
     plan.steep = bool(getattr(spec, "mountain", False))
-    bext = ext if bank_ext is None else bank_ext
-    b = bank(xy if bank_xy is None else bank_xy, spec, abut if bank_abut is None else bank_abut, bext) \
-        if banked else None
+    b = part_bank(xy, spec, abut, bank_before, bank_after, banked, through)
     if b is not None:
-        if bank_xy is not None:
-            b = b[bext[0]:len(bank_xy) - bext[1]]
-        if not built:           # a dirt road's lean: level across where it meets another road (after the trim: the
-            sp = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(xy, np.float64)[:, :2], axis=0).T))]  # ramp
-            b = b * dirt_taper(sp, float(sp[-1]))                                      # was trimmed away with ext)
         plan.bank = b[keep]
     return plan
+
+
+def part_bank(xy, spec, abut=(False, False), before=None, after=None, banked=True, through=None):
+    """(n,) the cross slope (m per m toward its left) of a road part's samples xy (n, 2), or None (not banked): the
+    one bank of a part, the plan's (_plan) and the 3D solve's (Grader._shape_members, its junctions' one surface,
+    #559). before / after (k, 2): the road it goes on in past its start / end, from the end outward reversed for
+    before, as plan_roads' bank_side (the curvature and its runoff read the joined road: on xy alone a partial
+    curvature window sat at every map segment end); abut: its ends onto a bridge, faded level there (a deck is level
+    across) unless through(end (2,)) says the deck banks with it (BNE_ROADSHAPE=decks); banked False: level across (a
+    roundabout's ring, RING_LEVEL_ON)."""
+    if not banked:
+        return None
+    xy = np.asarray(xy, np.float64)[:, :2]
+    before = np.zeros((0, 2)) if before is None else np.asarray(before, np.float64)[:, :2]
+    after = np.zeros((0, 2)) if after is None else np.asarray(after, np.float64)[:, :2]
+    thr = (False, False)
+    if through is not None and (abut[0] or abut[1]) and BANK_ON and spec.cls in BANK_DESIGN:
+        thr = (bool(abut[0] and through(xy[0])), bool(abut[1] and through(xy[-1])))
+    ends = (bool(abut[0] and not thr[0]), bool(abut[1] and not thr[1]))
+    if ends[0]:
+        before = before[:0]
+    if ends[1]:
+        after = after[:0]
+    bxy = np.concatenate([before, xy, after])
+    b = bank(bxy, spec, ends, (len(before), len(after)))
+    if b is None:
+        return None
+    b = b[len(before):len(bxy) - len(after)]
+    if spec.kind not in roadsmod.BUILT:     # (a dirt road's lean: level across where it meets another road, after the
+        sp = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]     # trim: the ramp went with the context)
+        b = b * dirt_taper(sp, float(sp[-1]))
+    return b
 
 
 # Banked curves (the user, 2026-10-27: "improve how roads generate"; BeamNG's Hero Road editor banks its curves, our
@@ -1621,7 +1632,7 @@ BANK_LINK = (60.0, 0.16)                                              # their sl
 # Sparse motorway map lines are straight chords, often ~100 m between vertices: a 12 m stencil saw each chord as level
 # and each corner as a tight bend, 8 % bank pulses (I-80, 41.41135, -105.83960; Discord 2026-10-28 and PR #410). The
 # curvature is the road's mean turning over this far either side (earthfast.bank_profile), its context the joined
-# roads' too (plan_roads bank_xy), then smoothed.
+# roads' too (part_bank's before / after), then smoothed.
 BANK_STENCIL_M = 100.0      # 200 m baseline
 BANK_RUNOFF_M = 100.0       # full 8 % transition at <= 0.08 / 100 m away from ends
 BANK_FADE_M = 100.0         # smoothstep to level at a bridge / loose end; no deck-height changes

@@ -191,8 +191,8 @@ class GradingTest(unittest.TestCase):
                                      oneway=True, mountain=False, street=None, urban=False)
         part, deck = xy[:80], xy[79:]           # (the deck: plan_roads' extension past the abutment end)
         faded = grading._plan(part, z[:80], spec, abut=(False, True))
-        kept = grading._plan(part, z[:80], spec, abut=(False, True), bank_xy=np.r_[part, deck[1:]],
-                             bank_ext=(0, len(deck) - 1), bank_abut=(False, False))
+        kept = grading._plan(part, z[:80], spec, abut=(False, True), bank_after=deck[1:],
+                             through=lambda end: True)
         self.assertEqual(float(faded.bank[-1]), 0.0)
         self.assertGreater(abs(float(kept.bank[-1])), 0.01)
 
