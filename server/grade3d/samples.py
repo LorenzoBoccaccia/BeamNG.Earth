@@ -29,14 +29,16 @@ MIN_GAP = 0.25              # of the step: a sample moved to an event keeps this
 @dataclass
 class Samples:
     """xy (N, 2) of every path's samples, path after path; off (P + 1,): path p's are off[p]:off[p + 1]; s (N,) each one's
-    arc length on its path; h (P,) each path's step; member (N,) the member each is on; joins [(path a, sample a, path b,
-    sample b)] (the sample indices within their paths); crossings [(path a, sample a, path b, sample b, Layer)];
-    volumes [(path a, sample a, path b, sample b, Layer)]: where two paths' volumes at two levels intersect (volumes)."""
+    arc length on its path; h (P,) each path's step; member (N,) the member each is on; bank (N,) the cross slope there
+    (m per m toward its path's left: banks); joins [(path a, sample a, path b, sample b)] (the sample indices within
+    their paths); crossings [(path a, sample a, path b, sample b, Layer)]; volumes [(path a, sample a, path b, sample b,
+    Layer)]: where two paths' volumes at two levels intersect (volumes)."""
     xy: np.ndarray
     off: np.ndarray
     s: np.ndarray
     h: np.ndarray
     member: np.ndarray
+    bank: np.ndarray
     joins: list
     crossings: list
     volumes: list = field(default_factory=list)
@@ -148,12 +150,35 @@ def sample(network, layers=()):
     for x in layers:
         crossings.append(locate(network, ss, x.a, x.sa) + locate(network, ss, x.b, x.sb) + (x,))
     cat = (lambda v, w: np.concatenate(v) if v else np.zeros(w))
-    sm = Samples(cat(xys, (0, 2)).reshape(-1, 2), np.asarray(off, np.int64), cat(ss, 0), h,
-                 cat(mems, 0).astype(np.int64), joins, crossings)
+    xy, mem, off = cat(xys, (0, 2)).reshape(-1, 2), cat(mems, 0).astype(np.int64), np.asarray(off, np.int64)
+    sm = Samples(xy, off, cat(ss, 0), h, mem, banks(network, xy, off, mem), joins, crossings)
     from . import layers as _layers
     sm.volumes = volumes(network, sm, _layers.Reach(network))
     sm.shared = shared_ground(network, sm)
     return sm
+
+
+def banks(network, xy, off, member):
+    """(N,) the cross slope at each sample xy (N, 2) (paths' off, member (N,): Samples'), m per m toward its path's
+    left: its member's bank (Member.bank) at its nearest plan sample, its sign by the way the path runs along it; 0 on a
+    member level across. Read by place: a member's line is cut and fused here (network) and its bank stays its part's."""
+    from scipy.spatial import cKDTree
+    out = np.zeros(len(xy))
+    tang = np.zeros_like(xy)            # (each sample's direction along its path)
+    for p in range(len(off) - 1):
+        q = xy[off[p]:off[p + 1]]
+        if len(q) >= 2:
+            tang[off[p]:off[p + 1]] = np.gradient(q, axis=0)
+    for i in np.unique(member).tolist():
+        bk = network.members[i].bank
+        if bk is None or len(bk[0]) < 2:
+            continue
+        sel = np.flatnonzero(member == i)
+        bxy, b = np.asarray(bk[0], np.float64), np.asarray(bk[1], np.float64)
+        k = cKDTree(bxy).query(xy[sel])[1]
+        bt = np.gradient(bxy, axis=0)[k]
+        out[sel] = b[k] * np.where(np.einsum("ij,ij->i", bt, tang[sel]) >= 0.0, 1.0, -1.0)
+    return out
 
 
 def _foot(sm, pid, a, b):

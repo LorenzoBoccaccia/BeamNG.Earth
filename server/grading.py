@@ -1004,6 +1004,22 @@ def _normals(xy):
     return np.stack([-d[:, 1] / ln, d[:, 0] / ln], axis=1)
 
 
+def part_step(line):
+    """The step of a part's plan along its line (k, 2) in the frame: an even one, PROFILE_STEP or a little under, so
+    the samples end on both ends (a short last step made the smoothing lean at that end, and the parts of a road met
+    0.2 m apart on a 20 % grade)."""
+    length = float(dnp.hypot(*np.diff(line, axis=0).T).sum()) if len(line) >= 2 else 0.0
+    return length / max(1, math.ceil(length / PROFILE_STEP - 1e-9)) * (1.0 + 1e-9) if length > 0 else PROFILE_STEP
+
+
+def bank_context(out, step):
+    """part_bank's before or after of a part's end: the line (k, 2) the road goes on in from that end outward
+    (Grader._extensions; None: none) at the part's step, its first point (the part's own end) left out."""
+    if out is None or len(out) < 2:
+        return np.zeros((0, 2))
+    return resample(np.asarray(out, np.float64), step)[0][1:]
+
+
 def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, coarse=False, obs=None, decks=None,
                rings=None, mouth=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None):
     """The plans of many (lonlat, spec) parts with one elev call (its cost is per call); abut: per part (start, end)
@@ -1038,22 +1054,18 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
         m = len(lonlat)
         line = np.stack([E[k:k + m], N[k:k + m]], axis=1)
         k += m
-        # (an even step, PROFILE_STEP or a little under, so the samples end on both ends: a short last step made the
-        # smoothing lean at that end, and the parts of a road met 0.2 m apart on a 20 % grade)
-        length = float(dnp.hypot(*np.diff(line, axis=0).T).sum()) if m >= 2 else 0.0
-        step = length / max(1, math.ceil(length / PROFILE_STEP - 1e-9)) * (1.0 + 1e-9) if length > 0 else PROFILE_STEP
+        step = part_step(line)
         xy, _ = resample(line, step)
         if len(xy) < 2:
             prof.append(None)
             continue
         side, bank_side, onto = [], [], []
         for out in (ext[j] if ext is not None else (None, None)):
+            bank_side.append(bank_context(out, step))
             if out is None or len(out) < 2:
                 side.append(np.zeros((0, 2)))
-                bank_side.append(np.zeros((0, 2)))
                 onto.append(False)
             else:                       # (from the node outward; the node is the part's own end sample)
-                bank_side.append(resample(np.asarray(out, np.float64), step)[0][1:])
                 # Extra bank geometry must not change longitudinal DEM sampling
                 # or the bridge solver's established approach/underpass profiles.
                 reach = 3.0 * profile_sigma(spec, coarse) + PROFILE_STEP
@@ -1689,12 +1701,20 @@ def dirt_bank(xy, spec, ext=(0, 0), step=PROFILE_STEP):
     return out
 
 
+def banks(spec):
+    """Whether a road of spec may bank at all (bank: a built motorway's or trunk's curve, BANK_ON; a worn dirt road's
+    lean, DIRT_BANK_M): every other road's bank is None whatever its line."""
+    if spec.kind not in roadsmod.BUILT:
+        return DIRT_BANK_M > 0.0
+    return BANK_ON and spec.cls in BANK_DESIGN
+
+
 def bank(xy, spec, abut=(False, False), ext=(0, 0)):
     """(n,) the cross slope of a road part's centreline xy (n, 2) (m per m toward its left), or None (not banked)."""
+    if not banks(spec) or len(xy) < 3:
+        return None
     if spec.kind not in roadsmod.BUILT:
         return dirt_bank(xy, spec, ext)
-    if not BANK_ON or spec.cls not in BANK_DESIGN or len(xy) < 3:
-        return None
     v, f = BANK_LINK if getattr(spec, "link", False) else BANK_DESIGN[spec.cls]
     r_min = v * v / (127.0 * (BANK_E_MAX + f))
     import fast
@@ -3646,15 +3666,17 @@ class _Planner:
         # climbed onto its level-2 deck at a motorway's 934 m curves and 6.5 %, not a link's 278 m and 10 %, and its
         # block had no answer)
         gl = c.get("ground_link") or [False] * len(c["ground"])
-        for (line, half, cls), gid, kmh, lk, lane, core, paint in zip(c["ground"], c.get("ground_ids", []), gk, gl,
-                                                                       c["ground_lane"], c["ground_core"],
-                                                                       c["ground_paint"]):
+        banked = self._part_banks(list(zip(c["ground_ll"], c["ground_spec"])), [g[0] for g in c["ground_ids"]],
+                                  c["ground_ring"])
+        for (line, half, cls), gid, kmh, lk, lane, core, paint, bk in zip(c["ground"], c.get("ground_ids", []), gk, gl,
+                                                                           c["ground_lane"], c["ground_core"],
+                                                                           c["ground_paint"], banked):
             line = np.asarray(line, np.float64)[:, :2]
             ids, at = _piece_nodes(nodes, gid[0], line)
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
                                    _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core),
-                                   park=roadsmod.car_park_road(line, lims), paint=float(paint)))
+                                   park=roadsmod.car_park_road(line, lims), paint=float(paint), bank=bk))
         nb = len(c["bridges"])
         for line, cls, fid, lv, h, kmh, lane in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
                                                     c.get("bridge_ids", [None] * nb),
@@ -3695,6 +3717,58 @@ class _Planner:
             if len(memo) > 256:
                 memo.clear()
             memo[mk] = out
+        return out
+
+    def _part_banks(self, parts, ids, rings):
+        """Per ground part [(lon/lat ring, spec)] (ids: their features'; rings: per part, a mapped roundabout's ring):
+        (xy (m, 2) its plan's samples in the frame, their bank (m,)) or None (not banked): part_bank over them
+        (part_step) with the context plan_roads reads at its ends (the road it goes on in, _extensions; its ends onto a
+        bridge, _abut_ends; the deck it banks through, _deck_end_simple). The 3D solve's members' (_shape_members): two
+        overlapping carriageways' one surface leans as the build banks them (#559). A member is its whole part, a plan
+        the piece of it near its cell (_near_cell)."""
+        out = [None] * len(parts)
+        want = [j for j, (_ll, sp) in enumerate(parts) if banks(sp) and not (RING_LEVEL_ON and rings[j])]
+        if not want:
+            return out
+        sub = [(np.asarray(parts[j][0], np.float64), parts[j][1]) for j in want]
+        rs = [np.asarray(r, np.float64) for r, _sp in parts]
+        ll = np.concatenate(rs)
+        e, n_, _ = self.frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+        lines = np.split(np.stack([np.asarray(e, np.float64), np.asarray(n_, np.float64)], axis=1),
+                         np.cumsum([len(r) for r in rs])[:-1])
+        ext = None
+        try:                            # (as plan_roads' caller: each part alone rather than no grading)
+            ext = self._extensions(sub, [ids[j] for j in want])
+        except Exception as e_:
+            _caught(e_)
+            log.debug("grading: bank context: %s: %s", type(e_).__name__, e_)
+        abut = np.zeros((len(parts), 2), bool)      # (every part's ends: a stub's far end tells an abutment, _abut_ends)
+        if ABUT_FILL_ON:
+            pe = np.array([[q[0], q[-1]] for q in lines], np.float64).reshape(-1, 2)
+            la, lo, _ = self.frame.enu_to_geodetic(pe[:, 0], pe[:, 1], 0.0)
+            by = {}
+            for i, home in enumerate(mapcells.cells_of(np.asarray(la, np.float64), np.asarray(lo, np.float64))):
+                by.setdefault(home, []).append(i)
+            flat = np.zeros(len(pe), bool)
+            try:                        # (as plan_roads' caller: no fills rather than no grading)
+                for home, idx in by.items():
+                    ok = np.zeros(len(pe), bool)
+                    ok[idx] = True
+                    flat[idx] = self._abut_ends(home, pe, ok)[idx]
+                abut = flat.reshape(-1, 2)
+            except Exception as e_:
+                _caught(e_)
+                log.debug("grading: bank abutments: %s: %s", type(e_).__name__, e_)
+        through = self._deck_end_simple if roadshape.DECKS else None
+        for n, j in enumerate(want):
+            step = part_step(lines[j])
+            xy, _s = resample(lines[j], step)
+            if len(xy) < 2:
+                continue
+            before, after = (bank_context(o, step) for o in (ext[n] if ext is not None else (None, None)))
+            b = part_bank(xy, sub[n][1], tuple(bool(v) for v in abut[j]), before[::-1], after, True, through)
+            if b is not None:
+                out[j] = (np.asarray(xy, np.float64)[:, :2], b)
         return out
 
     def _shape_tunnels(self, k):
@@ -4311,7 +4385,7 @@ class _Planner:
                         kk = (fid, kind, j)
                         lv = float(blv[n]) if kind == "bridge" and n < len(blv) else 0.0
                         if len(ring) >= 2 and (kk not in parts or len(ring) > len(parts[kk][0])):
-                            parts[kk] = (ring, sp, lv)
+                            parts[kk] = (ring, sp, lv, kind == "ground" and roadsmod.is_ring(f, i))
             ts = roadsmod.tunnel_specs(f)
             for i in range(len(f)):
                 if ts[i] is None:
@@ -4355,11 +4429,12 @@ class _Planner:
         gkmh, bkmh = [], []             # (per ground part / bridge: its speed limit, km/h or None)
         items = sorted(parts.items())
         if items:               # (the frame's conversion once for every part: it is per call)
-            allr = np.concatenate([ring for _k, (ring, _sp, _lv) in items])
+            allr = np.concatenate([ring for _k, (ring, *_r) in items])
             ae, an, _ = self.frame.geodetic_to_enu(allr[:, 1], allr[:, 0], 0.0)
             axy = np.stack([np.asarray(ae, np.float64), np.asarray(an, np.float64)], axis=1)
         k0 = 0
-        for (fid, kind, j), (ring, sp, lv) in items:
+        ground_ll, ground_spec, ground_ring = [], [], []     # (per ground part: its lon / lat ring, spec, mapped
+        for (fid, kind, j), (ring, sp, lv, isring) in items:     # roundabout's ring: its bank, _part_banks)
             line = axy[k0:k0 + len(ring)]
             k0 += len(ring)
             if kind == "bridge":
@@ -4384,6 +4459,9 @@ class _Planner:
                 ground_core.append(core)
                 ground_paint.append(paint)
                 gkmh.append(getattr(sp, "kmh", None))
+                ground_ll.append(ring)
+                ground_spec.append(sp)
+                ground_ring.append(bool(isring))
         rail_xy, rail_gxy = [], []
         if rail or rail_g:
             allr = np.concatenate(rail + rail_g)
@@ -4424,6 +4502,7 @@ class _Planner:
                 "bridge_half": bhalf, "bridge_lane": blane, "ground": ground_l, "ground_ids": ground_ids,
                 "ground_link": ground_link,
                 "ground_lane": ground_lane, "ground_core": ground_core, "ground_paint": ground_paint,
+                "ground_ll": ground_ll, "ground_spec": ground_spec, "ground_ring": ground_ring,
                 "ground_kmh": gkmh, "bridge_kmh": bkmh,
                 "end_of": end_of, "span_bridges": span_xy,
                 "ends": np.asarray(ends, np.float64).reshape(-1, 2), "rail_bridges": rail_xy, "rail_ground": rail_gxy,

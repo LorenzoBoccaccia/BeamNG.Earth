@@ -146,9 +146,13 @@ class _Cell:
         self.lock = threading.RLock()
 
     def _cell_enu(self, _k):
-        return {"ground": [], "ground_lane": [], "ground_core": [], "ground_paint": [], "bridges": [], "bridge_lane": [],
+        return {"ground": [], "ground_lane": [], "ground_core": [], "ground_paint": [], "ground_ids": [],
+                "ground_ll": [], "ground_spec": [], "ground_ring": [], "bridges": [], "bridge_lane": [],
                 "rail_ground": [_line(0, 0, 100, 0)], "rail_ground_ids": ["t1"],
                 "rail_bridges": [_line(100, 0, 200, 0)], "rail_bridge_ids": ["t1"], "rail_bridge_levels": [1.0]}
+
+    def _part_banks(self, parts, _ids, _rings):     # (level across: the bank's context is the planner's)
+        return [None] * len(parts)
 
     def _cell_nodes(self, _k):
         line = _line(0, 0, 200, 0)
@@ -175,7 +179,8 @@ class _LinkCell(_Cell):
     def _cell_enu(self, _k):
         return {"ground": [(_line(0, 0, 100, 0), 5.0, "motorway"), (_line(0, 10, 100, 10), 3.0, "motorway")],
                 "ground_ids": [("m", 0, 1.0, 1.0), ("l", 0, 1.0, 1.0)], "ground_link": [False, True],
-                "ground_lane": [4.0, 2.0], "ground_core": [5.0, 3.0], "ground_paint": [4.0, 2.0], "bridges": [],
+                "ground_lane": [4.0, 2.0], "ground_core": [5.0, 3.0], "ground_paint": [4.0, 2.0],
+                "ground_ll": [None, None], "ground_spec": [None, None], "ground_ring": [False, False], "bridges": [],
                 "bridge_lane": []}
 
     def _cell_nodes(self, _k):

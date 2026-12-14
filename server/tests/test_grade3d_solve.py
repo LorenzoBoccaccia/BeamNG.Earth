@@ -600,11 +600,37 @@ def test_a_sample_past_the_other_road_s_end_leans_the_junction_s_grade_over_its_
     for c in past:
         assert samples.past_end(sm, c[0], c[1], c[2], c[3], c[6])
         assert abs(c[5] - (problem.SHARED_EPS_M + problem.JUNCTION_GRADE * _row_d(sm, c))) < 1e-6, c
+        assert c[7] == (-c[5], c[5]), c             # (no bank past an end: no carriageway goes on there)
+
+
+def test_overlapping_carriageways_banked_as_the_build_banks_them_keep_their_banked_ground():
+    # (#559: the build tilts a banked road across its carriageway (grading.lane_surface), so where two overlap the one
+    # surface between them leans between their two banks. A motorway's two carriageways 3.5 m apart on its 8 % banked
+    # ground, held level across within SHARED_EPS_M of each other, were both taken 0.1 m or more off their ground)
+    plane = lambda xy: 10.0 + 0.08 * np.asarray(xy, np.float64)[:, 1]     # (8 % up to the left of the way they run)
+    lines = {"a": _line(-200, 0, 200, 0, 81), "b": _line(-200, 3.5, 200, 3.5, 81)}     # (each beside the other)
+    ms = [_m(k, q)._replace(bank=(q, np.full(len(q), 0.08))) for k, q in lines.items()]
+    net, sm, _lw, pr, sol, got = _run(ms, plane)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    rows = _ground_rows(pr)
+    assert rows
+    for c in rows:                  # (b's surface 0.28 m over a's line whichever road's bank is carried to the other)
+        lo, hi = c[7]
+        lean = 0.08 * 3.5 * (1.0 if int(sm.member[sm.of(c[0])][c[1]]) == [str(m.key) for m in net.members].index("b")
+                             else -1.0)
+        assert abs((lo + hi) / 2.0 - lean) < 1e-6 and abs((hi - lo) / 2.0 - c[5]) < 1e-6, c
+    for k, q in lines.items():
+        p = net.at[[str(m.key) for m in net.members].index(k)][0]
+        assert np.abs(sol.z[sm.of(p)] - plane(sm.xy[sm.of(p)])).max() < 0.01, k
+    level = [m._replace(bank=None) for m in ms]
+    *_r, before = _run(level, plane)
+    assert before["moved_max"] > 0.1, before          # (level across, as before #559)
 
 
 def _row_d(sm, c):
     """m between a junction ground row's sample and the other line's place it is held to."""
-    pa, ia, pb, jb, _k, _v, t = c
+    pa, ia, pb, jb, _k, _v, t, _band = c
     xa, xb = sm.xy[sm.of(pa)], sm.xy[sm.of(pb)]
     q = xb[jb] + t * (xb[min(jb + 1, len(xb) - 1)] - xb[jb])
     return float(np.hypot(*(xa[ia] - q)))
@@ -688,9 +714,9 @@ def test_a_deck_s_end_is_one_surface_with_a_road_on_the_ground_joined_there_wher
     rows = [c for c in _ground_rows(pr) if net.members[sm.member[sm.of(c[0])][c[1]]].kind == "deck"]
     assert rows and all(str(net.members[sm.member[sm.of(c[2])][c[3]]].key) == "link" for c in rows)
     d, link = sm.of(net.at[key.index("d")][0]), sm.of(net.at[key.index("link")][0])
-    for pa, ia, pb, jb, _k, lim, t in rows:
+    for pa, ia, pb, jb, _k, lim, t, band in rows:
         za, zb = sol.z[sm.of(pa)][ia], (1.0 - t) * sol.z[sm.of(pb)][jb] + t * sol.z[sm.of(pb)][jb + 1]
-        assert abs(za - zb) <= lim + 1e-6, (ia, za, zb)
+        assert band == (-lim, lim) and abs(za - zb) <= lim + 1e-6, (ia, za, zb)     # (a deck and a link level across)
     xs = [float(sm.xy[sm.of(c[0])][c[1]][0]) for c in rows]
     assert min(xs) > -34.0      # (only where the link's carriageway is over the slab: its line 8 m off, 2 x 4 m, by x -33)
 
@@ -723,7 +749,7 @@ def test_the_junction_s_ground_gives_way_to_a_clearance_it_contradicts():
           _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
     _net, _sm, _lw, pr = _pose(ms)
     pu, iu, pl, il = next(c[:4] for c in pr.couplings if c[4] == "ge")
-    pr.couplings.append((pu, iu, pl, il, "lean", 0.0, 0.0))
+    pr.couplings.append((pu, iu, pl, il, "lean", 0.0, 0.0, (0.0, 0.0)))
     pr.why.append(("ground", 0))
     sol = solve.solve(pr)
     assert sol.diagnostics["soft"]["ge"] < 1e-6 and sol.diagnostics["soft"]["lean"] > 4.0, sol.diagnostics
@@ -735,7 +761,7 @@ def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
     _net, sm, _lw, pr, whole, _got = _run(_slip_road(), _hillside)
     bl = solve.blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0)
     lean = [c for b in bl for c in b.couplings if c[4] == "lean"]
-    assert lean and all(len(c) == 7 for c in lean)
+    assert lean and all(len(c) == 8 for c in lean)
     for b in bl:
         for pa, ia, pb, jb, kind, *_r in b.couplings:
             if kind == "lean":

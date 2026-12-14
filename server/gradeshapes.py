@@ -100,8 +100,8 @@ RAILS = ("rail", "rail_deck")
 # steepest road the laws allow (gradelaw: a link in a village, 17 %), a track's grade is railways.GRADE: so a track costs
 # that ratio times a road's dip to move, the least it can cost, and it moves only where nothing cheaper closes the conflict.
 
-Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park paint",
-                    defaults=(None, False, None, None, None, False, None))
+Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park paint bank",
+                    defaults=(None, False, None, None, None, False, None, None))
 # key: hashable, unique, the same from every cell; line (k, 2) frame ENU; kind: "ground", "deck", "tunnel", "rail",
 # "rail_deck"; cls: road class ("rail" for track); kmh: speed limit or None; level: the map's level (OSM's layer) of a
 # deck or a rail deck, 0 on the ground (_over: the order of two crossing members of one kind); half: half
@@ -118,7 +118,11 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # park with storeys), held to a car park's laws (CAR_PARK_CURVE_M, CAR_PARK_SLAB_M); paint: the half width of the
 # carriageway the build lays (grading.plan_halves' road_half, grading.lane_surface's one surface; a deck's slab, its
 # half), where two carriageways overlap one surface in the solve as in the build (grade3d.samples.shared_ground, #559:
-# Südtiroler's link, widened by #530, over a deck's slab the solve read by its travel lanes alone); None: lane (a track)
+# Südtiroler's link, widened by #530, over a deck's slab the solve read by its travel lanes alone); None: lane (a track);
+# bank: (xy (m, 2) its plan's samples, the cross slope at each (m,), m per m toward the left of the way they run) as
+# the build banks it (grading.part_bank over its whole part, Grader._part_banks), or None: level across (a deck, a
+# tunnel, a track, an unbanked road); read by place (grade3d.samples), so a copy fused or a stretch cut (network) reads
+# it alike; two overlapping carriageways' one surface leans with it (grade3d.problem.shared, #559)
 
 # a car park's (roads.CAR_PARK_CURVE_M, CAR_PARK_SLAB_M; grading sets them from there): the tightest vertical curve of its
 # roads, and the structure under its storey (its floor slab)

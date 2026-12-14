@@ -410,15 +410,16 @@ def program(chains, couplings, why):
         rows.add([ab[g, 0], ab[g, 1], slack(len(within), SOFT_RANK["within"])], [-1.0, 1.0, -1.0], lim,
                  [why[k] for k in within])
     if lean:
-        # (|z_a - ((1 - t) z_j + t z_j+1)| <= its value: the junctions' ground, problem.shared)
+        # (lo <= z_a - ((1 - t) z_j + t z_j+1) <= hi: the junctions' ground, problem.shared)
         g = np.asarray(lean)
         tt = np.array([float(couplings[k][6]) for k in lean])
         j0 = ab[g, 1]
         j1 = j0 + (tt > 0)
-        allow = np.array([float(couplings[k][5]) for k in lean])
+        lo = np.array([float(couplings[k][7][0]) for k in lean])
+        hi = np.array([float(couplings[k][7][1]) for k in lean])
         grp = [why[k] for k in lean]
-        rows.add([ab[g, 0], j0, j1, slack(len(lean), SOFT_RANK["lean"])], [1.0, -(1.0 - tt), -tt, -1.0], allow, grp)
-        rows.add([ab[g, 0], j0, j1, slack(len(lean), SOFT_RANK["lean"])], [-1.0, 1.0 - tt, tt, -1.0], allow, grp)
+        rows.add([ab[g, 0], j0, j1, slack(len(lean), SOFT_RANK["lean"])], [1.0, -(1.0 - tt), -tt, -1.0], hi, grp)
+        rows.add([ab[g, 0], j0, j1, slack(len(lean), SOFT_RANK["lean"])], [-1.0, 1.0 - tt, tt, -1.0], -lo, grp)
     ncol = S0 + len(soft)
     A, b = rows.matrix(ncol)
     A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
@@ -763,7 +764,7 @@ def measure(problem, z):
         if c[4] == "eq":
             gap = max(gap, abs(v - c[5]))
         elif c[4] == "lean":
-            lean = max(lean, abs(v) - c[5])
+            lean = max(lean, c[7][0] - v, v - c[7][1])
         elif what == "clear":
             s = max(0.0, c[5] - v)
             short = max(short, s)

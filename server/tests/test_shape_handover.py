@@ -59,6 +59,32 @@ class DeckUnderRoadIdTest(unittest.TestCase):
             cls.net = g3network.build(g3region.members_in(cls.pl, *box), linenet.Network(), box)
             cls.layers = g3layers.order(cls.net)
 
+    def test_a_banked_part_s_member_banks_as_its_plan(self):
+        # (#559: one bank a part, grading.part_bank: the plan's, which the build lays across its carriageway, and the
+        # 3D solve's member's, which the junctions' one surface between two carriageways leans by)
+        from scipy.spatial import cKDTree
+        with unittest.mock.patch.object(revisit, "ON", False), \
+                unittest.mock.patch.object(grading, "SHAPES_ON", True):
+            plans = self.pl.plans(np.array([AT[0]]), np.array([AT[1]]), roads_only=True)
+            members = self.pl._shape_members(self.home)
+        banks = {}
+        for m in members:
+            if m.kind == "ground" and m.bank is not None:
+                banks.setdefault(grading.road_id(str(m.key[0])), []).append(m.bank)
+        seen = 0
+        for p in plans:
+            b = getattr(p, "bank", None)
+            if b is None or p.rid not in banks:
+                continue
+            for bxy, bb in banks[p.rid]:
+                if np.hypot(*(bxy[[0, -1]] - p.xy[[0, -1], :2]).T).max() > 0.05:
+                    continue            # (another part of the road, or a piece of it near another cell)
+                d, k = cKDTree(bxy).query(p.xy[:, :2])
+                self.assertLess(float(d.max()), 0.05)
+                np.testing.assert_allclose(bb[k], b, atol=1e-9)
+                seen += 1
+        self.assertGreater(seen, 0, "a banked part planned whole near the streets (the A25's)")
+
     def test_the_road_id_finds_its_sections_solve(self):
         self.assertEqual(sorted(self.lines), sorted(DECKS))
         for f, line in self.lines.items():

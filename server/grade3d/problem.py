@@ -41,8 +41,9 @@ JUNCTION_GRADE = 0.04       # the lean of a junction's ground between two of its
 @dataclass
 class Problem:
     """chains: [dict] one per path (laws.chain); couplings: [(chain a, sample i, chain b, sample j, kind, value)], kind
-    "eq" (z_a = z_b) or "ge" (z_a - z_b >= value), or (chain a, sample i, chain b, sample j, "lean", value, t):
-    |z_a - z_b's between its samples j and j + 1 at t of the way| is at most value (the junctions' ground); why:
+    "eq" (z_a = z_b) or "ge" (z_a - z_b >= value), or (chain a, sample i, chain b, sample j, "lean", value, t, (lo,
+    hi)): z_a - z_b's between its samples j and j + 1 at t of the way is within lo..hi, value wider than the lean
+    between the two roads' banks (the junctions' ground); why:
     [(what, index)] one per coupling: ("join", k) of samples.joins, ("clear", k) of samples.crossings, ("clear",
     ("volume", a, b)) of samples.volumes' members a and b, ("ground", stretch) of samples.shared (the two roads'
     stretch: one group); names: one per path, what it is made of (a contradiction is named by them)."""
@@ -331,16 +332,39 @@ def shared(network, samples, couplings, laws):
             alone[c] = {pa: [m for m in marks.get(pa, ()) if (m[1], m[2]) in mine - theirs],
                         pb: [m for m in marks.get(pb, ()) if (m[1], m[2]) in theirs - mine]}
 
+    def left(p, i, j):
+        # (path p's unit normal to its left along its samples i to j)
+        sl = samples.of(p)
+        n = sl.stop - sl.start
+        v = samples.xy[sl.start + min(max(j, 0), n - 1)] - samples.xy[sl.start + min(max(i, 0), n - 1)]
+        return np.array([-v[1], v[0]]) / max(float(np.hypot(*v)), 1e-9)
+
     def lean_of(pa, ia, pb, jb, t, d):
-        # (one surface where their carriageways overlap; past it, the junction's grade over the ground between them. A
-        # sample past the other line's end is out along one pavement from that end: the junction's grade over the whole
-        # distance, one pavement leaning JUNCTION_GRADE at most every way (#321; the coordinator on #559: Maillot's trunk
-        # 0de1ee05 held flat with itself 9.8 m on, through the link 06600d5d joined to it, against its drive law))
+        # (allow, (lo, hi)): the band of z_a - z_b. One surface where their carriageways overlap; past it, the
+        # junction's grade over the ground between them. A sample past the other line's end is out along one pavement
+        # from that end: the junction's grade over the whole distance, one pavement leaning JUNCTION_GRADE at most every
+        # way (#321; the coordinator on #559: Maillot's trunk 0de1ee05 held flat with itself 9.8 m on, through the link
+        # 06600d5d joined to it, against its drive law), and no bank: no carriageway goes on there
         if _samples.past_end(samples, pa, ia, pb, jb, t):
-            return SHARED_EPS_M + JUNCTION_GRADE * d
+            allow = SHARED_EPS_M + JUNCTION_GRADE * d
+            return allow, (-allow, allow)
         la = float(_samples.paint(network.members[samples.member[samples.of(pa)][ia]]))
         lb = float(_samples.paint(network.members[samples.member[samples.of(pb)][jb]]))
-        return SHARED_EPS_M + JUNCTION_GRADE * max(d - la - lb, 0.0)
+        allow = SHARED_EPS_M + JUNCTION_GRADE * max(d - la - lb, 0.0)
+        # (each road banked as the build banks it, #559: between a's crossfall carried on to b's line and b's carried on
+        # to a's, the surface drawn between them leans across between two legal banks. Held level across, two
+        # carriageways 3.5 m apart on an 8 % bank were held within 0.05 m where the build lays them 0.28 m apart)
+        sa, sb = samples.of(pa), samples.of(pb)
+        nb = sb.stop - sb.start
+        j1 = min(jb + 1, nb - 1)
+        qa = samples.xy[sa.start + ia]
+        foot = (1.0 - t) * samples.xy[sb.start + jb] + t * samples.xy[sb.start + j1]
+        bank_a = float(samples.bank[sa.start + ia])
+        bank_b = float((1.0 - t) * samples.bank[sb.start + jb] + t * samples.bank[sb.start + j1])
+        seg = max(min(jb, nb - 2), 0)
+        va = -bank_a * float(np.dot(foot - qa, left(pa, ia - 1, ia + 1)))
+        vb = bank_b * float(np.dot(qa - foot, left(pb, seg, seg + 1)))
+        return allow, (min(va, vb) - allow, max(va, vb) + allow)
 
     def off(p, i, other, marks_c):
         # (the most its laws must take path p's sample i off the other road's ground, other, for its own clearances)
@@ -354,7 +378,8 @@ def shared(network, samples, couplings, laws):
         sa, sb = samples.of(pa), samples.of(pb)
         ta = float(laws.t[sa.start + ia])
         tb = float((1.0 - t) * laws.t[sb.start + jb] + t * laws.t[sb.start + min(sb.stop - sb.start - 1, jb + 1)])
-        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > lean_of(pa, ia, pb, jb, t, d):
+        lo, hi = lean_of(pa, ia, pb, jb, t, d)[1]
+        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > max(-lo, hi):
             stacked.add(c)
     out, posed = [], set()
     for pa, ia, pb, jb, t, d, c in samples.shared:
@@ -374,5 +399,6 @@ def shared(network, samples, couplings, laws):
             if key in posed:
                 continue
             posed.add(key)
-        out.append(((pa, ia, pb, jb, "lean", lean_of(pa, ia, pb, jb, t, d), float(t)), int(c)))
+        allow, band = lean_of(pa, ia, pb, jb, t, d)
+        out.append(((pa, ia, pb, jb, "lean", allow, float(t), band), int(c)))
     return out
