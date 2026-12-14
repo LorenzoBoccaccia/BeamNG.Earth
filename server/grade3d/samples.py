@@ -222,6 +222,13 @@ def shared_ground(network, sm):
     a, b, apart = a[ok], b[ok], apart[ok]
     if not len(a):
         return []
+    # (beside, not along: a sample whose nearest place on the other's line is past that path's end lies out along the
+    # road the other joins there, the two one road going on, not two side by side: Maillot's trunk 0de1ee05 held flat
+    # with itself 9.8 m on, through the link 06600d5d joined to it, against its drive law into its cut, #565)
+    ok = ~_past_end(sm, pid, a, b, apart)
+    a, b, apart = a[ok], b[ok], apart[ok]
+    if not len(a):
+        return []
     stretch = _stretches(sm, pid, a, b)
     into = _merging(sm, a, b, stretch)
     # (into a join: the band; joined or not: where the carriageways overlap)
@@ -250,6 +257,23 @@ def _to_line(sm, pid, a, b):
         t = np.clip(np.einsum("ij,ij->i", q - u, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
         best = np.where(ok, np.minimum(best, np.hypot(*(u + t[:, None] * ab - q).T)), best)
     return best
+
+
+def _past_end(sm, pid, a, b, apart):
+    """(len(a),) bool: for each pair, whether sample a's nearest place on the line of b's path (the least of apart over
+    a's pairs with that path) lies past that path's first or last sample, a out beyond its end."""
+    q = sm.xy[a]
+    lo, hi = sm.off[pid[b]], sm.off[pid[b] + 1] - 1
+    out = np.zeros(len(a), bool)
+    for e, n in ((lo, np.minimum(lo + 1, hi)), (hi, np.maximum(hi - 1, lo))):
+        d = sm.xy[e] - sm.xy[n]
+        beyond = np.einsum("ij,ij->i", q - sm.xy[e], d) > 0.0
+        out |= (b == e) & (n != e) & beyond
+    key = a.astype(np.int64) * len(sm.h) + pid[b]
+    o = np.lexsort((~out, apart, key))          # (per a and path: the nearest pair first, a clamped one on a tie)
+    first = np.r_[True, key[o][1:] != key[o][:-1]]
+    drop = np.unique(key[o][first & out[o]])
+    return np.isin(key, drop)
 
 
 def _stretches(sm, pid, a, b):

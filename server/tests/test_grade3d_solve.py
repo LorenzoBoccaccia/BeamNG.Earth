@@ -588,6 +588,25 @@ def _ground_rows(pr):
     return [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "ground"]
 
 
+def test_a_sample_past_the_other_road_s_end_is_not_beside_it():
+    # (#565: Maillot's trunk 0de1ee05, past the start of the link 06600d5d joined to it, was paired with that start, the
+    # join itself, and held flat with itself 9.8 m on against its drive law. A pair of the junction's ground is lateral:
+    # its sample's nearest place on the other's line lies within that line, not past its end)
+    ms = [_m("w", _line(-200, 0, 0, 0, 51)), _m("e", _line(0, 0, 200, 0, 51)), _m("link", _line(0, 0, -80, 12, 21))]
+    net, sm, _lw, pr = _pose(ms)
+    rows = _ground_rows(pr)
+    assert rows                                     # (the link and the trunk west of the node: one pavement)
+    for pa, ia, pb, jb, *_r in rows:
+        xa, xb = sm.xy[sm.of(pa)], sm.xy[sm.of(pb)]
+        for e, n in ((0, 1), (len(xb) - 1, len(xb) - 2)):
+            if jb == e or (jb == len(xb) - 2 and e == len(xb) - 1):
+                assert np.dot(xa[ia] - xb[e], xb[e] - xb[n]) <= 1e-6 or np.hypot(*(xa[ia] - xb[e])) < 1e-6, (pa, ia, pb, jb)
+    key = [str(m.key) for m in net.members]
+    trunk = {key.index("w"), key.index("e")}
+    east = [c for c in rows if int(sm.member[sm.of(c[0])][c[1]]) in trunk and sm.xy[sm.of(c[0])][c[1]][0] > 0.5]
+    assert not east, east                           # (the trunk east of the node lies along the link's line, not beside it)
+
+
 def _row_d(sm, c):
     """m between a junction ground row's sample and the other line's place it is held to."""
     pa, ia, pb, jb, _k, _v, t = c
