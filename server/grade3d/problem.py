@@ -365,10 +365,18 @@ def shared(network, samples, couplings, laws):
         foot = (1.0 - t) * samples.xy[sb.start + jb] + t * samples.xy[sb.start + j1]
         bank_a = float(samples.bank[sa.start + ia])
         bank_b = float((1.0 - t) * samples.bank[sb.start + jb] + t * samples.bank[sb.start + j1])
+        # (where the two overlap, the build's two planes meet at a place in the overlap: a's across a, b's across the
+        # rest, each within its own half. Over an overlap the two lean alike, the higher road's crossfall
+        # (grading.overlap_bank, the coordinator on #559), and every such place gives one height: the band is a's plane
+        # within SHARED_EPS_M. Apart, each leans across its own half and the ground between them by the junction's
+        # grade, allow's)
         seg = max(min(jb, nb - 2), 0)
-        va = -bank_a * float(np.clip(np.dot(foot - qa, left(pa, ia - 1, ia + 1)), -la, la))
-        vb = bank_b * float(np.clip(np.dot(qa - foot, left(pb, seg, seg + 1)), -lb, lb))
-        return allow, (min(va, vb) - allow, max(va, vb) + allow)
+        dd = max(d, 1e-9)
+        ca = float(np.dot(foot - qa, left(pa, ia - 1, ia + 1))) / dd
+        cb = float(np.dot(qa - foot, left(pb, seg, seg + 1))) / dd
+        a_hi = min(d, la)
+        v = [-bank_a * ca * a + bank_b * cb * min(d - a, lb) for a in (max(0.0, min(la, d - lb)), a_hi)]
+        return allow, (min(v) - allow, max(v) + allow)
 
     def off(p, i, other, marks_c):
         # (the most its laws must take path p's sample i off the other road's ground, other, for its own clearances)

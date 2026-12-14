@@ -1021,7 +1021,8 @@ def bank_context(out, step):
 
 
 def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, coarse=False, obs=None, decks=None,
-               rings=None, mouth=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None):
+               rings=None, mouth=None, landings=None, part_ids=None, ext_ids=None, bank_through=None, rough=None,
+               over=None):
     """The plans of many (lonlat, spec) parts with one elev call (its cost is per call); abut: per part (start, end)
     flags, the ends leading onto a bridge (fill_abutment); ext: per part (before, after), the lines (k, 2) in the frame
     from its start / end outward along the part the road goes on in (Grader._extensions), or None: their ground is in
@@ -1037,7 +1038,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
     (FAST_GAP: gap_line, gap_apply), or None; part_ids, ext_ids: the features of the parts and of their extensions (per
     part (before, after), None unknown), whose samples a landing then takes by their road (gap_apply); bank_through(xy
     (2,)) -> bool (BNE_ROADSHAPE=decks: Grader._deck_end_simple): a banked road's end onto a bridge whose deck banks
-    with it (a simple structure's, roadshape) keeps its curve's context and is not faded level there. Pure given elev,
+    with it (a simple structure's, roadshape) keeps its curve's context and is not faded level there; over: per part,
+    part_bank's over (Grader._overs: the roads outranking it whose carriageways overlap its own). Pure given elev,
     obs and bank_through."""
     if not parts:
         return []
@@ -1164,7 +1166,8 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
                     zx = gap_apply(zx, q_, ap_, ln_, own_, other_, sid, ids_, v_)
         p = _plan(xy, zx, spec, ab, (nb, na), step, bank_before=bank_before, bank_after=bank_after,
                   banked=not (RING_LEVEL_ON and rings is not None and rings[j]), coarse=coarse,
-                  through=bank_through, rough=None if rough is None else rough[j])
+                  through=bank_through, rough=None if rough is None else rough[j],
+                  over=over[j] if over is not None else ())
         # (road roughness, PR #639 by subformatdnb: off unless BNE_BUMPS > 0; cached plans keep whatever they were
         # planned with, so a change takes effect on places planned after it)
         out.append(bumps.apply(frame, p, spec, ab) if bumps.SCALE > 0 else p)
@@ -1547,9 +1550,9 @@ def plan_halves(spec):
 
 
 def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_before=None, bank_after=None,
-          banked=True, coarse=False, through=None, rough=None):
+          banked=True, coarse=False, through=None, rough=None, over=()):
     """ext: (before, after), samples of z past the part's ends (plan_roads): smoothed with it, then dropped. step: m
-    between the samples. bank_before, bank_after, banked, through: the bank's context, part_bank's."""
+    between the samples. bank_before, bank_after, banked, through, over: the bank's context, part_bank's."""
     built = spec.kind in roadsmod.BUILT
     zs = smooth_profile(median_profile(z, step, profile_median(spec)), step,
                         profile_sigma(spec, coarse))[ext[0]:len(z) - ext[1]]
@@ -1593,20 +1596,95 @@ def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_
     plan.rank = grade_rank(spec)
     plan.max_wall = wall_max_h(spec)
     plan.steep = bool(getattr(spec, "mountain", False))
-    b = part_bank(xy, spec, abut, bank_before, bank_after, banked, through)
+    b = part_bank(xy, spec, abut, bank_before, bank_after, banked, through, over)
     if b is not None:
         plan.bank = b[keep]
     return plan
 
 
-def part_bank(xy, spec, abut=(False, False), before=None, after=None, banked=True, through=None):
+def part_bank(xy, spec, abut=(False, False), before=None, after=None, banked=True, through=None, over=()):
     """(n,) the cross slope (m per m toward its left) of a road part's samples xy (n, 2), or None (not banked): the
     one bank of a part, the plan's (_plan) and the 3D solve's (Grader._shape_members, its junctions' one surface,
     #559). before / after (k, 2): the road it goes on in past its start / end, from the end outward reversed for
     before, as plan_roads' bank_side (the curvature and its runoff read the joined road: on xy alone a partial
     curvature window sat at every map segment end); abut: its ends onto a bridge, faded level there (a deck is level
     across) unless through(end (2,)) says the deck banks with it (BNE_ROADSHAPE=decks); banked False: level across (a
-    roundabout's ring, RING_LEVEL_ON)."""
+    roundabout's ring, RING_LEVEL_ON). over: the roads that outrank it whose carriageways overlap its own, whose
+    crossfall it takes there (overlap_bank)."""
+    return overlap_bank(xy, _own_bank(xy, spec, abut, before, after, banked, through), plan_halves(spec)[0], over)
+
+
+def overlap_rank(spec, paint, fid):
+    """Which of two overlapping carriageways gives the one pavement its crossfall (overlap_bank): the higher. By class,
+    a link one under its class (road_rank); between two of a class the wider carriageway, the through road; then the
+    feature id, so a pair has one slope whichever of them or whichever cell reads it (the coordinator on #559)."""
+    r = road_rank(spec)
+    if _is_link(spec) and not (spec.cls or "").endswith("_link"):
+        r -= 1
+    return (r, round(float(paint), 3), str(fid))
+
+
+def overlap_bank(xy, own, paint, over):
+    """(n,) the cross slope of a road part's samples xy (n, 2) (m per m toward its left), or None (level across): its
+    own, own (n,) or None, where no carriageway that outranks it overlaps its own, and over an overlap that road's.
+
+    Two carriageways that overlap are one pavement with one cross slope, as real merges are built (the coordinator on
+    #559, Maillot AX: the primary link 0415c1f3, level across, merging into the trunk link 936e51bf banked 8 %: the build
+    blends two overlapping carriageways' surfaces by how deep a point lies in each (lane_surface), and a level surface
+    and an 8 % one agree along one line only, so as the two parted the blend's weights moved between surfaces 0.3 m
+    apart along the link's wheel tracks, a 0.90 g lift the solve's own line, 0.15 g, did not have). over: [(xy (m, 2),
+    bank (m,) or None, paint)] the final bank of each road that outranks this one (overlap_rank), highest first, and its
+    carriageway's half (paint: this one's). Where this line is nearer one of those lines than their two halves together
+    (grade3d.samples.shared_ground's overlap), its bank is that road's at the nearest place there, projected on this
+    road's across (its plane's slope across this one: the two run apart by an angle); the highest that overlaps a sample
+    gives it. Past the overlap it runs back to its own over BANK_RUNOFF_M, linearly by arc from the overlap's edge.
+    Pure."""
+    from scipy.spatial import cKDTree
+    xy = np.asarray(xy, np.float64)[:, :2]
+    n = len(xy)
+    if not over or n < 2:
+        return own
+    base = np.zeros(n) if own is None else np.asarray(own, np.float64)
+    take = np.full(n, np.nan)
+    tang = np.gradient(xy, axis=0)
+    tang = tang / np.maximum(dnp.hypot(tang[:, 0], tang[:, 1]), 1e-12)[:, None]
+    for oxy, ob, opaint in over:
+        oxy = np.asarray(oxy, np.float64)[:, :2]
+        m = len(oxy)
+        if m < 2:
+            continue
+        ob = np.zeros(m) if ob is None else np.asarray(ob, np.float64)
+        k = cKDTree(oxy).query(xy)[1]
+        j, t = k.copy(), np.zeros(n)
+        d = dnp.hypot(*(xy - oxy[k]).T)
+        for j0 in (k - 1, k):           # (the foot on the segment before or after the nearest sample)
+            ok = (j0 >= 0) & (j0 + 1 < m)
+            a = oxy[np.clip(j0, 0, m - 2)]
+            ab = oxy[np.clip(j0, 0, m - 2) + 1] - a
+            tt = np.clip(np.einsum("ij,ij->i", xy - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0., 1.)
+            dd = dnp.hypot(*(a + tt[:, None] * ab - xy).T)
+            better = ok & (dd < d - 1e-12)
+            j, t, d = np.where(better, np.clip(j0, 0, m - 2), j), np.where(better, tt, t), np.where(better, dd, d)
+        j1 = np.minimum(j + 1, m - 1)
+        bo = (1.0 - t) * ob[j] + t * ob[j1]
+        ot = oxy[j1] - oxy[np.where(j1 == j, np.maximum(j - 1, 0), j)]
+        ot = ot / np.maximum(dnp.hypot(ot[:, 0], ot[:, 1]), 1e-12)[:, None]
+        here = (d < float(paint) + float(opaint)) & np.isnan(take)
+        take[here] = (bo * np.einsum("ij,ij->i", ot, tang))[here]    # (left · left = along · along)
+    inside = np.flatnonzero(~np.isnan(take))
+    if not len(inside):
+        return own
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    si = s[inside]
+    delta = dnp.interp(s, si, take[inside] - base[inside])
+    at = np.clip(np.searchsorted(si, s), 1, len(si)) if len(si) > 1 else np.ones(n, np.int64)
+    gap = np.minimum(np.abs(s - si[np.minimum(at, len(si) - 1)]), np.abs(s - si[at - 1]))
+    out = base + np.clip(1.0 - gap / BANK_RUNOFF_M, 0.0, 1.0) * delta
+    return out if np.any(out != 0.0) else None
+
+
+def _own_bank(xy, spec, abut, before, after, banked, through):
+    """part_bank's road's own cross slope, no other road overlapping it."""
     if not banked:
         return None
     xy = np.asarray(xy, np.float64)[:, :2]
@@ -2857,12 +2935,13 @@ class _Planner:
             pparts = []                         # (fid, spec, lon/lat ring) of each plan (roadcorners.grade_rows)
             coarse = False
             through = self._deck_end_simple if roadshape.DECKS else None
+            over = [self._overs(self._part_xy(r)[0], sp, fid) for (r, sp), fid in zip(parts, ids)]
             for fid, part, cl, p in zip(ids, parts, clipped, plan_roads(self.frame, parts, self.elev, abut, ext, pins,
                                                                          coarse=coarse, obs=self._obs(key),
                                                                          decks=self._decks_near(key), rings=rings,
                                                                          mouth=mouth, landings=landings, part_ids=pids,
                                                                          ext_ids=ext_ids, bank_through=through,
-                                                                         rough=rough)):
+                                                                         rough=rough, over=over)):
                 if p is not None:
                     p.rid = road_id(fid)
                     fi = feats.index(fid)
@@ -3667,7 +3746,7 @@ class _Planner:
         # block had no answer)
         gl = c.get("ground_link") or [False] * len(c["ground"])
         banked = self._part_banks(list(zip(c["ground_ll"], c["ground_spec"])), [g[0] for g in c["ground_ids"]],
-                                  c["ground_ring"])
+                                  c["ground_ring"], [g[1] for g in c["ground_ids"]])
         for (line, half, cls), gid, kmh, lk, lane, core, paint, bk in zip(c["ground"], c.get("ground_ids", []), gk, gl,
                                                                            c["ground_lane"], c["ground_core"],
                                                                            c["ground_paint"], banked):
@@ -3719,56 +3798,123 @@ class _Planner:
             memo[mk] = out
         return out
 
-    def _part_banks(self, parts, ids, rings):
-        """Per ground part [(lon/lat ring, spec)] (ids: their features'; rings: per part, a mapped roundabout's ring):
-        (xy (m, 2) its plan's samples in the frame, their bank (m,)) or None (not banked): part_bank over them
-        (part_step) with the context plan_roads reads at its ends (the road it goes on in, _extensions; its ends onto a
-        bridge, _abut_ends; the deck it banks through, _deck_end_simple). The 3D solve's members' (_shape_members): two
-        overlapping carriageways' one surface leans as the build banks them (#559). A member is its whole part, a plan
-        the piece of it near its cell (_near_cell)."""
-        out = [None] * len(parts)
-        want = [j for j, (_ll, sp) in enumerate(parts) if banks(sp) and not (RING_LEVEL_ON and rings[j])]
-        if not want:
-            return out
-        sub = [(np.asarray(parts[j][0], np.float64), parts[j][1]) for j in want]
-        rs = [np.asarray(r, np.float64) for r, _sp in parts]
-        ll = np.concatenate(rs)
+    def _part_banks(self, parts, ids, rings, keys):
+        """Per ground part [(lon/lat ring, spec)] (ids: their features'; rings: per part, a mapped roundabout's ring;
+        keys: their part keys, roads.part_keys'): its whole part's bank, _whole_bank. The 3D solve's members'
+        (_shape_members): two overlapping carriageways' one surface leans as the build banks them (#559). A member is
+        its whole part, a plan the piece of it near its cell (_near_cell)."""
+        return [self._whole_bank(fid, j, ll, sp, ring) for (ll, sp), fid, ring, j in zip(parts, ids, rings, keys)]
+
+    def _part_xy(self, ll):
+        """(its plan samples (m, 2) in the frame, their step) of a ground part of lon/lat ring ll: its line at its step
+        (part_step), as plan_roads samples it."""
+        ll = np.asarray(ll, np.float64)
         e, n_, _ = self.frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
-        lines = np.split(np.stack([np.asarray(e, np.float64), np.asarray(n_, np.float64)], axis=1),
-                         np.cumsum([len(r) for r in rs])[:-1])
-        ext = None
-        try:                            # (as plan_roads' caller: each part alone rather than no grading)
-            ext = self._extensions(sub, [ids[j] for j in want])
+        line = np.stack([np.asarray(e, np.float64), np.asarray(n_, np.float64)], axis=1)
+        step = part_step(line)
+        return np.asarray(resample(line, step)[0], np.float64)[:, :2], step
+
+    def _whole_bank(self, fid, j, ll, spec, ring):
+        """(xy (m, 2) its plan's samples in the frame, their bank (m,)) or None (level across) of the whole ground part
+        j of feature fid (lon/lat ring ll, spec; ring: a mapped roundabout's ring): part_bank with the context
+        plan_roads reads at its ends (the road it goes on in, _extensions; its ends onto a bridge, _end_abuts; the deck
+        it banks through, _deck_end_simple) and the roads outranking it whose carriageways overlap its own (_overs).
+        Kept per part and copy: every member and every road taking its crossfall reads the one bank (#559)."""
+        import hashlib
+        ll = np.asarray(ll, np.float64)
+        mk = (str(fid), j, hashlib.blake2b(np.ascontiguousarray(ll).tobytes(), digest_size=16).digest(),
+              roadsmod._mode())
+        memo = self.__dict__.setdefault("_bank_memo", {})
+        with self.lock:
+            if mk in memo:
+                return memo[mk]
+        xy, step = self._part_xy(ll)
+        out = None
+        if len(xy) >= 2:
+            banked = not (RING_LEVEL_ON and ring)
+            abut, before, after = (False, False), None, None
+            if banked and banks(spec):          # (its own bank's context: none for a road level across of its own)
+                try:                           # (as plan_roads' caller: each part alone rather than no grading)
+                    ext = self._extensions([(ll, spec)], [fid])[0]
+                    before, after = (bank_context(o, step) for o in ext)
+                    before = before[::-1]
+                except Exception as e_:
+                    _caught(e_)
+                    log.debug("grading: bank context: %s: %s", type(e_).__name__, e_)
+                abut = self._end_abuts(xy)
+            b = part_bank(xy, spec, abut, before, after, banked, self._deck_end_simple if roadshape.DECKS else None,
+                          self._overs(xy, spec, fid))
+            if b is not None:
+                out = (xy, b)
+        with self.lock:
+            if len(memo) > 8192:
+                memo.clear()
+            return memo.setdefault(mk, out)
+
+    def _end_abuts(self, xy):
+        """(start, end): whether a ground part's ends, of its plan samples xy (m, 2) in the frame, lead onto a bridge
+        (_abut_ends), each read with the ground parts of its own cell, its junction's other roads there (a stub's far
+        end tells an abutment): the same whichever cell asks."""
+        if not ABUT_FILL_ON:
+            return False, False
+        ends = np.array([xy[0], xy[-1]], np.float64)
+        la, lo, _ = self.frame.enu_to_geodetic(ends[:, 0], ends[:, 1], 0.0)
+        out = [False, False]
+        try:                            # (as plan_roads' caller: no fills rather than no grading)
+            for i, home in enumerate(mapcells.cells_of(np.asarray(la, np.float64), np.asarray(lo, np.float64))):
+                c = self._cell_enu(home)
+                pe = np.concatenate([ends, np.array([[g[0][0], g[0][-1]] for g in c["ground"]],
+                                                    np.float64).reshape(-1, 2)])
+                ok = np.zeros(len(pe), bool)
+                ok[i] = True
+                out[i] = bool(self._abut_ends(home, pe, ok)[i])
         except Exception as e_:
             _caught(e_)
-            log.debug("grading: bank context: %s: %s", type(e_).__name__, e_)
-        abut = np.zeros((len(parts), 2), bool)      # (every part's ends: a stub's far end tells an abutment, _abut_ends)
-        if ABUT_FILL_ON:
-            pe = np.array([[q[0], q[-1]] for q in lines], np.float64).reshape(-1, 2)
-            la, lo, _ = self.frame.enu_to_geodetic(pe[:, 0], pe[:, 1], 0.0)
-            by = {}
-            for i, home in enumerate(mapcells.cells_of(np.asarray(la, np.float64), np.asarray(lo, np.float64))):
-                by.setdefault(home, []).append(i)
-            flat = np.zeros(len(pe), bool)
-            try:                        # (as plan_roads' caller: no fills rather than no grading)
-                for home, idx in by.items():
-                    ok = np.zeros(len(pe), bool)
-                    ok[idx] = True
-                    flat[idx] = self._abut_ends(home, pe, ok)[idx]
-                abut = flat.reshape(-1, 2)
-            except Exception as e_:
-                _caught(e_)
-                log.debug("grading: bank abutments: %s: %s", type(e_).__name__, e_)
-        through = self._deck_end_simple if roadshape.DECKS else None
-        for n, j in enumerate(want):
-            step = part_step(lines[j])
-            xy, _s = resample(lines[j], step)
-            if len(xy) < 2:
-                continue
-            before, after = (bank_context(o, step) for o in (ext[n] if ext is not None else (None, None)))
-            b = part_bank(xy, sub[n][1], tuple(bool(v) for v in abut[j]), before[::-1], after, True, through)
-            if b is not None:
-                out[j] = (np.asarray(xy, np.float64)[:, :2], b)
+            log.debug("grading: bank abutments: %s: %s", type(e_).__name__, e_)
+            out = [False, False]
+        return tuple(out)
+
+    def _overs(self, xy, spec, fid):
+        """part_bank's over of a ground part of feature fid, spec, whose plan samples are xy (m, 2) in the frame:
+        [(xy (k, 2), bank (k,) or None, paint)] of the whole ground parts that outrank it (overlap_rank) whose
+        carriageways come within reach of its own, highest first, each its own one bank (_whole_bank). Read from the
+        cells round its line, each part's first copy in their order. The recursion goes up by rank only."""
+        from scipy.spatial import cKDTree
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if len(xy) < 2:
+            return []
+        paint = plan_halves(spec)[0]
+        me = overlap_rank(spec, paint, fid)
+        la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        tree, seen, got = None, set(), []
+        lo_, hi_ = xy.min(axis=0), xy.max(axis=0)
+        # (the cells within two of its halves: a road overlapping it lies within its half and the other's)
+        for k in self._cells_round(np.asarray(la, np.float64), np.asarray(lo, np.float64), 2.0 * paint + PROFILE_STEP):
+            c = self._cell_enu(k)
+            for (line, _h, _c), gid, sp, op, oll, oring in zip(c["ground"], c["ground_ids"], c["ground_spec"],
+                                                             c["ground_paint"], c["ground_ll"], c["ground_ring"]):
+                key = (str(gid[0]), gid[1])
+                if key in seen or key[0] == str(fid):
+                    continue
+                seen.add(key)
+                reach = paint + float(op) + PROFILE_STEP
+                if np.any(np.asarray(line).min(axis=0)[:2] > hi_ + reach) or \
+                        np.any(np.asarray(line).max(axis=0)[:2] < lo_ - reach):
+                    continue
+                rk = overlap_rank(sp, op, gid[0])
+                if rk <= me:
+                    continue
+                oxy = self._part_xy(oll)[0]
+                if tree is None:
+                    tree = cKDTree(xy)
+                if len(oxy) < 2 or float(tree.query(oxy)[0].min()) >= paint + float(op) + PROFILE_STEP:
+                    continue
+                got.append((rk, key, oll, sp, oring, float(op), oxy))
+        got.sort(key=lambda g: g[0], reverse=True)
+        out = []
+        for _rk, key, oll, sp, oring, op, oxy in got:
+            wb = self._whole_bank(key[0], key[1], oll, sp, oring)
+            out.append((oxy, None if wb is None else wb[1], op))
         return out
 
     def _shape_tunnels(self, k):

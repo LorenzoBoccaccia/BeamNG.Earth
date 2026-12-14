@@ -304,3 +304,64 @@ def test_a_road_s_end_at_its_portal_is_its_own_whatever_the_order_of_the_roads_b
         (z0, s0), (z1, s1) = (_at_portals([_plan(0.0, 10.0, 10.0, rid=ra), by(y, rb)], pts, [tube])
                               for ra, rb in ((5, 1), (1, 5)))
         assert np.allclose(z0, z1, equal_nan=True) and np.array_equal(s0, s1), y
+
+
+def _merge(bank_b):
+    """A trunk along x banked 8 % and a link parting from it at 6 %, its line on the trunk's plane where it starts."""
+    x = np.linspace(0.0, 240.0, 121)
+    a_xy, b_xy = np.c_[x, np.zeros_like(x)], np.c_[x, 0.06 * x]
+    plans = []
+    for xy, z, bank in ((a_xy, np.full(len(x), 10.0), np.full(len(x), 0.08)), (b_xy, 10.0 + 0.08 * b_xy[:, 1],
+                                                                              bank_b(a_xy, b_xy))):
+        p = grading.Plan(xy, z, 5.0, road_half=3.5)
+        p.rank = 5
+        p.bank = bank
+        plans.append(p)
+    return plans
+
+
+def test_a_level_link_merging_into_a_banked_trunk_takes_its_crossfall_and_is_drawn_with_no_bend_as_it_parts():
+    # (the coordinator on #559, Maillot AX: the primary link 0415c1f3, level across, held by the solve on the trunk link
+    # 936e51bf's 8 % plane where their carriageways overlap. The build blends the two surfaces by how deep a point lies
+    # in each, and a level surface and a banked one agree along one line only: as the two parted, the blend's weights
+    # moved between surfaces 0.3 m apart along the link's wheel tracks, a 0.90 g lift. Where carriageways overlap they
+    # are one pavement with one cross slope, the higher road's)
+    s = np.arange(10.0, 112.0, 2.0)        # (the link's line within both halves of the trunk's: y < 7 m)
+    t = np.array([1.0, 0.06]) / np.hypot(1.0, 0.06)
+    for track in (-1.5, 1.5):
+        q = np.c_[s, 0.06 * s] + track * np.array([-t[1], t[0]])
+        plane = 10.0 + 0.08 * q[:, 1]
+        level = _at(_merge(lambda a, b: np.zeros(len(b))), q)[0]
+        assert np.abs(level - plane).max() > 0.05, track         # (the bend the level link was drawn with)
+        one = _at(_merge(lambda a, b: grading.overlap_bank(b, None, 3.5, [(a, np.full(len(a), 0.08), 3.5)])), q)[0]
+        assert np.abs(one - plane).max() < 1e-3, track
+
+
+def test_past_the_overlap_the_bank_runs_back_to_its_own_over_the_runoff():
+    x = np.linspace(0.0, 300.0, 151)
+    a_xy, b_xy = np.c_[x, np.zeros_like(x)], np.c_[x, 0.06 * x]
+    own = np.full(len(x), -0.03)
+    got = grading.overlap_bank(b_xy, own, 3.5, [(a_xy, np.full(len(x), 0.08), 3.5)])
+    cos = 1.0 / np.hypot(1.0, 0.06)
+    s = x / cos                             # (arc along the link)
+    edge = 7.0 / 0.06 / cos                 # (where the two lines are 7 m apart, its halves and the trunk's together)
+    inside, past = s < edge - 2.5, s > edge + grading.BANK_RUNOFF_M + 2.5
+    assert np.allclose(got[inside], 0.08 * cos) and np.allclose(got[past], -0.03)
+    mid = (s > edge + 2.5) & (s < edge + grading.BANK_RUNOFF_M - 2.5)
+    assert np.all(np.diff(got[mid]) < 0.0)  # (linearly from the trunk's crossfall back to its own)
+    # (a road it outranks, or none: its own bank, unchanged)
+    assert grading.overlap_bank(b_xy, own, 3.5, []) is own
+    # (a road running the other way: the trunk's plane leans the link's other way across)
+    back = grading.overlap_bank(b_xy, own, 3.5, [(a_xy[::-1], np.full(len(x), -0.08), 3.5)])
+    assert np.allclose(back[inside], 0.08 * cos)
+
+
+def test_the_road_that_outranks_the_other_gives_the_pavement_its_crossfall():
+    trunk = type("S", (), {"cls": "trunk", "link": False})()
+    link = type("S", (), {"cls": "trunk", "link": True})()
+    primary = type("S", (), {"cls": "primary", "link": False})()
+    assert grading.overlap_rank(trunk, 3.5, "a") > grading.overlap_rank(link, 3.5, "b") > \
+        grading.overlap_rank(primary, 3.5, "c")
+    # (two of one class: the wider carriageway, the through road; then the feature id, so a pair has one slope)
+    assert grading.overlap_rank(link, 5.25, "a") > grading.overlap_rank(link, 3.5, "b")
+    assert grading.overlap_rank(link, 3.5, "b") > grading.overlap_rank(link, 3.5, "a")

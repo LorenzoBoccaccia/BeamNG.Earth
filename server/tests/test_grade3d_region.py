@@ -151,7 +151,7 @@ class _Cell:
                 "rail_ground": [_line(0, 0, 100, 0)], "rail_ground_ids": ["t1"],
                 "rail_bridges": [_line(100, 0, 200, 0)], "rail_bridge_ids": ["t1"], "rail_bridge_levels": [1.0]}
 
-    def _part_banks(self, parts, _ids, _rings):     # (level across: the bank's context is the planner's)
+    def _part_banks(self, parts, _ids, _rings, _keys):     # (level across: the bank's context is the planner's)
         return [None] * len(parts)
 
     def _cell_nodes(self, _k):
