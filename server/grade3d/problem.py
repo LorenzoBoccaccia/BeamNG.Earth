@@ -237,11 +237,11 @@ def pose(network, samples, laws):
         clear(pu, iu, pl, il, float(lay.need), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     for (pu, iu, pl, il), (need, why) in clears.items():
         add((pu, iu, pl, il, "ge", need), why)
-    pavement(network, samples, clears, add, chains, laws.grade)
+    pavement(network, samples, clears, add, chains)
     return pr
 
 
-def pavement(network, samples, clears, add, chains, grade=None):
+def pavement(network, samples, clears, add, chains):
     """The roads on the ground that are one pavement (samples.shared, #230): each sample of one with the other's line where
     it is nearest (between that path's samples j and j + 1, at t of the way) a "lean" coupling (pa, ia, pb, j, "lean",
     value, t): |z_a - z_b there| <= value: where their carriageways overlap, one surface that may bank: SHARED_EPS_M plus
@@ -270,45 +270,20 @@ def pavement(network, samples, clears, add, chains, grade=None):
                 continue
             posed.add(key)
         ta, tb = np.asarray(chains[pa]["t"], np.float64), np.asarray(chains[pb]["t"], np.float64)
-        v = lean(d, la, lb, _along(samples, sa, ia, sb, jb), 0.0 if grade is None else float(grade[sa][ia]))
+        v = lean(d, la, lb)
         if d > la + lb:         # (side by side, their lanes apart: the strip between them lies as the terrain does)
             hill = abs(float(ta[ia % len(ta)]) - float(tb[jb % len(tb)] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb % len(tb)])))
             v = max(v, hill)
         add((pa, ia, pb, jb, "lean", v, float(t)), ("ground", c))
 
 
-def _along(samples, sa, ia, sb, jb):
-    """|cos| of the angle between path a's line at its sample ia and path b's at its segment jb (sa, sb: their slices of
-    samples.xy)."""
-    def way(sl, i, j):
-        xy = samples.xy[sl]
-        n = len(xy)
-        if n < 2:
-            return None
-        i, j = min(max(i, 0), n - 2), min(max(j, 1), n - 1)
-        v = xy[max(j, i + 1)] - xy[i]
-        r = float(np.hypot(v[0], v[1]))
-        return v / r if r > 1e-9 else None
-    ua, ub = way(sa, ia - 1, ia + 1), way(sb, jb, jb + 1)
-    if ua is None or ub is None:
-        return 1.0
-    return abs(float(ua[0] * ub[0] + ua[1] * ub[1]))
-
-
-def lean(d, la, lb, along=1.0, grade=0.0):
+def lean(d, la, lb):
     """m: how far apart in height two roads of one pavement (samples.shared) stand, their lines d m apart, their lanes'
     half widths la and lb, before their terrain: where their carriageways overlap one surface, banked within the grading
-    limit (SHARED_EPS_M plus grading.BANK_E_MAX across the lines' distance) as far as the two run alongside (along: the
-    cosine of the angle between their lines, 1 when unknown); side by side, their lanes apart, the strip between them
-    leaning JUNCTION_GRADE at most. The pavement's rows add the terrain's own difference to the second (pavement);
-    layers.Reach reads it as the tie's climb (samples.ties).
-    (A road's mouth on another's carriageway, the two at an angle, lies on that carriageway's own surface: the build lays
-    each carriageway with its own cross-section along it, so a mouth held 0.08 m per metre under it was a ledge where the
-    mouth's plan begins, 0.355 m on Riva's Via Gardesana side street 8f4408c1, #719. Two running alongside, a merge, share
-    the strip between their lines, which banks)"""
+    limit (SHARED_EPS_M plus grading.BANK_E_MAX across the lines' distance); side by side, their lanes apart, the strip
+    between them leaning JUNCTION_GRADE at most. The pavement's rows add the terrain's own difference to the second
+    (pavement); layers.Reach reads it as the tie's climb (samples.ties)."""
     if d <= la + lb:
-        c = min(abs(float(along)), 1.0)
-        return (SHARED_EPS_M + _grading.BANK_E_MAX * d * c
-                + float(grade) * max(d - lb, 0.0) * float(np.sqrt(max(1.0 - c * c, 0.0))))
+        return SHARED_EPS_M + _grading.BANK_E_MAX * d
     return SHARED_EPS_M + JUNCTION_GRADE * (d - la - lb)
 
