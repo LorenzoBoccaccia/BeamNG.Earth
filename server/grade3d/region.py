@@ -220,7 +220,7 @@ def _solve_block(planner, bx, by):
         sol = solve.solve(pr, where(planner, bx, by))
         d = sol.diagnostics
         z[used] = sol.z[used]
-    prof = outputs.profiles(net, sm, z)
+    prof = outputs.profiles(net, sm, outputs.mouths(net, sm, z) if used.any() else z)
     for fid, lst in (outputs.ceilings(net, sm, pr, z) if used.any() else {}).items():
         prof.setdefault(fid, []).extend(lst)
     dk = decks.find(net, sm, pr, z, c0, c1) if used.any() else []

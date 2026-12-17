@@ -67,6 +67,99 @@ def profiles(network, samples, z):
     return prof
 
 
+def mouths(network, samples, z):
+    """(N,) the solve's heights z as the build lays them where a road on the ground ends at another it meets on its way
+    (a join at one of its own ends and not at one of the other's: a side street's mouth, a slip road's start), the other
+    the road that keeps its profile there (_keeps; the lower ending in a higher's core, never the other way): inside the
+    other's core it is that road's surface (the other's height where its line is nearest); where it leaves that core it
+    eases from the other's height at the core's edge to its own line over the length its own class's laws need for the
+    difference, a half cosine as steep as its grade law and as sharp as its vertical curve's allow (laws.member_law), and
+    never past its next join. The solve lets the two part by the banking limit across their lines (problem.lean), and
+    the build laid the other's core at the other's height up to its edge and the mouth's own line from there: a ledge
+    of that difference (#719: 0.355 m on Riva's Via Gardesana side street 8f4408c1, Vicarage Gardens off Normandy Hill
+    at the Tamar Bridge). A road running alongside another inside it (a merge, both in each other's core) is the depth
+    blend's of lane_surface. Pure."""
+    from . import laws as _laws
+    z = np.array(z, np.float64)
+    ground = np.array([m.kind == "ground" for m in network.members])
+    ends = {}
+    for pa, ia, pb, ib in samples.joins:
+        for p, i in ((pa, ia), (pb, ib)):
+            n = int(samples.off[p + 1] - samples.off[p])
+            ends.setdefault(p, set()).add(int(i) % n)
+    for pa, ia, pb, ib in sorted(set((int(a), int(b), int(c), int(d)) for a, b, c, d in samples.joins)):
+        for p, i, q, j in ((pa, ia, pb, ib), (pb, ib, pa, ia)):
+            sp, sq = samples.of(p), samples.of(q)
+            n, nq = sp.stop - sp.start, sq.stop - sq.start
+            i, j = int(i) % n, int(j) % nq
+            if p == q or n < 2 or nq < 2 or i not in (0, n - 1) or j in (0, nq - 1):
+                continue
+            if not (ground[samples.member[sp]].all() and ground[samples.member[sq][j]]):
+                continue
+            if _keeps(network.members[samples.member[sp][i]]) >= _keeps(network.members[samples.member[sq][j]]):
+                continue
+            _ease(network, samples, z, sp, sq, i, ends.get(p, set()), _laws)
+    return z
+
+
+def _keeps(m):
+    """Which of two roads keeps its surface where one ends in the other's core: the one that keeps its profile at a
+    junction (grading.road_rank: by class, a link just under it), then the wider core, then the feature id."""
+    import grading
+    return grading.road_rank(m), round(float(m.half), 3), str(fid_of(m))
+
+
+def _ease(network, samples, z, sp, sq, i, joined, laws_):
+    """mouths' rule for path slice sp's end sample i (0 or its last) at path slice sq, in place on z."""
+    xy, s, zp = samples.xy[sp], samples.s[sp], z[sp]
+    qxy, zq = samples.xy[sq], z[sq]
+    ok = np.isfinite(zq[:-1]) & np.isfinite(zq[1:])      # (a block's heights: NaN past where it uses them)
+    if not ok.any() or not np.isfinite(zp[i]):
+        return
+    a, b = qxy[:-1], qxy[1:]
+    ab = b - a
+    ll = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12)
+    half = np.array([float(network.members[m].half) for m in samples.member[sq]])
+
+    def foot(pt):
+        t = np.clip(np.einsum("ij,ij->i", pt - a, ab) / ll, 0.0, 1.0)
+        d = np.where(ok, np.hypot(*(a + t[:, None] * ab - pt).T), np.inf)
+        k = int(np.argmin(d))
+        return float(d[k]), float(zq[k] + t[k] * (zq[k + 1] - zq[k])), float(half[k] + t[k] * (half[k + 1] - half[k]))
+    step = 1 if i == 0 else -1
+    k, inside = i, []
+    while 0 <= k < len(xy) and np.isfinite(zp[k]):
+        d, zf, h = foot(xy[k])
+        if d > h:
+            break
+        inside.append((k, zf, d, h))
+        k += step
+    if not inside or not (0 <= k < len(xy)) or k in joined or not np.isfinite(zp[k]):
+        return
+    ki, zfi, di, hi = inside[-1]
+    do, zfo, ho = foot(xy[k])
+    u = (hi - di) / max((do - ho) + (hi - di), 1e-9)                # (where the line crosses the core's edge)
+    se = s[ki] + u * (s[k] - s[ki])
+    dz = (zfi + u * (zfo - zfi)) - (zp[ki] + u * (zp[k] - zp[ki]))
+    for kk, zf, _d, _h in inside:
+        zp[kk] = zf
+    if abs(dz) < 1e-6:
+        z[sp] = zp
+        return
+    g, r, _kmh = laws_.member_law(network.members[samples.member[sp][k]])
+    length = max(np.pi * abs(dz) / (2.0 * max(g, 1e-3)), np.pi * np.sqrt(r * abs(dz) / 2.0))
+    stop = [j for j in joined if (j - k) * step >= 0]
+    if stop:
+        length = min(length, abs(s[min(stop, key=lambda j: (j - k) * step)] - se))
+    while 0 <= k < len(xy) and k not in joined and np.isfinite(zp[k]):
+        w = abs(s[k] - se) / max(length, 1e-9)
+        if w >= 1.0:
+            break
+        zp[k] += dz * 0.5 * (1.0 + np.cos(np.pi * w))
+        k += step
+    z[sp] = zp
+
+
 def ceilings(network, samples, problem, z):
     """{fid: [(xy (k, 2), ceiling (k,), "ceil")]} of every road tunnel member a deck or a track passes over: per point
     of its piece (pieces'), the underside of the deck or track the solve holds over it there, the lowest (its road or
