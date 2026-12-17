@@ -74,7 +74,7 @@ def main(argv=None):
     ap.add_argument("--cache", default=os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth"))
     ap.add_argument("--json", help="write the lines here")
     ap.add_argument("--worst", type=int, default=0, help="list the N samples furthest off their terrain after the solve")
-    ap.add_argument("--slowest", type=int, default=6, help="list the N slowest blocks of the region step")
+    ap.add_argument("--slowest", type=int, default=6, help="list the N slowest cells of the region step")
     ap.add_argument("--check", action="store_true", help="read every curve every metre and hold it to every hard row to 1 cm")
     ap.add_argument("--law", action="append", default=[], metavar="NAME=VALUE",
                     help="set a grade3d law for this run, e.g. laws.STACK_M=12")
@@ -111,7 +111,7 @@ def main(argv=None):
     if known:           # (a step reads what the ones before it made: they run first, whatever --steps names)
         steps = [s for s in STEPS[:max(STEPS.index(s) for s in known) + 1]] + [s for s in steps if s not in STEPS]
     if "region" in steps:
-        # (the build's way: the junction's cell and its east neighbour, each from the blocks round it; where both have a
+        # (the build's way: the junction's cell and its east neighbour, each from the cells round it; where both have a
         # road, the heights each gives its points)
         from grade3d import region
         import grading
@@ -119,13 +119,14 @@ def main(argv=None):
         east = mapcells.CellKey(home.z, home.x + 1, home.y)
         profs = {}
         for cell in (home, east):
-            nb = len(planner.__dict__.get("_grade3d_blocks", {}))
+            nb = len(planner.__dict__.get("_grade3d_cells", {}))
             profs[cell] = region.cell_profiles(planner, cell)
             t = clock("region", "cell %s" % (cell,), t, fids=len(profs[cell]),
-                      blocks_solved=len(planner.__dict__.get("_grade3d_blocks", {})) - nb,
+                      cells_solved=len(planner.__dict__.get("_grade3d_cells", {})) - nb,
                       **{k: v for k, v in outputs.summary(profs[cell]).items() if k != "fids"})
-        for b_ in sorted(planner.__dict__.get("_grade3d_blocks", {}).values(), key=lambda b_: -b_.seconds)[:a.slowest]:
-            print("  block %s  %.1f s  %s" % (np.round(b_.core[0]).tolist(), b_.seconds, b_.diagnostics))
+        for b_ in sorted((v for v in planner.__dict__.get("_grade3d_cells", {}).values() if not isinstance(v, Exception)),
+                         key=lambda b_: -b_.seconds)[:a.slowest]:
+            print("  cell %s  %.1f s  %s" % (np.round(b_.core[0]).tolist(), b_.seconds, b_.diagnostics))
 
         class _Region:
             frame = planner.frame

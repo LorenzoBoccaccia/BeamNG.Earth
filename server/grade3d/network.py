@@ -68,6 +68,22 @@ class Network:
         return p, float(path.start[k] + (s if forward else L - s))
 
 
+def restrict(network, keep):
+    """The Network of the paths keep (path indices of network, kept in their order) alone: the same members and lines, the
+    paths re-indexed 0.., the joins and crossings between members of those paths, their open ends. What a cell poses,
+    its own paths and their ring's: the paths are the whole network's (chained with every road that meets them), the
+    work is theirs only."""
+    keep = sorted(set(int(p) for p in keep))
+    at_new = {p: k for k, p in enumerate(keep)}
+    paths = [network.paths[p] for p in keep]
+    inside = {i for path in paths for i in path.members()}
+    at = {i: (at_new[p], k) for i, (p, k) in network.at.items() if p in at_new}
+    return Network(network.members, network.net, paths, at,
+                   [j for j in network.joins if j[0] in inside and j[2] in inside],
+                   [c for c in network.crossings if c[0] in inside and c[2] in inside],
+                   {at_new[p]: v for p, v in network.open_ends.items() if p in at_new}, network.cities)
+
+
 def area(planner, lo, hi):
     """The members of the map cells over the box lo..hi (frame metres, (2,) each), as the interchange pipeline reads
     them (ix/s1_paths: each key's longest line, a road's lane sections in place of its unsplit copy)."""
@@ -608,7 +624,7 @@ def lead_m(m):
 
 def edge_cuts(net, rel, cell_of):
     """{member i: [arc length s]} where a member (a road, a track, a deck, a tunnel) crosses an edge of the map cells
-    (cell_of(points (k, 2)) -> (k,) the id of each point's cell) with nothing near it: no join, crossing or touch of its
+    (cell_of(points (k, 2)) -> (k, 2) the (x, y) of each point's cell) with nothing near it: no join, crossing or touch of its
     own within lead_m of the crossing along it (rel: relations(net)), no end of its own within lead_m when it is a
     structure (a bridge's landing, a tunnel's portal), and not within two joins' reach of its own ends. One rule for all:
     with nothing within lead_m there is no coupling at the cut, so a cut holding height and grade is as sound on a span as
@@ -624,7 +640,7 @@ def edge_cuts(net, rel, cell_of):
             continue
         line = _dense(net.lines[i])
         ids = np.asarray(cell_of(line))
-        flip = np.flatnonzero(ids[1:] != ids[:-1])
+        flip = np.flatnonzero((ids[1:] != ids[:-1]).any(1))
         if not len(flip):
             continue
         s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
@@ -667,31 +683,91 @@ def _split(m, cuts):
     return out
 
 
-def cut_at_edges(members, cell_of):
-    """(members, no_chain): members cut where edge_cuts says (a member crosses a map cell's edge with nothing near it); no_chain {(i, j)} the index pairs of the two pieces of a cut, which join (one
-    height, one grade) but are not chained into one path: the path ends there, and each cell's solve owns the paths whose
-    middles it holds. Members are one_way's."""
-    import linenet
-    pre = _gsh.Net(members, linenet.Network())          # (a line network of its own: the whole lines are not the build's)
-    cuts = edge_cuts(pre, relations(pre), cell_of)
-    if not cuts:
-        return members, set()
-    out, no_chain = [], set()
+FORCE_MAX = 8               # forced cuts rounds at most (cut_at_edges)
+
+
+def _apply_cuts(members, cuts, no_chain):
+    """(members, no_chain): members with each member i of cuts {i: [arc length s]} split there, no_chain {(i, j)} (the
+    index pairs of the two pieces of a cut) remapped to them and the new cuts' pairs added."""
+    out, first, last = [], {}, {}
     for i, m in enumerate(members):
-        if i not in cuts:
-            out.append(m)
-            continue
-        pieces = _split(m, cuts[i])
-        no_chain |= {(len(out) + k, len(out) + k + 1) for k in range(len(pieces) - 1)}
+        pieces = _split(m, cuts[i]) if i in cuts else [m]
+        first[i] = len(out)
         out.extend(pieces)
-    return out, no_chain
+        last[i] = len(out) - 1
+    new = {(last[a], first[b]) for a, b in no_chain}
+    new |= {(first[i] + k, first[i] + k + 1) for i in cuts for k in range(len(cuts[i]))}
+    return out, new
+
+
+def outgrown(net, rel, paths, cell_of):
+    """{member i: [arc length s]}: the one cut of each path of paths whose cells reach past the 3 x 3 cells round the cell
+    of its middle (by arc length): where its line crosses a cell's edge farthest from any join, crossing or touch of its
+    own (the greatest gap along it; the first of equals), not within two joins' reach of its ends. cell_of: points ->
+    (k, 2) the (x, y) of each one's cell. A path no cell can hold with its partners within the cells beside it is cut
+    where the cut asks least of its heights: a function of its geometry alone, as edge_cuts."""
+    at = {i: (p, k) for p, path in enumerate(paths) for k, (i, _f) in enumerate(path.parts)}
+    near = {}
+    for i, j, _kind, si, sj, _q in rel:
+        for m, s in ((i, si), (j, sj)):
+            if m in at:
+                p, k = at[m]
+                near.setdefault(p, []).append(float(paths[p].start[k] + (s if paths[p].parts[k][1] else net.L[m] - s)))
+    out = {}
+    for p, path in enumerate(paths):
+        arcs, cells, edges = [], [], []         # (the path's dense points: arc length, cell; where a part's line changes cell)
+        for k, (i, fwd) in enumerate(path.parts):
+            line = _dense(net.lines[i])
+            xy = np.asarray(cell_of(line))
+            s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+            a = path.start[k] + (s if fwd else s[-1] - s)
+            for q in np.flatnonzero((xy[1:] != xy[:-1]).any(1)).tolist():
+                edges.append((i, 0.5 * (s[q] + s[q + 1]), 0.5 * (a[q] + a[q + 1])))
+            arcs.append(a)
+            cells.append(xy)
+        arcs, cells = np.concatenate(arcs), np.concatenate(cells)
+        mid = cells[int(np.argmin(np.abs(arcs - 0.5 * float(path.length))))]
+        if (np.abs(cells - mid) <= 1).all() or not edges:
+            continue
+        near_p = np.asarray(near.get(p, ()), np.float64)
+        best = None
+        for i, s_member, x in edges:
+            if x < 2 * _gsh.JOIN_M or x > float(path.length) - 2 * _gsh.JOIN_M:
+                continue
+            gap = float(np.abs(near_p - x).min()) if len(near_p) else np.inf
+            if best is None or gap > best[0]:
+                best = (gap, i, s_member)
+        if best is not None:
+            out.setdefault(best[1], []).append(best[2])
+    return {i: sorted(v) for i, v in out.items()}
+
+
+def cut_at_edges(members, cell_of):
+    """(members, no_chain): members cut where a member crosses a map cell's edge with nothing near it (edge_cuts), and
+    each path still too long for the cells round its middle cut once more where it asks least (outgrown), until none is;
+    no_chain {(i, j)} the index pairs of the two pieces of a cut, which join (one height, one grade) but are not chained
+    into one path: the path ends there, and each cell's solve owns the paths whose middles it holds. Members are
+    one_way's. cell_of: points (k, 2) -> (k, 2) the (x, y) of each one's map cell."""
+    import linenet
+    no_chain = set()
+    for turn in range(FORCE_MAX + 1):
+        pre = _gsh.Net(members, linenet.Network())      # (a line network of its own: the whole lines are not the build's)
+        rel = relations(pre)
+        cuts = edge_cuts(pre, rel, cell_of) if turn == 0 else {}
+        if not cuts:
+            cuts = outgrown(pre, rel, chain(pre, rel, no_chain), cell_of)
+        if not cuts:
+            break
+        members, no_chain = _apply_cuts(members, cuts, no_chain)
+    return members, no_chain
 
 
 def build(members, network=None, box=None, cell_of=None):
     """The Network of members (one_way's of them): their Net (on the line network: the process's, or network), every
     member's joins and crossings, the members chained into paths, and its paths' open ends (box: the area the members
-    were read over, open_ends). cell_of (points (k, 2) -> the id of each one's map cell): the members are cut where
-    they cross a cell's edge with nothing near (cut_at_edges)."""
+    were read over, open_ends). cell_of (points (k, 2) -> (k, 2) the (x, y) of each one's map cell): the members are cut
+    where they cross a cell's edge with nothing near, and a path too long for the cells round its middle where it asks
+    least (cut_at_edges)."""
     members = one_way(solved(members))
     no_chain = set()
     if cell_of is not None:

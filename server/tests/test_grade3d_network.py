@@ -455,7 +455,7 @@ def test_the_census_names_why_each_path_ends():
 
 def _east_of_zero(xy):
     # (two map cells, split by the line x = 0)
-    return (np.asarray(xy)[:, 0] >= 0.0).astype(np.int64)
+    return np.stack([(np.asarray(xy)[:, 0] >= 0.0).astype(np.int64), np.zeros(len(xy), np.int64)], axis=1)
 
 
 def test_a_road_on_the_ground_is_cut_where_it_crosses_a_cells_edge_with_nothing_near_and_joined_there():
@@ -477,6 +477,30 @@ def test_a_road_with_a_join_or_a_crossing_near_a_cells_edge_is_not_cut_there():
     assert len(network.build(near, cell_of=_east_of_zero).members) == 2
     far = [_m("a", _line(-400, 0, 400, 0, 81)), _m("t", _line(3 * lead, 0, 3 * lead, 80, 5))]
     assert len(network.build(far, cell_of=_east_of_zero).members) == 3
+
+
+def _grid(xy):
+    # (cells 100 m square, x then y)
+    return np.floor(np.asarray(xy) / 100.0).astype(np.int64)
+
+
+def test_a_path_too_long_for_the_cells_round_its_middle_is_cut_where_it_asks_least():
+    # (a road over five cells with a street joining it at every edge but the last: nothing is cut for being alone; its
+    # cells reach two past the middle one's, so it is cut where its streets are farthest, the first cut at the edge past
+    # the last street, until every piece is within the cells beside its middle's; each cut is a join)
+    ms = [_m("a", _line(10, 50, 490, 50, 97))] + [_m("t%d" % k, _line(x, 50, x, 90, 5)) for k, x in enumerate((100, 200, 300, 450))]
+    assert len(network.build(ms).paths) == 5
+    net = network.build(ms, cell_of=_grid)
+    road = [i for i, m in enumerate(net.members) if str(m.key[0]) == "a"]
+    assert len(road) >= 2
+    ends = sorted(float(np.asarray(net.members[i].line)[-1][0]) for i in road)[:-1]
+    assert any(abs(x - 400.0) < 5.0 for x in ends)                  # (the edge 50 m from a street, not one a street is at)
+    for path in net.paths:
+        line = np.concatenate([np.asarray(net.members[i].line)[:, :2] for i, _f in path.parts])
+        cells = _grid(line)
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+        mid = cells[int(np.argmin(np.abs(s - 0.5 * s[-1])))]
+        assert (np.abs(cells - mid) <= 1).all()
 
 
 def test_a_structure_is_cut_at_a_cells_edge_by_the_same_rule_with_its_own_ends_near():

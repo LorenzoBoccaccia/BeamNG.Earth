@@ -67,7 +67,7 @@ def profiles(network, samples, z):
     return prof
 
 
-def ceilings(network, samples, problem, z):
+def ceilings(network, samples, problem, z, own=None):
     """{fid: [(xy (k, 2), ceiling (k,), "ceil")]} of every road tunnel member a deck or a track passes over: per point
     of its piece (pieces'), the underside of the deck or track the solve holds over it there, the lowest (its road or
     bed less its own structure, gradeshapes.structure_depth: a deck's for its span, a track's rail deck's, a road's
@@ -79,12 +79,13 @@ def ceilings(network, samples, problem, z):
     roads alone stood through the decks and tracks over it, Suedtiroler Platz's Guertel tube 0.7 m up into a bridge's
     girders, the A25's low boxes at Popoli into the girders of the street deck the solve made over them (#269, #266).
     And in mode "carry" the underside of the tracks on the ground alone: a track at grade rests on the tube's cover (a
-    deck is its roof, the stretch under it open under the bridge), roads.TUNNEL_CARRY_HOOK."""
+    deck is its roof, the stretch under it open under the bridge), roads.TUNNEL_CARRY_HOOK. own (upper path, lower path)
+    -> bool: the crossings a cell makes (decks.spans)."""
     import gradeshapes as _gsh
     from . import decks as _decks
     net = network.net
     on_deck = np.zeros(len(samples), bool)       # (the ground roads' samples on a deck the solve makes)
-    for (p, _fid), arcs in _decks.spans(network, samples, problem, z).items():
+    for (p, _fid), arcs in _decks.spans(network, samples, problem, z, own).items():
         sl = samples.of(p)
         s = samples.s[sl]
         for a, b in arcs:
@@ -92,7 +93,7 @@ def ceilings(network, samples, problem, z):
     low = np.full(len(samples), np.inf)
     track = np.full(len(samples), np.inf)
     for (pu, iu, pl, il, kind, *_v), (what, _k) in zip(problem.couplings, problem.why):
-        if kind != "ge" or what != "clear":
+        if kind != "ge" or what != "clear" or (own is not None and not own(pu, pl)):
             continue
         u, l = int(samples.off[pu]) + iu, int(samples.off[pl]) + il
         if network.members[int(samples.member[l])].kind != "tunnel" or not np.isfinite(z[u]):

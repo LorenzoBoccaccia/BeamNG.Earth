@@ -144,6 +144,37 @@ def over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l):
     return pairs
 
 
+def restrict(pr, owned, pins=None):
+    """The Problem of a cell: pr's paths (a cell's own and its ring's), the couplings that have an owned path among their
+    two (owned: a set of path indices: a coupling between two paths of the ring, neither its own, is the cell of one of
+    them's: its two heights there are held by it), pins {path: (knots, controls)}: a path held at the curve a
+    neighbouring cell solved it at (pin), the others free. The paths and their samples are pr's own, in its order."""
+    pins = pins or {}
+    chains = [pin(c, *pins[p]) if p in pins else dict(c) for p, c in enumerate(pr.chains)]
+    out = Problem(chains, names=[n + (" (held at its cell's curve)" if p in pins else "") for p, n in enumerate(pr.names)])
+    for c, w in zip(pr.couplings, pr.why):
+        if c[0] in owned or c[2] in owned:
+            out.couplings.append(c)
+            out.why.append(w)
+    return out
+
+
+def pin(chain, knots, controls):
+    """chain held at the curve (its knots (n + 1,), its control heights (n + 3,)) a neighbouring cell solved the path at:
+    the solve fixes its controls and asks none of its laws (the cell held them), its terrain's curve (tau) fitted on that
+    curve's knots as pose does. The curve may differ from the one pose made (its knots are the events of the roads that
+    meet the path, and the cells' neighbours differ); the path's samples are the same, a path's alone."""
+    from . import curves
+    curve = curves.Curve(knots)
+    controls = np.asarray(controls, np.float64)
+    if len(controls) != curve.n_control:
+        raise ValueError("a curve of %d controls held at %d heights" % (curve.n_control, len(controls)))
+    on = np.asarray(chain["w"]) > 0
+    on = on if on.any() else np.ones(len(on), bool)
+    s, t = np.asarray(chain["s"], np.float64), np.asarray(chain["t"], np.float64)
+    return dict(chain, curve=curve, pin=controls, tau=curves.fit(curve, s[on], t[on], smooth=TAU_SMOOTH))
+
+
 def name(network, path):
     """What a path is made of: its members' keys, kinds, classes and levels."""
     out = []

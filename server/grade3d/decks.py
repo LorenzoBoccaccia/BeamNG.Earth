@@ -110,17 +110,19 @@ def _at(sm, p, s0):
     return np.array([np.interp(s0, s, xy[:, 0]), np.interp(s0, s, xy[:, 1])])
 
 
-def find(net, sm, pr, z, lo=None, hi=None):
+def find(net, sm, pr, z, own=None):
     """[(fid, xy_a, xy_b)] of the decks: the upper road's span over each tube it has no room to be a tunnel over."""
     out = []
-    for (p, fid), merged in sorted(spans(net, sm, pr, z, lo, hi).items(), key=lambda kv: (kv[0][0], kv[0][1])):
+    for (p, fid), merged in sorted(spans(net, sm, pr, z, own).items(), key=lambda kv: (kv[0][0], kv[0][1])):
         for a, b in merged:
             out.append((fid, _at(sm, p, a), _at(sm, p, b)))
     return out
 
 
-def spans(net, sm, pr, z, lo=None, hi=None):
-    """{(path, fid): [(s_a, s_b)]} of find's decks, as arcs along the upper road's path (merged, in order)."""
+def spans(net, sm, pr, z, own=None):
+    """{(path, fid): [(s_a, s_b)]} of find's decks, as arcs along the upper road's path (merged, in order). own (upper
+    path, lower path) -> bool: the crossings a cell makes the decks of (the one whose own paths are the later of the two's:
+    it has both final)."""
     from . import outputs
     spans = {}                  # (path, fid) -> [(s_a, s_b)]
     bands = None                # (_bands, made when an end is made longer)
@@ -132,8 +134,7 @@ def spans(net, sm, pr, z, lo=None, hi=None):
         mU, mL = net.members[mu], net.members[ml]
         if mU.kind not in UPPER or not _in_tube(mL):
             continue
-        q = sm.xy[sm.of(pu)][iu]
-        if lo is not None and (np.any(q < lo) or np.any(q >= hi)):
+        if own is not None and not own(pu, pl):
             continue
         t1, t2 = _problem.tangent(sm, pu, iu), _problem.tangent(sm, pl, il)
         sin = max(_problem.MIN_SIN, abs(float(t1[0] * t2[1] - t1[1] * t2[0])))
@@ -167,9 +168,8 @@ def spans(net, sm, pr, z, lo=None, hi=None):
                 r[e] = max(r[e], far)
         spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - r[0], s0 + r[1]))
     from . import plan
-    for pu, _pl, sa, sb, iu in plan.approaches(net, sm, pr, z):     # (each crossing's approach: the module's doc)
-        q = sm.xy[sm.of(pu)][iu]
-        if lo is not None and (np.any(q < lo) or np.any(q >= hi)):
+    for pu, pl, sa, sb, iu in plan.approaches(net, sm, pr, z):     # (each crossing's approach: the module's doc)
+        if own is not None and not own(pu, pl):
             continue
         path = net.paths[pu]
         for k, (i, _fw) in enumerate(path.parts):     # (each road of the path the stretch runs on: its own deck)

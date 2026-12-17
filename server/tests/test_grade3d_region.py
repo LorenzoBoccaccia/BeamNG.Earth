@@ -1,6 +1,6 @@
-"""grade3d.region: the solve in the build. Blocks fixed on the planning frame's grid, each solved once; a cell's heights
-blended from the blocks round it, the same at a point whichever cell asks; every member's line reads its height through
-the grader's _shape_at."""
+"""grade3d.region: the solve in the build. Each map cell solved once, over the paths it owns; a cell's heights read from
+the cells round it, the same at a point whichever cell asks; every member's line reads its height through the grader's
+_shape_at."""
 import threading
 
 import numpy as np
@@ -63,18 +63,14 @@ def setup_function(_f):
 
 
 def test_two_cells_agree_and_every_line_reads_its_height(monkeypatch):
-    monkeypatch.setattr(region, "BLOCK_M", 500.0)
-    monkeypatch.setattr(region, "RAMP_M", 60.0)
-    monkeypatch.setattr(region, "MARGIN_M", 200.0)
-    monkeypatch.setattr(region, "READ_PAD_M", 100.0)
     pl = _Planner([])
     home = mapcells.cell_of(45.0, 7.0)
     lo, hi = region.cell_box(pl, home)
     east = mapcells.CellKey(home.z, home.x + 1, home.y)
     pl.members = _city(float(lo[1]) - 300, float(hi[1]) + 300)
     prof = {c: region.cell_profiles(pl, c) for c in (home, east)}
-    assert len(pl._grade3d_blocks) >= 4
-    assert all(b.diagnostics.get("status") == "Solved" for b in pl._grade3d_blocks.values() if b.prof)
+    assert len(pl._grade3d_cells) >= 4
+    assert all(b.diagnostics.get("status") == "Solved" for b in pl._grade3d_cells.values() if b.prof)
     # (every member over the cell reads its whole line, in its mode)
     for m in pl.members:
         if not region.touches(m.line, lo, hi):
@@ -105,37 +101,38 @@ def test_two_cells_agree_and_every_line_reads_its_height(monkeypatch):
         assert zd[0] - zm[0] >= gsh.HEADROOM_M + gsh.deck_depth(120.0) - 0.1
 
 
-def test_a_block_is_solved_once():
+def test_a_cell_is_solved_once():
     pl = _Planner(_city(-800, 800))
-    a = region.block(pl, 0, 0)
-    assert region.block(pl, 0, 0) is a and a.prof
+    home = mapcells.cell_of(45.0, 7.0)
+    a = region.cell(pl, home.x, home.y)
+    assert region.cell(pl, home.x, home.y) is a and a.prof
 
 
-def test_a_block_with_no_answer_is_solved_once_too(monkeypatch, tmp_path):
+def test_a_cell_with_no_answer_is_solved_once_too(monkeypatch, tmp_path):
     # (Pregerson's block, 6-10 min a solve, was solved again by every cell asking for it: kept, its NotSolved raised)
     import plancache
     import pytest
     from grade3d import solve
     calls = []
 
-    def none(planner, bx, by):
-        calls.append((bx, by))
-        raise solve.NotSolved("grade3d: block has no answer: these cannot hold together")
+    def none(planner, cx, cy):
+        calls.append((cx, cy))
+        raise solve.NotSolved("grade3d: cell has no answer: these cannot hold together")
 
-    monkeypatch.setattr(region, "solve_block", none)
+    monkeypatch.setattr(region, "solve_cell", none)
     pl = _Planner([])
     for _ in range(3):
         with pytest.raises(solve.NotSolved, match="no answer"):
-            region.block(pl, 2, 3)
+            region.cell(pl, 2, 3)
     assert calls == [(2, 3)]
     # (and through the plan cache the run's processes share: another process reads it, solves nothing)
     pl.shared, pl.region = plancache.PlanCache(str(tmp_path), "t"), (5, 6)
     with pytest.raises(solve.NotSolved):
-        region.block(pl, 4, 4)
+        region.cell(pl, 4, 4)
     other = _Planner([])
     other.shared, other.region = plancache.PlanCache(str(tmp_path), "t"), (5, 6)
     with pytest.raises(solve.NotSolved, match="cannot hold together"):
-        region.block(other, 4, 4)
+        region.cell(other, 4, 4)
     assert calls == [(2, 3), (4, 4)]
 
 
@@ -261,7 +258,7 @@ def test_z_at_reads_what_every_segment_would_give():
     a = np.r_[line[:-1], back[:-1], line[10:60:7] + [0.5, 1.0]]
     b = np.r_[line[1:], back[1:], line[11:61:7] + [0.5, 1.0]]
     za, zb = rng.uniform(0, 30, len(a)), rng.uniform(0, 30, len(a))
-    blk = region.Block((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): (a, b, za, zb)}, 0.0, {})
+    blk = region.Cell((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): (a, b, za, zb)}, 0.0, {})
     pts = np.r_[line + rng.normal(0, 2.0, line.shape), rng.uniform(-50, 950, (400, 2)), line[:40]]
     tan = rng.normal(size=pts.shape)
     tan[:181] = region._tangents(line)
@@ -280,7 +277,7 @@ def test_z_at_reads_a_road_whichever_copy_of_it_its_block_solved():
     x = np.linspace(0.0, 100.0, 11)
     line = np.c_[x, np.zeros_like(x)]
     seg = lambda ln, z: (ln[:-1], ln[1:], z[:-1], z[1:])
-    blk = region.Block((np.zeros(2), np.full(2, 1500.0)),
+    blk = region.Cell((np.zeros(2), np.full(2, 1500.0)),
                        {("r", "set"): seg(line, np.full(11, 5.0)),
                         ("r~lanes010-020", "set"): seg(line + [0.0, 1.0], np.full(11, 7.0)),
                         ("rx", "set"): seg(line, np.full(11, 9.0))}, 0.0, {})
@@ -294,26 +291,29 @@ def test_z_at_reads_a_road_whichever_copy_of_it_its_block_solved():
     assert np.allclose(region.z_at(blk, "rx", "set", pts, tan), 9.0)      # (another road, its name begun the same)
 
 
-def test_a_road_s_move_in_plan_is_read_and_blended_as_its_height(monkeypatch):
-    # (#319, #443: a block's moves (Block.moves) are read as its heights are, the road's family and its way, and blended
-    # across the blocks over a point by the same weights; a block that solved the point and moves it none moves it 0)
+def test_a_road_s_move_in_plan_is_read_as_its_height():
+    # (#319, #443: a cell's moves (Cell.moves) are read as its heights are, the road's family and its way, from the first
+    # of the cells that has the point; a cell that solved the point and moves it none moves it 0)
     x = np.linspace(0.0, 100.0, 11)
     line = np.c_[x, np.zeros_like(x)]
     seg = lambda ln, z: (ln[:-1], ln[1:], z[:-1], z[1:])
     move = np.c_[np.zeros(11), np.linspace(0.0, 1.0, 11)]
-    moved = region.Block((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): seg(line, np.full(11, 5.0))}, 0.0, {},
+    moved = region.Cell((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): seg(line, np.full(11, 5.0))}, 0.0, {},
                          moves={("r", "set"): seg(line, move)})
-    still = region.Block((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): seg(line, np.full(11, 7.0))}, 0.0, {})
+    still = region.Cell((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): seg(line, np.full(11, 7.0))}, 0.0, {})
     pts = np.array([[50.0, 0.0], [100.0, 0.0]])
     tan = np.tile([1.0, 0.0], (2, 1))
     assert np.allclose(region.move_at(moved, "r~lanes000-010", "set", pts, tan), [[0.0, 0.5], [0.0, 1.0]])
     assert np.allclose(region.move_at(moved, "r", "deck", pts, tan), 0.0)     # (another mode: no move)
     assert np.allclose(region.move_at(still, "r", "set", pts, tan), 0.0)
-    monkeypatch.setattr(region, "blend_weight",lambda xy, core, ramp: np.ones(len(xy)))
-    z, v = region.blended([moved, still], "r", "set", pts)
-    assert np.allclose(z, 6.0) and np.allclose(v, [[0.0, 0.25], [0.0, 0.5]])
-    z, v = region.blended([still], "r", "set", pts)
+    z, v = region.read([moved, still], "r", "set", pts)
+    assert np.allclose(z, 5.0) and np.allclose(v, [[0.0, 0.5], [0.0, 1.0]])
+    z, v = region.read([still, moved], "r", "set", pts)
     assert np.allclose(z, 7.0) and np.allclose(v, 0.0)
+    z, v = region.read([still], "r", "set", pts)
+    assert np.allclose(z, 7.0) and np.allclose(v, 0.0)
+    z, v = region.read([], "r", "set", pts)
+    assert np.isnan(z).all() and np.allclose(v, 0.0)
 
 
 def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_map_s_own(monkeypatch):
@@ -331,14 +331,16 @@ def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_ma
     assert mapdata.MapData._planned(SimpleNamespace(plan_store_fn=None), "16/1/2", "roads", layer) is layer
 
 
-def test_a_block_with_no_answer_names_where_and_the_test_side_what():
-    # (#210: the server names the block and its place, no player waiting minutes for the search; the test and eval
+def test_a_cell_with_no_answer_names_where_and_the_test_side_what():
+    # (#210: the server names the cell and its place, no player waiting minutes for the search; the test and eval
     # side search what contradicts there: region.conflict, server/evals/block_conflict.py)
     import pytest
     from grade3d import solve
     # (a level-2 deck, and a road under it at level 1 that turns and comes back over it at level 3 20 m on, in the
-    # middle of block (0, 0): two clearances that cannot both hold, as test_grade3d_solve's)
-    c = 750.0
+    # middle of the cell: two clearances that cannot both hold, as test_grade3d_solve's)
+    home = mapcells.cell_of(45.0, 7.0)
+    c0, c1 = region.cell_box(_Planner([]), home)
+    c = float(0.5 * (c0[0] + c1[0]))
     ms = [Member(("mid", "deck", "0"), _line(c - 300, c, c + 300, c, 10.0), "deck", "secondary", None, 2.0, 4.0, None,
                  None, lane=4.0),
           Member(("lo", "deck", "0"), np.array([[c - 10, c - 300], [c - 10, c + 10], [c + 10, c + 10]]), "deck",
@@ -348,11 +350,11 @@ def test_a_block_with_no_answer_names_where_and_the_test_side_what():
     pl = _Planner(ms)
     pl.region = (12, -3)
     with pytest.raises(solve.NotSolved) as e:
-        region.block(pl, 0, 0)
+        region.cell(pl, home.x, home.y)
     msg = str(e.value)
-    la, lo, _ = pl.frame.enu_to_geodetic(np.array([c]), np.array([c]), 0.0)
-    assert region.where_of(msg) == [((12, -3), (0, 0), (round(float(la[0]), 5), round(float(lo[0]), 5)))], msg
+    la, lo = home.center()
+    assert region.where_of(msg) == [((12, -3), (home.x, home.y), (round(float(la), 5), round(float(lo), 5)))], msg
     assert "\n" not in msg
-    named = "\n".join(region.conflict(pl, 0, 0))
+    named = "\n".join(region.conflict(pl, home.x, home.y))
     assert "clearance" in named and "mid" in named, named
-    assert region.conflict(_Planner(_city(-800, 800)), 0, 0) == []
+    assert region.conflict(_Planner(_city(-800, 800)), home.x, home.y) == []

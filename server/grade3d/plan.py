@@ -362,10 +362,18 @@ def _sign_of(c):
     return out
 
 
-def reach(network, samples, problem):
+def _of(c, rows, own):
+    """rows of shortfalls with one of the two roads among the paths own (None: all): a pair of a cell's ring, neither its
+    own, is the cell of one of them's (its heights are not held to each other's here, problem.restrict)."""
+    if own is None:
+        return rows
+    return [r for r in rows if int(c.PA[r[0]]) in own or int(c.PA[r[2]]) in own]
+
+
+def reach(network, samples, problem, own=None):
     """(n, 2): the points the roads that may move lie within REACH_M of: of every two roads on the ground beside each
     other short of room for a wall, at any heights: a node a path beyond it meets is held (the moves' program holds
-    those)."""
+    those). own: as moves'."""
     got = getattr(problem, "plan_reach", None)
     if got is None:
         got = np.zeros((0, 2))
@@ -374,15 +382,16 @@ def reach(network, samples, problem):
             c = shoulders.contacts(network, pcs, None)
             rows = shortfalls(samples, problem, c, np.zeros(len(c.P), bool), walled=False,
                               runs=approaches(network, samples, problem))
-            got = np.array([c.P[k] for k, *_r in rows]).reshape(-1, 2)
+            got = np.array([c.P[k] for k, *_r in _of(c, rows, own)]).reshape(-1, 2)
         problem.plan_reach = got
     return got
 
 
-def moves(network, samples, problem, pieces, lids=None, where=None, z=None):
+def moves(network, samples, problem, pieces, lids=None, where=None, z=None, own=None):
     """[(k, 2) move (m, frame)] per piece of pieces [(member, xy (k, 2), z (k,), path, s (k,))] (the module's rule;
     lids as shoulders.edges'; z the solve's heights per sample, the pieces' own: the crossings' approaches,
-    decks.approaches). Raises solve.NotSolved where it has no answer."""
+    decks.approaches; own: the set of the paths a cell owns,
+    the shortfalls with one of them in the pair alone). Raises solve.NotSolved where it has no answer."""
     from .solve import NotSolved
     out = [np.zeros((len(xy), 2)) for _i, xy, _z, _p, _s in pieces]
     if not pieces:
@@ -390,10 +399,10 @@ def moves(network, samples, problem, pieces, lids=None, where=None, z=None):
     lids_p = (np.concatenate([np.asarray(v, bool) for v in lids]) if lids is not None
               else np.zeros(sum(len(pc[1]) for pc in pieces), bool))
     c = shoulders.contacts(network, pieces, lids)
-    rows = shortfalls(samples, problem, c, lids_p, runs=approaches(network, samples, problem, z))
+    rows = _of(c, shortfalls(samples, problem, c, lids_p, runs=approaches(network, samples, problem, z)), own)
     if not rows:
         return out
-    pr = _Program(network, samples, c, reach(network, samples, problem), lids_p)
+    pr = _Program(network, samples, c, reach(network, samples, problem, own), lids_p)
     short_rows = [pr.le(pr.apart(row), -row[5]) for row in rows]
     cvec = np.r_[pr.cost, pr.cost, np.zeros(pr.X - 2 * pr.n)]
     bounds = pr.bounds()

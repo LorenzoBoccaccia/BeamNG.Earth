@@ -1,20 +1,26 @@
 """Step 9 of the 3D solve: the solve in the build, what _Planner._shape_region gives a map cell.
 
     cell_profiles(planner, home) -> {fid: [(xy, z, mode, narrow[, deck, on])]}  a cell's heights (outputs' form), from the
-                                                                    blocks, and what its sides are narrowed by (shoulders)
-    block(planner, bx, by) -> Block                             one block of the planning frame's grid, solved once
+                                                                    cells' solutions, and what its sides are narrowed by
+    cell(planner, cx, cy) -> Cell                               one map cell (z14), solved once
 
-The planning frame is cut into square cores of BLOCK_M on a grid fixed in the frame (block (bx, by): bx * BLOCK_M ..), so
-a block is the same whichever cell asks for it. A block reads every member over its core and RAMP_M + MARGIN_M round it
-(and READ_PAD_M more, so the lines it solves are whole past its reach), solves that alone (steps 1 to 7 on its own line
-network; its paths cut free MARGIN_M past where its heights are used) and keeps its heights as outputs' pieces.
+Each map cell is solved once (#698): one LP over the paths it owns, a path (road or track chained from members, cut at the
+cell edges where nothing is near, network.cut_at_edges) being owned by the cell its arc-length midpoint is in, so each
+path is solved by one cell and by nobody else. The cell reads the members over itself and as far round as its own paths
+and their partners go (a partner: a path that joins or crosses one of its own), solves that, and keeps the heights of
+its own paths (as outputs' pieces), the decks of its crossings (the later of two owners' cell makes each: it has both
+final) and the pushes in plan of its own pieces.
 
-A cell's heights: its members (over the cell and CELL_PAD_M round it) as pieces (outputs.pieces of its own sampling),
-each point's height the blend of the blocks whose core it is within RAMP_M of (blend_weight: weights summing to 1),
-each block's height there read off that block's piece of the same feature and mode running the same way (DIR_COS) within
-NEAR_M. Two cells, and two blocks across a seam, give a point one height. Each piece then has what each side's band is
-narrowed by (narrow (k, 2): left, right of its own direction), the band less what fits there at those heights
-(shoulders.narrowing, #161)."""
+A partner owned by an earlier cell (rank: the class (x mod 2, y mod 2) of the cell, then y, x: a cell waits on the
+adjacent cells of lower class only, none of the same class beside it) is held at that cell's heights (its curve's controls
+fitted to them; problem.restrict: pins); a partner owned by a later cell is solved free and its answer dropped (the later
+cell will hold the paths of this one as its pins). Nothing is blended: a point's height is the first finite one over the
+3 x 3 cells round the cell it is in (read), a path being in one cell's answer only.
+
+A cell's heights for the build: its members (over the cell and CELL_PAD_M round it) as pieces (outputs.pieces of its own
+sampling), each point's height the cells' (read: a cell's piece of the same feature and mode running the same way
+(DIR_COS) within NEAR_M). Each piece then has what each side's band is narrowed by (narrow (k, 2): left, right of its
+own direction), the band less what fits there at those heights (shoulders.narrowing, #161)."""
 from dataclasses import dataclass, field
 import itertools
 import logging
@@ -29,44 +35,82 @@ from . import decks, ground, laws, layers, network, outputs, plan, problem, samp
 
 log = logging.getLogger("earthd.grading")
 
-BLOCK_M = 1500.0            # m: a block's core
-RAMP_M = 100.0              # m either side of a core's edge over which two blocks' heights are blended
-MARGIN_M = 300.0            # m past the blend each block's heights are kept (its network's paths are cut free that far)
-WORKERS = 6                 # blocks solved at once at most
-READ_PAD_M = 300.0          # m of members read past a block's reach
+WORKERS = 6                 # cells solved at once at most
+READ_PAD_M = 300.0          # m of members read round the cell to begin with (and past an open end of a path to be whole)
+GROW_MAX = 8                # reads at most, each past the open ends the one before found
 CELL_PAD_M = 150.0          # m round a cell whose members are its pieces (a plan reaches past its cell's edge)
-NEAR_M = 3.0                # m: a block's piece this near a point gives its height there (grading.SHAPES_NEAR_M)
+NEAR_M = 3.0                # m: a cell's piece this near a point gives its height there (grading.SHAPES_NEAR_M)
 DIR_COS = 0.5               # ... running within 60 deg of the point's line (a road over itself is not its own height)
-KEPT = 128                  # blocks a planner keeps
-BLOCK_SLOW_S = 60.0         # s: a block solve this long is logged as a warning, its stacks dumped while it still runs
-BUILD_SLOW_S = 20.0         # s: a block's network build this long is logged as a warning
-
-
-def blend_weight(xy, core, ramp_m=RAMP_M):
-    """A block's weight at the points xy: 1 inside its core past ramp_m from the edge, falling linearly to 0 ramp_m
-    outside it (two neighbours' weights sum to 1 across their shared edge; four at a corner)."""
-    c0, c1 = core
-    w = np.ones(len(xy))
-    r = 2.0 * ramp_m
-    for k in (0, 1):
-        w *= np.clip((xy[:, k] - (c0[k] - ramp_m)) / r, 0.0, 1.0) * np.clip(((c1[k] + ramp_m) - xy[:, k]) / r, 0.0, 1.0)
-    return w
+KEPT = 128                  # cells a planner keeps
+CELL_SLOW_S = 60.0          # s: a cell solve this long is logged as a warning, its stacks dumped while it still runs
+BUILD_SLOW_S = 20.0         # s: a cell's network build this long is logged as a warning
 
 
 @dataclass
-class Block:
-    """A solved block: core (lo, hi); prof {(fid, mode): (a (m, 2), b (m, 2), za (m,), zb (m,))} the segments of its
-    pieces where it solved them; seconds; diagnostics (the solve's); decks [(fid, xy_a, xy_b)] the roads on the ground
-    it makes decks over the tubes under them (decks.find), of the crossings in its core; moves {(fid, mode): (a, b,
-    va (m, 2), vb (m, 2))} the segments of the pieces it pushes aside in plan, each end's move (plan.moves, #319; the
-    build reads them, grading.planned_roads)."""
+class Cell:
+    """A solved map cell: core (lo, hi) its box in the planning frame; prof {(fid, mode): (a (m, 2), b (m, 2), za (m,), zb
+    (m,))} the segments of the pieces of the paths it owns (and of the ceilings of its crossings); seconds; diagnostics
+    (the solve's); decks [(fid, xy_a, xy_b)] the roads on the ground it makes decks over the tubes under them
+    (decks.find), of the crossings it owns; moves {(fid, mode): (a, b, va (m, 2), vb (m, 2))} the segments of its own
+    pieces it pushes aside in plan, each end's move (plan.moves, #319; the build reads them, grading.planned_roads);
+    curves {path_key: (knots, controls)} the curve of each path it owns (along path_key's direction), what a later cell
+    whose paths meet it holds them at."""
     core: tuple
     prof: dict
     seconds: float
     diagnostics: dict
     decks: list = ()
     moves: dict = field(default_factory=dict)
+    curves: dict = field(default_factory=dict)
     index: dict = field(default_factory=dict, repr=False, compare=False)     # (fid, mode): _Segments, made once (z_at)
+
+
+def cell_id(x, y):
+    """One int for the map cell (x, y)."""
+    return (int(x) << 32) | int(y)
+
+
+def cell_of_id(v):
+    """(x, y) of cell_id's int."""
+    v = int(v)
+    return v >> 32, v & 0xFFFFFFFF
+
+
+def rank(x, y):
+    """The order cells are solved in: the class (x mod 2, y mod 2), then y, x. Two cells beside each other (the 3 x 3
+    round a cell) are of different classes, so a cell waits on the cells of lower class round it, and on none of its
+    own."""
+    return ((int(x) & 1) * 2 + (int(y) & 1), int(y), int(x))
+
+
+def neighbourhood(x, y):
+    """[(x, y)] of the 3 x 3 cells round (x, y), it first."""
+    return [(x, y)] + [(x + dx, y + dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
+
+
+def cells_xy(planner):
+    """Points (k, 2) in the planner's frame -> (k, 2) the (x, y) of the map cell each is in (mapcells.cells_xy, the build's
+    own reading of which cell a point is in)."""
+    import mapcells
+
+    def xy_of(xy):
+        xy = np.asarray(xy, np.float64).reshape(-1, 2)
+        if not len(xy):
+            return np.zeros((0, 2), np.int64)
+        la, lo, _ = planner.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        x, y = mapcells.cells_xy(np.asarray(la, np.float64), np.asarray(lo, np.float64))
+        return np.stack([np.asarray(x, np.int64), np.asarray(y, np.int64)], axis=1)
+    return xy_of
+
+
+def cell_ids(planner):
+    """Points (k, 2) in the planner's frame -> (k,) the cell_id of the map cell each is in."""
+    xy_of = cells_xy(planner)
+
+    def ids(xy):
+        c = xy_of(xy)
+        return (c[:, 0] << 32) | c[:, 1]
+    return ids
 
 
 def touches(line, lo, hi):
@@ -103,54 +147,95 @@ def _segments(pcs_prof):
     return {key: tuple(np.concatenate(c) for c in zip(*v)) for key, v in acc.items()}
 
 
-def _moves(net, sm, pr, z, dk, where_):
-    """Block.moves of a solved block: plan.moves of its pieces at their heights (its decks over tubes lids), the
-    pieces with a move kept whole."""
+def _moves(net, sm, pr, z, dk, where_, mine):
+    """Cell.moves of a solved cell: plan.moves of the pieces of its paths and their partners at their heights (its decks
+    over tubes lids), the shortfalls of its own paths alone (plan.moves' own), the pieces with a move whole."""
     pcs = outputs.pieces_on_paths(net, sm, z)
     lids = [_on_decks(xy, [(a, b) for f, a, b in dk if f == outputs.fid_of(net.members[i])])
             if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in pcs]
-    mv = plan.moves(net, sm, pr, pcs, lids, where_, z)
+    mv = plan.moves(net, sm, pr, pcs, lids, where_, z, own=mine)
     got = {}
-    for (i, xy, _z, _p, _s), v in zip(pcs, mv):
-        if np.abs(v).max(initial=0.0) > 0.0:
+    for (i, xy, _z, p, _s), v in zip(pcs, mv):
+        if p in mine and np.abs(v).max(initial=0.0) > 0.0:
             m = net.members[i]
             got.setdefault(outputs.fid_of(m), []).append((xy, v, outputs.MODE[m.kind]))
     return _segments(got)
 
 
-def solve_block(planner, bx, by):
-    """Block (bx, by) of the planner's frame, solved (not kept: block() keeps it). The solve reads the map's own
-    ranges (roads.map_only): the decks it finds are the build's, never its own input."""
-    import roads as _roads
-    with _roads.map_only():
-        return _solve_block(planner, bx, by)
+def _path_line(net, p):
+    """(k, 2) path p's line, its members' end to end in the path's direction."""
+    parts = []
+    for i, forward in net.paths[p].parts:
+        ln = np.asarray(net.net.lines[i], np.float64)[:, :2]
+        parts.append(ln if forward else ln[::-1])
+    return np.concatenate(parts)
 
 
-def _posed(planner, bx, by):
-    """(core lo, core hi, members, network, samples, problem) of block (bx, by): its network is every member over its
-    core and the reach round it (and READ_PAD_M more); members [] (and the rest None) where there are none."""
-    c0 = np.array([bx, by], np.float64) * BLOCK_M
-    c1 = c0 + BLOCK_M
-    reach = RAMP_M + MARGIN_M
-    box = (c0 - reach - READ_PAD_M, c1 + reach + READ_PAD_M)
-    ms = members_in(planner, *box)
-    if not ms:
-        return c0, c1, ms, None, None, None
-    t1 = time.perf_counter()
-    net = network.build(ms, _linenet.Network(), box)
-    if time.perf_counter() - t1 > BUILD_SLOW_S:
-        log.warning("grading: 3D block (%d, %d) of region %s: its network of %d members took %.1f s to build",
-                    bx, by, planner.region, len(ms), time.perf_counter() - t1)
-    sm = samples.sample(net, layers.order(net))
-    g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
-    pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)))
-    return c0, c1, ms, net, sm, pr
+def _lines(net):
+    """[(k, 2)] each path's line."""
+    return [_path_line(net, p) for p in range(len(net.paths))]
 
 
-def _used(sm, c0, c1):
-    """(N,) bool: the samples within RAMP_M + MARGIN_M of the core: where the block's heights are used."""
-    r = RAMP_M + MARGIN_M
-    return ((sm.xy >= c0 - r) & (sm.xy <= c1 + r)).all(1)
+def _owner(line, ids):
+    """The cell_id of the point at the middle of a path's line's arc length."""
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+    h = 0.5 * float(s[-1])
+    return int(ids(np.array([[np.interp(h, s, line[:, 0]), np.interp(h, s, line[:, 1])]]))[0])
+
+
+def _ring(net, lines, mine):
+    """{paths} the cell's partners: the paths with a point within the volumes' reach of one of its own paths' line (two
+    paths' volumes, the pairs of a clearance and a join's, lie within twice a lane and a sample step of each other, the
+    clearance's pad more; every join and crossing of the network is within it)."""
+    from scipy.spatial import cKDTree
+    reach = 2.0 * max(max(float(m.lane), float(m.half)) for m in net.members) + samples.STEP_M + problem.CLEAR_PAD_M
+    pts, pid = [], []
+    for p, ln in enumerate(lines):
+        d = network._dense(ln)
+        pts.append(d)
+        pid.append(np.full(len(d), p, np.int64))
+    pts, pid = np.concatenate(pts), np.concatenate(pid)
+    own = np.isin(pid, np.fromiter(mine, np.int64, len(mine)))
+    if not own.any():
+        return set()
+    hit = cKDTree(pts[own]).query_ball_tree(cKDTree(pts), reach)
+    got = {int(q) for near in hit for q in pid[near]}
+    return got - set(mine)
+
+
+def _read(planner, cx, cy):
+    """(box, members, network, owner (P,) cell_id per path, mine {paths the cell owns}, ring {its partners}): the members
+    read over the cell and READ_PAD_M round it, then past the open ends (an end outside the box may go on to what was not
+    read) of every path that touches the cell and of every partner of one the cell owns (_ring), until each is whole: so
+    each one's owner (its arc midpoint's cell) is the one every other cell reading it finds."""
+    ids = cell_ids(planner)
+    home = cell_id(cx, cy)
+    lo, hi = cell_box(planner, (cx, cy))
+    box = (lo - READ_PAD_M, hi + READ_PAD_M)
+    for turn in range(GROW_MAX):
+        ms = members_in(planner, *box)
+        if not ms:
+            return box, ms, None, None, set(), set()
+        net = network.build(ms, _linenet.Network(), box, cell_of=cells_xy(planner))
+        lines = _lines(net)
+        owner = np.array([_owner(ln, ids) for ln in lines], np.int64)
+        touch = [p for p, ln in enumerate(lines) if (ids(network._dense(ln)) == home).any()]
+        mine = {p for p in touch if owner[p] == home}
+        ring = _ring(net, lines, mine) if mine else set()
+
+        def open_ends(p):
+            ln = lines[p]
+            if net.paths[p].closed:
+                return []
+            return [e for e in (ln[0], ln[-1]) if not (np.all(e >= box[0]) and np.all(e <= box[1]))]
+        need = set(touch) | ring
+        ends = [e for p in sorted(need) for e in open_ends(p)]
+        if not ends:
+            return box, ms, net, owner, mine, ring
+        ends = np.array(ends)
+        box = (np.minimum(box[0], ends.min(0) - READ_PAD_M), np.maximum(box[1], ends.max(0) + READ_PAD_M))
+    log.warning("grading: 3D cell (%d, %d) of region %s: paths still open after %d reads", cx, cy, planner.region, GROW_MAX)
+    return box, ms, net, owner, mine, ring
 
 
 def shore(planner, net, sm, g):
@@ -171,25 +256,25 @@ def shore(planner, net, sm, g):
     return out
 
 
-def where(planner, bx, by):
-    """Block (bx, by) as a NotSolved names it: the block, its region and the place of its core's centre (lat, lon), the
-    general area a player is in for the test and eval side to search (conflict, server/evals/block_conflict.py)."""
-    c = (np.array([bx, by], np.float64) + 0.5) * BLOCK_M
-    la, lo, _ = planner.frame.enu_to_geodetic(np.array([c[0]]), np.array([c[1]]), 0.0)
-    return "block (%d, %d) of region (%d, %d) at %.5f, %.5f" % (bx, by, int(planner.region[0]), int(planner.region[1]),
-                                                                float(np.ravel(la)[0]), float(np.ravel(lo)[0]))
+def where(planner, cx, cy):
+    """Cell (cx, cy) as a NotSolved names it: the cell, its region and the place of its centre (lat, lon), the general
+    area a player is in for the test and eval side to search (conflict, server/evals/block_conflict.py)."""
+    import mapcells
+    la, lo = mapcells.CellKey(mapcells.ZOOM, int(cx), int(cy)).center()
+    return "cell (%d, %d) of region (%d, %d) at %.5f, %.5f" % (cx, cy, int(planner.region[0]), int(planner.region[1]),
+                                                               float(la), float(lo))
 
 
 _WHERE_RE = None
 
 
 def where_of(text):
-    """[(region (rx, ry), block (bx, by), (lat, lon))] of every block a text (a NotSolved, a log) names as where() does,
-    each once, in order."""
+    """[(region (rx, ry), cell (x, y), (lat, lon))] of every cell a text (a NotSolved, a log) names as where() does, each
+    once, in order."""
     global _WHERE_RE
     import re
     if _WHERE_RE is None:
-        _WHERE_RE = re.compile(r"block \((-?\d+), (-?\d+)\) of region \((-?\d+), (-?\d+)\) at (-?[\d.]+), (-?[\d.]+)")
+        _WHERE_RE = re.compile(r"cell \((-?\d+), (-?\d+)\) of region \((-?\d+), (-?\d+)\) at (-?[\d.]+), (-?[\d.]+)")
     out = []
     for m in _WHERE_RE.finditer(text):
         got = ((int(m[3]), int(m[4])), (int(m[1]), int(m[2])), (float(m[5]), float(m[6])))
@@ -198,109 +283,217 @@ def where_of(text):
     return out
 
 
-def conflict(planner, bx, by):
-    """What contradicts in block (bx, by) when it has no answer (solve.conflict: each law and clearance by its place and
-    its paths; [] when it has one). The test and eval side's search: it solves the block many times, minutes on a city's
-    block, so no player waits for it (#210)."""
+KEY_M = 0.01                # m: the places a path is known by (path_key) are read to this
+
+
+def path_key(net, p):
+    """(key, reversed): what path p is, the same in every cell that reads it, and whether the path runs the other way along
+    it than the key does. The key is the path's places, its two ends' and its middle's (by arc length), to KEY_M: the
+    members' own keys are the read's (the copies one_way numbers, a cut's pieces), the line is the map's. The key's way is
+    the one that begins at the lesser end."""
+    ln = _path_line(net, p)
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(ln, axis=0).T))]
+    mid = np.array([np.interp(0.5 * s[-1], s, ln[:, 0]), np.interp(0.5 * s[-1], s, ln[:, 1])])
+    q = [tuple(np.round(np.asarray(v, np.float64) / KEY_M).astype(np.int64).tolist()) for v in (ln[0], mid, ln[-1])]
+    back = q[2] < q[0]
+    if back:
+        q = q[::-1]
+    return "%d,%d|%d,%d|%d,%d" % tuple(v for pt in q for v in pt), bool(back)
+
+
+def _turned(knots, controls):
+    """The curve (knots, controls) read the other way along its path."""
+    return float(knots[-1]) - np.asarray(knots, np.float64)[::-1], np.asarray(controls, np.float64)[::-1]
+
+
+def _pin_of(net, pr, p, blk, where_):
+    """(knots, controls) of path p held at the curve its owner cell blk solved it at (Cell.curves), turned about where the
+    two cells read the path the other way along. NotSolved where the cell has no such path."""
+    from .solve import NotSolved
+    key, back = path_key(net, p)
+    got = blk.curves.get(key)
+    if got is None:
+        raise NotSolved("grade3d: %s: %s is held at its owner cell's curve, which the cell does not have (%s; the cell has "
+                        "%d)" % (where_, pr.names[p], key, len(blk.curves)))
+    return _turned(*got) if back else got
+
+
+def _posed(planner, cx, cy):
+    """What cell (cx, cy)'s solve is made of, a dict: box, members ms, the network net of its paths and its ring's alone
+    (network.restrict: paths chained with every road that meets them, the work theirs only), samples sm, problem pr,
+    mine {its paths}, ring {its partners'}, owner (path -> cell_id), pins {path: controls} of the ring's paths an earlier
+    cell owns, sub (the problem of its paths and its ring's: problem.restrict); net None where no path is its own."""
+    box, ms, whole, owner, mine, ring = _read(planner, cx, cy)
+    if not ms or not mine:
+        return dict(box=box, ms=ms, net=None, mine=set(), ring=set(), owner=owner, pins={}, sub=None)
+    keep = sorted(mine | ring)
+    net = network.restrict(whole, keep)
+    at = {p: k for k, p in enumerate(keep)}
+    mine, ring, owner = {at[p] for p in mine}, {at[p] for p in ring}, owner[keep]
+    t1 = time.perf_counter()
+    sm = samples.sample(net, layers.order(net))
+    g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)))
+    if time.perf_counter() - t1 > BUILD_SLOW_S:
+        log.warning("grading: 3D cell (%d, %d) of region %s: its %d paths took %.1f s to pose", cx, cy, planner.region,
+                    len(net.paths), time.perf_counter() - t1)
+    mine_rank = rank(cx, cy)
+    earlier = {}
+    for q in sorted(ring):
+        who = cell_of_id(owner[q])
+        if rank(*who) < mine_rank:
+            earlier.setdefault(who, []).append(q)
+    got = solved_cells(planner, sorted(earlier), threads=True)
+    pins = {}
+    for who, qs in earlier.items():
+        for q in qs:
+            pins[q] = _pin_of(net, pr, q, got[who], where(planner, cx, cy))
+    return dict(box=box, ms=ms, net=net, sm=sm, pr=pr, mine=mine, ring=ring, owner=owner, pins=pins,
+                sub=problem.restrict(pr, mine, pins), ground=g)
+
+
+def conflict(planner, cx, cy):
+    """What contradicts in cell (cx, cy) when it has no answer (solve.conflict: each law and clearance by its place and
+    its paths; [] when it has one). The test and eval side's search: it solves the cell many times, minutes on a city's
+    cell, so no player waits for it (#210)."""
     import roads as _roads
     with _roads.map_only():
-        _c0, _c1, _ms, _net, _sm, pr = _posed(planner, bx, by)
-    return [] if pr is None else solve.conflict(pr)
+        ctx = _posed(planner, cx, cy)
+    return [] if ctx["sub"] is None else solve.conflict(ctx["sub"])
 
 
-def _solve_block(planner, bx, by):
+def solve_cell(planner, cx, cy):
+    """Cell (cx, cy) of the planner's frame, solved (not kept: cell() keeps it). The solve reads the map's own ranges
+    (roads.map_only): the decks it finds are the build's, never its own input."""
+    import roads as _roads
+    with _roads.map_only():
+        return _solve_cell(planner, cx, cy)
+
+
+def _solve_cell(planner, cx, cy):
     t0 = time.perf_counter()
-    c0, c1, ms, net, sm, pr = _posed(planner, bx, by)
-    if not ms:
-        return Block((c0, c1), {}, time.perf_counter() - t0, {"members": 0})
-    used = _used(sm, c0, c1)
-    z = np.full(len(sm), np.nan)
-    d = {}
-    if used.any():
-        sol = solve.solve(pr, where(planner, bx, by))
-        d = sol.diagnostics
-        z[used] = sol.z[used]
-    prof = outputs.profiles(net, sm, z)
-    for fid, lst in (outputs.ceilings(net, sm, pr, z) if used.any() else {}).items():
+    lo, hi = cell_box(planner, (cx, cy))
+    ctx = _posed(planner, cx, cy)
+    if ctx["sub"] is None:
+        return Cell((lo, hi), {}, time.perf_counter() - t0, {"members": len(ctx["ms"])})
+    net, sm, pr, mine = ctx["net"], ctx["sm"], ctx["pr"], ctx["mine"]
+    where_ = where(planner, cx, cy)
+    sol = solve.solve(ctx["sub"], where_)
+    d = sol.diagnostics
+    z = sol.z
+    rk = [rank(*cell_of_id(v)) for v in ctx["owner"]]
+    mine_rank = rank(cx, cy)
+
+    def own(a, b):                  # (the crossings of this cell: the later of its two paths' owners, who has both final)
+        return max(rk[a], rk[b]) == mine_rank
+    zown = np.full(len(sm), np.nan)                 # (what the cell keeps: its own paths' heights)
+    for p in mine:
+        zown[sm.of(p)] = z[sm.of(p)]
+    prof = outputs.profiles(net, sm, zown)
+    for fid, lst in outputs.ceilings(net, sm, pr, z, own).items():
         prof.setdefault(fid, []).extend(lst)
-    dk = decks.find(net, sm, pr, z, c0, c1) if used.any() else []
-    mv = _moves(net, sm, pr, z, dk, where(planner, bx, by)) if used.any() else {}
+    dk = decks.find(net, sm, pr, z, own)
+    mv = _moves(net, sm, pr, z, dk, where_, mine)
     diag = {"status": d.get("status"), "rows": d.get("rows"), "unknowns": d.get("unknowns"), "controls": d.get("controls"),
-            "members": len(ms), "samples": len(sm), "lp": d.get("lp")}
-    return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk, mv)
+            "members": len(ctx["ms"]), "samples": len(sm), "lp": d.get("lp"), "owned": len(mine), "ring": len(ctx["ring"]),
+            "pinned": len(ctx["pins"])}
+    coff = np.r_[0, np.cumsum([c["curve"].n_control for c in ctx["sub"].chains])].astype(np.int64)
+    curves_out = {}
+    for p in sorted(mine):
+        key, back = path_key(net, p)
+        got = (np.asarray(pr.chains[p]["curve"].knots, np.float64), np.asarray(sol.c[coff[p]:coff[p + 1]], np.float64))
+        curves_out[key] = _turned(*got) if back else got
+    return Cell((lo, hi), _segments(prof), time.perf_counter() - t0, diag, dk, mv, curves_out)
 
 
-def block(planner, bx, by):
-    """Block (bx, by), solved once a run: the first asking thread of the first asking process solves it, the others
-    wait for it and read it (the shared plan cache's blocks, plancache.block_*; a process without one: once per
-    planner). A block with no answer is solved once too: its NotSolved is kept (plancache.block_none) and raised to
-    every later asker."""
+def solved_cells(planner, keys, threads=False):
+    """{(x, y): Cell} of the cells keys, each solved if it is not yet (the ones no cell has asked for yet side by side: the
+    kernel releases the GIL)."""
+    keys = list(keys)
+    if threads and len(keys) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        import xproc
+        check = xproc.thread_cancel()
+
+        def one(k):             # (the asking thread's cancel check: a place a teleport left gives up its cells here too)
+            xproc.set_thread_cancel(check)
+            return cell(planner, *k)
+        with ThreadPoolExecutor(min(len(keys), WORKERS)) as ex:
+            return dict(zip(keys, ex.map(one, keys)))
+    return {k: cell(planner, *k) for k in keys}
+
+
+def cell(planner, cx, cy):
+    """Cell (cx, cy), solved once a run: the first asking thread of the first asking process solves it, the others wait
+    for it and read it (the shared plan cache's cells, plancache.cell_*; a process without one: once per planner). A cell
+    with no answer is solved once too: its NotSolved is kept (plancache.cell_none) and raised to every later asker."""
     from .solve import NotSolved
+    key = (int(cx), int(cy))
     with planner.lock:
-        memo = planner.__dict__.setdefault("_grade3d_blocks", {})
-        locks = planner.__dict__.setdefault("_grade3d_block_locks", {})
-        got = memo.get((bx, by))
+        memo = planner.__dict__.setdefault("_grade3d_cells", {})
+        locks = planner.__dict__.setdefault("_grade3d_cell_locks", {})
+        got = memo.get(key)
         if got is not None:
             return _kept(got)
-        lk = locks.setdefault((bx, by), threading.RLock())
+        lk = locks.setdefault(key, threading.RLock())
     with lk:
         with planner.lock:
-            got = memo.get((bx, by))
+            got = memo.get(key)
         if got is not None:
             return _kept(got)
         import xproc
-        xproc.check_cancel()    # (a block of a place a teleport left is not solved for it: given up before it is claimed)
+        xproc.check_cancel()    # (a cell of a place a teleport left is not solved for it: given up before it is claimed)
         shared = planner.shared
         tag = None if shared is None else "%d_%d" % tuple(planner.region)
-        got, mine = shared.block_claim(tag, bx, by) if shared is not None else (None, False)
+        got, mine = shared.cell_claim(tag, *key) if shared is not None else (None, False)
         try:
             if got is None:
-                import stackdump    # (a block still solving after BLOCK_SLOW_S: which one, and where it is, while it is)
-                what = "3D block (%d, %d) of region %s still solving after %.0f s" % (bx, by, planner.region,
-                                                                                    BLOCK_SLOW_S)
-                watch = stackdump.watch(BLOCK_SLOW_S, what)
+                import stackdump    # (a cell still solving after CELL_SLOW_S: which one, and where it is, while it is)
+                what = "3D cell (%d, %d) of region %s still solving after %.0f s" % (key + (planner.region, CELL_SLOW_S))
+                watch = stackdump.watch(CELL_SLOW_S, what)
                 try:
-                    got = solve_block(planner, bx, by)
+                    got = solve_cell(planner, *key)
                 except NotSolved as e:
-                    log.error("grading: 3D block (%d, %d) of region %s: %s: %s", bx, by, planner.region,
+                    log.error("grading: 3D cell (%d, %d) of region %s: %s: %s", key[0], key[1], planner.region,
                               type(e).__name__, e)
                     if mine:
-                        shared.block_none(tag, bx, by, e)
+                        shared.cell_none(tag, *key, e)
                     with planner.lock:
                         if len(memo) >= KEPT:
                             memo.clear()
-                        memo[(bx, by)] = e
+                        memo[key] = e
                     raise
                 except Exception as e:
-                    log.error("grading: 3D block (%d, %d) of region %s: %s: %s", bx, by, planner.region,
+                    log.error("grading: 3D cell (%d, %d) of region %s: %s: %s", key[0], key[1], planner.region,
                               type(e).__name__, e)
                     raise
                 finally:
                     watch.cancel()
                 dg = got.diagnostics
-                log.log(logging.WARNING if got.seconds > BLOCK_SLOW_S else logging.INFO,
-                        "grading: 3D solve block (%d, %d) of region %s: %.1f s, %s (%s members, %s samples, %s rows, "
-                        "%d decks; %s controls, %s unknowns; LP %s)", bx, by, planner.region, got.seconds,
-                        dg.get("status"), dg.get("members"), dg.get("samples"), dg.get("rows"), len(got.decks),
+                log.log(logging.WARNING if got.seconds > CELL_SLOW_S else logging.INFO,
+                        "grading: 3D solve cell (%d, %d) of region %s: %.1f s, %s (%s members, %s samples, %s rows, "
+                        "%d decks; %s owned paths, %s in its ring, %s held; %s controls, %s unknowns; LP %s)", key[0],
+                        key[1], planner.region, got.seconds, dg.get("status"), dg.get("members"), dg.get("samples"),
+                        dg.get("rows"), len(got.decks), dg.get("owned"), dg.get("ring"), dg.get("pinned"),
                         dg.get("controls"), dg.get("unknowns"), dg.get("lp"))
-                if dg.get("members") and dg.get("status") != "Solved":
-                    log.warning("grading: 3D block (%d, %d) of region %s: its core has no solved heights (%s)",
-                                bx, by, planner.region, dg)
-                if mine and not shared.block_store(tag, bx, by, got):
-                    log.warning("grading: 3D block (%d, %d) of region %s not written to the shared cache: the run's "
-                                "other processes solve it again", bx, by, planner.region)
+                if dg.get("owned") and dg.get("status") != "Solved":
+                    log.warning("grading: 3D cell (%d, %d) of region %s: its paths have no solved heights (%s)",
+                                key[0], key[1], planner.region, dg)
+                if mine and not shared.cell_store(tag, *key, got):
+                    log.warning("grading: 3D cell (%d, %d) of region %s not written to the shared cache: the run's "
+                                "other processes solve it again", key[0], key[1], planner.region)
         finally:
             if mine:
-                shared.block_release(tag, bx, by)
+                shared.cell_release(tag, *key)
         with planner.lock:
             if len(memo) >= KEPT:
                 memo.clear()
-            memo[(bx, by)] = got
+            memo[key] = got
         return _kept(got)
 
 
 def _kept(got):
-    """A kept block, or its kept NotSolved raised again (a new one of its message: one exception object raised from
+    """A kept cell, or its kept NotSolved raised again (a new one of its message: one exception object raised from
     several threads would chain their tracebacks)."""
     from .solve import NotSolved
     if isinstance(got, NotSolved):
@@ -309,9 +502,9 @@ def _kept(got):
 
 
 class _Segments:
-    """A block's piece of one feature and mode, indexed once (z_at): its segments a (m, 2), ab, za, zb (m,), each one's
+    """A cell's piece of one feature and mode, indexed once (z_at): its segments a (m, 2), ab, za, zb (m,), each one's
     direction, and a tree of their midpoints. A cell's every point was measured against every segment of its road's
-    piece in every block it reaches: 12.8 million distances for one cell at Compiègne, 0.9 s each time a process asked,
+    piece in every cell it reaches: 12.8 million distances for one cell at CompiÃ¨gne, 0.9 s each time a process asked,
     the far tiles' largest cost (#206). Searched within NEAR_M plus the longest half segment of their midpoints, a point
     meets only the segments that can lie within NEAR_M of it."""
 
@@ -333,24 +526,24 @@ def _segments_of(blk, key, store="prof"):
 
 
 def z_at(blk, fid, mode, pts, tan):
-    """The height of block blk's piece of road fid's (mode) at the points pts (n, 2) whose line runs along tan (n, 2):
+    """The height of cell blk's piece of road fid's (mode) at the points pts (n, 2) whose line runs along tan (n, 2):
     its segment nearest each within NEAR_M running the same way (of those as near, the first; fid's own id first);
-    NaN where none is. The road's family, as the build reads it (grading._shape_pick): a block keeps whichever copy
+    NaN where none is. The road's family, as the build reads it (grading._shape_pick): a cell keeps whichever copy
     one_road kept of the cells it reads, the road's lane section "<road>~lanes<a>-<b>" or the road itself, and a cell's
     region another where it reads other cells. Read by its own id alone, the A25's ground west of its viaduct at Popoli,
-    solved by its block under the road's own id and asked for as its lane section, had no height in the cell, and the
+    solved by its cell under the road's own id and asked for as its lane section, had no height in the cell, and the
     cell's plans could not be made (SolveMissing)."""
     return _value_at(blk, "prof", fid, mode, pts, tan, np.full(len(pts), np.nan))
 
 
 def move_at(blk, fid, mode, pts, tan):
-    """(n, 2): block blk's move in plan (Block.moves) of road fid's piece (mode) at the points pts (n, 2) whose line
+    """(n, 2): cell blk's move in plan (Cell.moves) of road fid's piece (mode) at the points pts (n, 2) whose line
     runs along tan (n, 2), read as z_at reads a height (the road's family); 0 where it moves none."""
     return _value_at(blk, "moves", fid, mode, pts, tan, np.zeros((len(pts), 2)))
 
 
 def _value_at(blk, store, fid, mode, pts, tan, out):
-    """z_at's reading of block blk's store ("prof": heights, "moves": moves in plan) into out, where it gives one."""
+    """z_at's reading of cell blk's store ("prof": heights, "moves": moves in plan) into out, where it gives one."""
     have = getattr(blk, store)
     road = str(fid).partition("~lanes")[0]
     keys = sorted((k for k in have if k[1] == mode and str(k[0]).partition("~lanes")[0] == road),
@@ -400,60 +593,53 @@ def _tangents(xy):
 
 
 def decks_at(planner, fid, pts):
-    """[(xy_a, xy_b)] of road fid's decks (decks.find) the blocks hold around the points pts (n, 2: where it crosses a
-    tube), each block solved if it is not yet; each crossing's from the block whose core holds it."""
+    """[(xy_a, xy_b)] of road fid's decks (decks.find) the cells hold around the points pts (n, 2: where it crosses a
+    tube), each cell solved if it is not yet: the cells of the 3 x 3 round each point's (the later of a crossing's two
+    owners is within one cell of it), each crossing's deck from the cell that owns it."""
     pts = np.asarray(pts, np.float64).reshape(-1, 2)
     if not len(pts):
         return []
-    need = sorted({b for q in pts for b in blocks_over(q, q)})
+    ids = cell_ids(planner)(pts)
+    need = sorted({k for v in np.unique(ids).tolist() for k in neighbourhood(*cell_of_id(v))})
     out = []
-    for bx, by in need:
-        for f, a, b in block(planner, bx, by).decks:
+    for blk in solved_cells(planner, need, threads=True).values():
+        for f, a, b in blk.decks:
             if f == fid and not any(np.allclose(a, a2) and np.allclose(b, b2) for a2, b2 in out):
                 out.append((a, b))
     return out
 
 
-def blended(blks, fid, mode, xy):
-    """(z (k,), move (k, 2)) of a road's points xy (k, 2) of feature fid and mode: each point's the blend of the blocks
-    blks whose core it is within RAMP_M of (blend_weight), each block's read off its piece of the same feature and
-    mode running the same way within NEAR_M (z_at, move_at). z NaN where no block gives one; a block that solved the
-    point (its height there) and moves it none moves it 0. One blend for the heights and the moves: cell_profiles'
-    pieces and the build's roads layer (grading's plan hook) put a road's every point in one place."""
+def read(cells, fid, mode, xy):
+    """(z (k,), move (k, 2)) of a road's points xy (k, 2) of feature fid and mode: each point's the first finite height of
+    the cells (its own cell's first: neighbourhood), read off the cell's piece of the same feature and mode running the
+    same way within NEAR_M (z_at, move_at); no blend, a path being in one cell's answer. z NaN where no cell gives one;
+    the move of the cell that gave the height (0 where it moves none). One reading for the heights and the moves:
+    cell_profiles' pieces and the build's roads layer (grading's plan hook) put a road's every point in one place."""
     xy = np.asarray(xy, np.float64)
-    tan = _tangents(xy)
-    num, den = np.zeros(len(xy)), np.zeros(len(xy))
-    vnum = np.zeros((len(xy), 2))
+    z = np.full(len(xy), np.nan)
+    v = np.zeros((len(xy), 2))
     if not len(xy):
-        return num, vnum
-    lo, hi = xy.min(0), xy.max(0)
-    for blk in blks:
-        if (hi <= np.asarray(blk.core[0]) - RAMP_M).any() or (lo >= np.asarray(blk.core[1]) + RAMP_M).any():
-            continue            # (its weight is 0 at every point: blend_weight)
-        w = blend_weight(xy, blk.core, RAMP_M)
-        if not (w > 0).any():
+        return z, v
+    tan = _tangents(xy)
+    for blk in cells:
+        todo = np.flatnonzero(~np.isfinite(z))
+        if not len(todo):
+            break
+        zb = z_at(blk, fid, mode, xy[todo], tan[todo])
+        ok = np.isfinite(zb)
+        if not ok.any():
             continue
-        zb = z_at(blk, fid, mode, xy, tan)
-        ok = (w > 0) & np.isfinite(zb)
-        num[ok] += w[ok] * zb[ok]
-        den[ok] += w[ok]
+        z[todo[ok]] = zb[ok]
         if blk.moves:
-            vnum[ok] += w[ok, None] * move_at(blk, fid, mode, xy[ok], tan[ok])
-    z = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)
-    v = vnum / np.where(den > 0, den, 1.0)[:, None]
+            v[todo[ok]] = move_at(blk, fid, mode, xy[todo[ok]], tan[todo[ok]])
     return z, v
 
 
-def blocks_over(lo, hi):
-    """[(bx, by)] of the blocks whose core is within RAMP_M of the box lo..hi."""
-    a = np.floor((np.asarray(lo) - RAMP_M) / BLOCK_M).astype(int)
-    b = np.floor((np.asarray(hi) + RAMP_M) / BLOCK_M).astype(int)
-    return [(x, y) for x in range(a[0], b[0] + 1) for y in range(a[1], b[1] + 1)]
-
-
 def cell_box(planner, home):
-    """(lo, hi) of map cell home in the planner's frame."""
+    """(lo, hi) of map cell home (a CellKey, its text, or (x, y)) in the planner's frame."""
     import mapcells
+    if isinstance(home, tuple):
+        home = mapcells.CellKey(mapcells.ZOOM, int(home[0]), int(home[1]))
     w, s, e, n = (home if isinstance(home, mapcells.CellKey) else mapcells.parse(str(home))).bounds()
     x, y, _ = planner.frame.geodetic_to_enu(np.array([s, s, n, n], np.float64), np.array([w, e, w, e], np.float64), 0.0)
     xy = np.stack([np.asarray(x, np.float64), np.asarray(y, np.float64)], axis=1)
@@ -515,33 +701,19 @@ def deck_lines(xy, z, spans):
         ss = np.r_[lo, s[(s > lo) & (s < hi)], hi]
         out.append((np.c_[np.interp(ss, s, xy[:, 0]), np.interp(ss, s, xy[:, 1])], np.interp(ss, s, z)))
     return out
-    d = np.diff(xy, axis=0)
-    L = np.hypot(d[:, 0], d[:, 1])
-    s = np.r_[0.0, np.cumsum(L)]
-    for a, b in spans:
-        at = []
-        for q in (a, b):
-            w = np.asarray(q, np.float64) - xy[:-1]
-            t = np.clip((w * d).sum(1) / np.maximum(L * L, 1e-12), 0.0, 1.0)
-            gap = np.hypot(*(w - t[:, None] * d).T)
-            j = int(np.argmin(gap))
-            at.append((float(s[j] + t[j] * L[j]), float(gap[j])))
-        if min(at[0][1], at[1][1]) > DECK_ON_LINE_M:
-            continue
-        lo, hi = sorted((at[0][0], at[1][0]))
-        if hi - lo > 0.0:
-            on |= (s >= lo) & (s <= hi)
-    return on
 
 
 def cell_profiles(planner, home):
-    """{fid: [(xy, z, mode, narrow[, deck, on])]} of map cell home: its members' pieces, their heights the blocks'
-    blended, and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the
-    blocks make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along
-    the piece), its narrow then the road's on the ground all along, and which of its points are on the deck (on (k,)
-    bool, _on_decks of the blocks' decks: the one answer to where the solve made a deck of it). The members as the solve has them, the
-    map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there)."""
+    """{fid: [(xy, z, mode, narrow[, deck, on])]} of map cell home: its members' pieces, their heights the cells' (read),
+    and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the cells
+    make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along the
+    piece), its narrow then the road's on the ground all along, and which of its points are on the deck (on (k,) bool,
+    _on_decks of the cells' decks: the one answer to where the solve made a deck of it). The members as the solve has
+    them, the map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it
+    there)."""
+    import mapcells
     import roads as _roads
+    home = home if isinstance(home, mapcells.CellKey) else mapcells.parse(str(home))
     lo, hi = cell_box(planner, home)
     with _roads.map_only():
         ms = members_in(planner, lo - CELL_PAD_M, hi + CELL_PAD_M)
@@ -552,32 +724,19 @@ def cell_profiles(planner, home):
     pcs = outputs.pieces_on_paths(net, sm, np.zeros(len(sm)))
     if not pcs:
         return {}
-    allxy = np.concatenate([xy for _i, xy, _z, _p, _s in pcs])
-    need = blocks_over(allxy.min(0), allxy.max(0))
-    if len(need) > 1:           # (the blocks no cell has asked for yet, side by side: the kernel releases the GIL)
-        from concurrent.futures import ThreadPoolExecutor
-        import xproc
-        check = xproc.thread_cancel()
-
-        def one(k):             # (the asking thread's cancel check: a place a teleport left gives up its blocks here too)
-            xproc.set_thread_cancel(check)
-            return block(planner, *k)
-        with ThreadPoolExecutor(min(len(need), WORKERS)) as ex:
-            got = dict(zip(need, ex.map(one, need)))
-    else:
-        got = {k: block(planner, *k) for k in need}
+    got = solved_cells(planner, neighbourhood(home.x, home.y), threads=True)     # (the home cell's first, then the ring's)
     solved, moved = [], []
     for i, xy, _z, p, ss in pcs:
         m = net.members[i]
-        z, v = blended(got.values(), outputs.fid_of(m), outputs.MODE[m.kind], xy)
+        z, v = read(got.values(), outputs.fid_of(m), outputs.MODE[m.kind], xy)
         ok = np.isfinite(z)
-        if ok.any() and not ok.all():   # (a point no block gave a height: its piece's neighbours', along it)
+        if ok.any() and not ok.all():   # (a point no cell gave a height: its piece's neighbours', along it)
             s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
             z = np.interp(s, s[ok], z[ok])
         solved.append((i, xy, z, p, ss))
         moved.append((i, xy + v, z, p, ss))
     # (step 10: what each side's band is narrowed by, at the heights: the shoulders that fit, #161; a road's points
-    # the blocks make a deck of over a tube, step 8, are that deck there. Each road where the blocks put it in plan,
+    # the cells make a deck of over a tube, step 8, are that deck there. Each road where the cells put it in plan,
     # step 11: the band and the wall between two roads pushed apart fit outside both, #319)
     spans = [(f, a, b) for blk in got.values() for f, a, b in blk.decks]
     lids = [_on_decks(xy, [(a, b) for f, a, b in spans if f == outputs.fid_of(net.members[i])])
@@ -605,7 +764,7 @@ def cell_profiles(planner, home):
                     narrow[near], lids[n].copy())
         prof.setdefault(outputs.fid_of(m), []).append(item)
     for fid in sorted({outputs.fid_of(net.members[i]) for i, *_r in solved if net.members[i].kind == "tunnel"}):
-        if fid in prof:         # (its ceiling and the tracks it carries, outputs.ceilings: none where no block has one)
+        if fid in prof:         # (its ceiling and the tracks it carries, outputs.ceilings: none where no cell has one)
             for mode in ("ceil", "carry"):
                 prof[fid].extend(_ceilings_held(got, fid, mode))
     return prof
@@ -613,18 +772,15 @@ def cell_profiles(planner, home):
 
 def _ceilings_held(got, fid, mode="ceil"):
     """[(xy (2, 2), z (2,), mode, narrow)] of tunnel fid's ceiling (outputs.ceilings' mode "ceil", or "carry"): each
-    block's segments as it has them, each from the block whose core holds its middle (a crossing's, as decks_at takes a
-    deck from the block whose core holds the crossing). Never resampled at other points: a run of the ceiling read at
-    the cell's points and again at the tube's lost its ends at each, and the footprint of a track at a run's end with
-    them (#269)."""
+    cell's segments as it has them (a cell makes those of the crossings it owns: decks_at takes a deck from the cell that
+    owns the crossing). Never resampled at other points: a run of the ceiling read at the cell's points and again at the
+    tube's lost its ends at each, and the footprint of a track at a run's end with them (#269)."""
     out = []
     for blk in got.values():
         seg = blk.prof.get((fid, mode))
         if seg is None:
             continue
         a, b, za, zb = seg
-        mid = 0.5 * (a + b)
-        own = ((mid >= blk.core[0]) & (mid < blk.core[1])).all(axis=1)
-        for k in np.flatnonzero(own):
+        for k in range(len(a)):
             out.append((np.stack([a[k], b[k]]), np.array([za[k], zb[k]]), mode, np.zeros((2, 2))))
     return out

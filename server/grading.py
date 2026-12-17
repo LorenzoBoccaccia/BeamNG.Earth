@@ -7480,7 +7480,7 @@ PLAN_KEPT_KEYS = ("_bnge_stamp", "_bnge_fallback", "_osm_built", "_rails_built",
 
 def planned_roads(store, md, key, feats):
     """feats (cell key's roads layer, as the decode made it) as the build reads it: each road the 3D solve moves in
-    plan (the blocks over the layer: grade3d.region.blended's moves of its "set" pieces) moved there, its line read
+    plan (the cells round the layer's: grade3d.region.read's moves of its "set" pieces) moved there, its line read
     every roads.LINE_STEP_M where it moves (as its lines are where they taper, shift or move); feats itself where none moves. Kept on feats (one copy per layer object)."""
     memo = feats.__dict__.get("_bnge_planned")
     if memo is not None and memo[0] is store:
@@ -7501,10 +7501,9 @@ def _planned_roads(store, md, key, feats):
     key = mapcells.parse(str(key)) if not isinstance(key, mapcells.CellKey) else key
     pl = store.planner_of_cell(key)
     xy = feats.xy_in(pl.frame)
-    # (the blocks over the cell and CELL_PAD_M round it, as its heights' (region.cell_profiles): a long road's copy is
-    # moved where its cell's are, not along its whole length kilometres off)
-    lo, hi = _region.cell_box(pl, key)
-    got = {k: _region.block(pl, *k) for k in _region.blocks_over(lo - _region.CELL_PAD_M, hi + _region.CELL_PAD_M)}
+    # (the cells round the cell, as its heights' (region.cell_profiles): a long road's copy is moved where its cell's
+    # are, not along its whole length kilometres off)
+    got = _region.solved_cells(pl, _region.neighbourhood(key.x, key.y), threads=True)
     fids = {f for blk in got.values() for f, mode in blk.moves if mode == "set"}
     if not fids:
         return feats
@@ -7522,7 +7521,7 @@ def _planned_roads(store, md, key, feats):
                 continue
             dense = roadsmod.densify(pts, roadsmod.LINE_STEP_M)
             keep = (dense[:, None, :] == pts[None, :, :]).all(-1).any(1)        # (its own points)
-            _z, v = _region.blended(got.values(), str(fid), "set", dense)
+            _z, v = _region.read(got.values(), str(fid), "set", dense)
             moved = dnp.hypot(v[:, 0], v[:, 1]) >= PLAN_MOVED_M
             if not moved.any():
                 continue

@@ -354,7 +354,7 @@ def set_thread_cancel(check):
 
 def thread_cancel():
     """This thread's own cancel check (set_cancel, set_thread_cancel; None: none): what the threads it hands its work to
-    take (set_thread_cancel), so that work is given up with it (grade3d.region.cell_profiles' block threads)."""
+    take (set_thread_cancel), so that work is given up with it (grade3d.region.cell_profiles' cell threads)."""
     return getattr(_cancel, "check", None)
 
 

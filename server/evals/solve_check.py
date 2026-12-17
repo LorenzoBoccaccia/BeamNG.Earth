@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""The merge check (#544, #545): every 3D solve block of the eval's junction areas has an answer. Solve only, no meshes.
+"""The merge check (#544, #545): every 3D solve cell of the eval's junction areas has an answer. Solve only, no meshes.
 
     python server/evals/solve_check.py --out check.json                       (the 24 junctions of server/evals/junctions.json)
-    python server/evals/solve_check.py --out check.json --against main.json   (exit 1 on a block with no answer main had)
+    python server/evals/solve_check.py --out check.json --against main.json   (exit 1 on a cell with no answer main had)
     python server/evals/solve_check.py --only a5_underpass,compiegne_roundabout --out check.json
 
-Per junction, in its own process (Earth's state is per process; a time limit per junction, --timeout): every 3D block
-the build asks for under the map cells of the square AREA_M each side of its point (each cell's blocks and CELL_PAD_M
-round it, as region.cell_profiles and grading._planned_roads read them), each solved once (grade3d.region.block: its
-laws, its least-cost answer, its rule's one answer, its room between roads beside each other). A block whose solve
-raises is a failure, named by its message (grade3d.solve.NotSolved: the block and its region). The map data comes from
+Per junction, in its own process (Earth's state is per process; a time limit per junction, --timeout): every 3D cell
+the build asks for under the map cells of the square AREA_M each side of its point (each cell's cells and CELL_PAD_M
+round it, as region.cell_profiles and grading._planned_roads read them), each solved once (grade3d.region.cell: its
+laws, its least-cost answer, its rule's one answer, its room between roads beside each other). A cell whose solve
+raises is a failure, named by its message (grade3d.solve.NotSolved: the cell and its region). The map data comes from
 Earth's cache, what it lacks fetched, as the eval does.
 
 Each HiGHS program's answer is kept (--answers, keep_answers, #548): a program an earlier run solved, unchanged and by
-the same solver code, gets its answer back without solving, so a change that leaves a block's programs as they were
+the same solver code, gets its answer back without solving, so a change that leaves a cell's programs as they were
 checks it in the time its programs take to build. A program changed in any entry is solved.
 
 The run takes the machine's heavy-run lock (server/tests/heavylock.py) for its whole length. --out writes
@@ -31,8 +31,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.dirname(HERE)
 AREA_M = 3000.0             # m each side of the point: the map cells the eval's build loads reach this far (a5's
-                            # failing room block, (3, 7) of region (536, 350), lies under cells 1.5-3 km off; earth_view's
-                            # block and road tiles reach 640 m, the cells they read further)
+                            # failing room cell, (3, 7) of region (536, 350), lies under cells 1.5-3 km off; earth_view's
+                            # cell and road tiles reach 640 m, the cells they read further)
 TIMEOUT_S = 1800.0          # s a junction's solve may take
 
 
@@ -53,10 +53,10 @@ def junctions(path, only=None):
 
 
 def failure_key(message):
-    """A failure's place, the same across runs: the block and its region, else the message without its numbers' noise."""
-    m = re.search(r"block \((-?\d+), (-?\d+)\) of region \((-?\d+), (-?\d+)\)", message)
+    """A failure's place, the same across runs: the cell and its region, else the message without its numbers' noise."""
+    m = re.search(r"cell \((-?\d+), (-?\d+)\) of region \((-?\d+), (-?\d+)\)", message)
     if m:
-        return "block %s,%s of region %s,%s" % m.groups()
+        return "cell %s,%s of region %s,%s" % m.groups()
     m = re.search(r"cell (\S+)", message)
     head = re.sub(r"\(.*", "", message).strip()
     return head + (" " + m.group(1) if m else "")
@@ -173,9 +173,9 @@ def one(name, anchor, at, aid, cache, answers=None):
     e, n, _ = ev.geodetic_to_enu(at[0], at[1], 0.0)
     box = (float(e) - AREA_M, float(n) - AREA_M, float(e) + AREA_M, float(n) + AREA_M)
     # (each cell as the build asks for it, nearest the point first as the build reaches out: its profiles
-    # (region.cell_profiles), whose blocks are the ones its planned roads read too (grading._planned_roads: the blocks over
-    # the cell and CELL_PAD_M round it). A block's answer depends on the order its neighbours were solved in: solved in
-    # another order than the build's, Compiegne's block (2, -6) of region (519, 349) had an answer the eval's had not)
+    # (region.cell_profiles), whose cells are the ones its planned roads read too (grading._planned_roads: the cells over
+    # the cell and CELL_PAD_M round it). A cell's answer depends on the order its neighbours were solved in: solved in
+    # another order than the build's, Compiegne's cell (2, -6) of region (519, 349) had an answer the eval's had not)
     def dist(cell):
         pl = state.plan_store.planner_of_cell(cell)
         lo, hi = region.cell_box(pl, cell)
