@@ -72,13 +72,13 @@ def mouths(network, samples, z):
     (a join at one of its own ends and not at one of the other's: a side street's mouth, a slip road's start), the other
     the road that keeps its profile there (_keeps; the lower ending in a higher's core, never the other way): inside the
     other's core it is that road's surface (the other's height where its line is nearest); where it leaves that core it
-    eases from the other's height at the core's edge to its own line over the length its own class's laws need for the
-    difference, a half cosine as steep as its grade law and as sharp as its vertical curve's allow (laws.member_law), and
-    never past its next join. The solve lets the two part by the banking limit across their lines (problem.lean), and
+    eases from the other's height and grade at the core's edge to its own line's height and grade, a cubic over the
+    length its own class's laws need (_ease_length, laws.member_law: its grade and its vertical curve), never past its
+    next join. Not where its carriageway still lies on the other's as it leaves the other's core (_alongside: a merge or
+    a split, the two carriageways overlapping alongside, which lane_surface's depth blend lays). The solve lets the two part by the banking limit across their lines (problem.lean), and
     the build laid the other's core at the other's height up to its edge and the mouth's own line from there: a ledge
     of that difference (#719: 0.355 m on Riva's Via Gardesana side street 8f4408c1, Vicarage Gardens off Normandy Hill
-    at the Tamar Bridge). A road running alongside another inside it (a merge, both in each other's core) is the depth
-    blend's of lane_surface. Pure."""
+    at the Tamar Bridge). Pure."""
     from . import laws as _laws
     z = np.array(z, np.float64)
     ground = np.array([m.kind == "ground" for m in network.members])
@@ -140,14 +140,18 @@ def _ease(network, samples, z, sp, sq, i, joined, laws_):
     do, zfo, ho = foot(xy[k])
     u = (hi - di) / max((do - ho) + (hi - di), 1e-9)                # (where the line crosses the core's edge)
     se = s[ki] + u * (s[k] - s[ki])
-    dz = (zfi + u * (zfo - zfi)) - (zp[ki] + u * (zp[k] - zp[ki]))
+    if _alongside(network, samples, sp, sq, xy[ki], xy[k], qxy, ok, hi + u * (ho - hi)):
+        return
+    run = max(abs(s[k] - s[ki]), 1e-9)
+    dz = (zfi + u * (zfo - zfi)) - (zp[ki] + u * (zp[k] - zp[ki]))  # (the other's surface less its own line there)
+    dg = ((zfo - zfi) - (zp[k] - zp[ki])) / run                      # (... and their grades along its way out)
     for kk, zf, _d, _h in inside:
         zp[kk] = zf
-    if abs(dz) < 1e-6:
+    if abs(dz) < 1e-6 and abs(dg) < 1e-6:
         z[sp] = zp
         return
     g, r, _kmh = laws_.member_law(network.members[samples.member[sp][k]])
-    length = max(np.pi * abs(dz) / (2.0 * max(g, 1e-3)), np.pi * np.sqrt(r * abs(dz) / 2.0))
+    length = _ease_length(abs(dz), abs(dg), g, r)
     stop = [j for j in joined if (j - k) * step >= 0]
     if stop:
         length = min(length, abs(s[min(stop, key=lambda j: (j - k) * step)] - se))
@@ -155,9 +159,37 @@ def _ease(network, samples, z, sp, sq, i, joined, laws_):
         w = abs(s[k] - se) / max(length, 1e-9)
         if w >= 1.0:
             break
-        zp[k] += dz * 0.5 * (1.0 + np.cos(np.pi * w))
+        # (a cubic from the other's height and grade at the core's edge to its own line's at the ease's end: the
+        # difference and its slope there, both to nothing)
+        zp[k] += dz * (2.0 * w ** 3 - 3.0 * w * w + 1.0) + dg * length * (w ** 3 - 2.0 * w * w + w)
         k += step
     z[sp] = zp
+
+
+def _ease_length(dz, dg, g, r):
+    """m: the shortest run over which mouths' cubic takes away a height difference dz and a grade difference dg with
+    its added grade within g (1.5 dz / L + dg) and its added curvature within 1 / r (6 dz / L^2 + 4 dg / L)."""
+    curve = 2.0 * dg * r + np.sqrt(4.0 * dg * dg * r * r + 6.0 * dz * r)
+    room = max(g - dg, 1e-3)
+    return max(curve, 1.5 * dz / room)
+
+
+def _alongside(network, samples, sp, sq, a_in, a_out, qxy, ok, h):
+    """Whether path slice sp, leaving sq's core between its points a_in and a_out (the core's half h there), still has
+    its carriageway overlapping sq's there, by samples.shared_ground's test (their lines nearer than their lanes' halves
+    together): then the two carriageways overlap alongside, a merge or a split, and lane_surface's depth blend lays them;
+    else its line crosses sq's core beyond the carriageways' overlap, a mouth."""
+    mp = network.members[samples.member[sp][0]]
+    lp = float(mp.lane if mp.lane is not None else mp.half)
+    mid = 0.5 * (np.asarray(a_in, np.float64) + np.asarray(a_out, np.float64))
+    a, b = qxy[:-1], qxy[1:]
+    ab = b - a
+    t = np.clip(np.einsum("ij,ij->i", mid - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
+    d = np.where(ok, np.hypot(*(a + t[:, None] * ab - mid).T), np.inf)
+    k = int(np.argmin(d))
+    mq = network.members[samples.member[sq][k]]
+    lq = float(mq.lane if mq.lane is not None else mq.half)
+    return h <= lp + lq
 
 
 def ceilings(network, samples, problem, z):
