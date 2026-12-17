@@ -173,7 +173,7 @@ class PackTest(unittest.TestCase):
         za = g.apply(la, lo, np.zeros(50))
         files = []
         for root, dirs, names in os.walk(os.path.join(bake, "plans", "bake")):
-            dirs[:] = [d for d in dirs if d != "g3d"]       # (the run's shared 3D blocks: not cells' plans, not baked)
+            dirs[:] = [d for d in dirs if d != "g3c"]       # (the run's shared 3D cells: not map cells' plans, not baked)
             files += [os.path.join(root, n) for n in names if n.endswith(".npz")]
         self.assertTrue(files, "planned")
         cache = os.path.join(self.dir, "player")

@@ -42,35 +42,26 @@ def test_the_cells_beside_each_other_are_of_different_classes_and_a_cell_waits_o
     assert region.cell_of_id(region.cell_id(8820, 6071)) == (8820, 6071)
 
 
-def test_a_network_restricted_to_paths_has_their_joins_and_crossings_only():
-    net = network.build(_fork())
-    names = [net.members[i].key for p in net.paths for i in p.members()]
-    assert len(net.paths) == 3 and len(net.joins) >= 2, (names, net.joins)
-    which = [p for p, path in enumerate(net.paths) if net.members[path.members()[0]].key in ("a", "s")]
-    sub = network.restrict(net, which)
-    assert len(sub.paths) == 2 and sub.members is net.members
-    assert all(sub.at[i][0] < 2 for p in sub.paths for i in p.members())
-    inside = {i for p in sub.paths for i in p.members()}
-    assert sub.joins and all(a in inside and b in inside for a, _sa, b, _sb in sub.joins)
-    assert len(sub.joins) < len(net.joins)
-
-
 def test_a_cells_problem_keeps_the_couplings_of_its_own_paths_and_holds_a_neighbours_at_its_curve():
     net, sm, pr = _pose(_fork())
     whole = solve.solve(pr)
     owner = {int(sm.member[sm.of(p).start]): p for p in range(len(net.paths))}
     names = [str(m.key) for m in net.members]
     a, s, n = (owner[names.index(k)] for k in ("a", "s", "n"))
-    # (the cell owns s; a is its partner, held at the curve a neighbouring cell solved it at; n is no partner of s here:
-    # a coupling between two paths neither of which the cell owns is that other cell's)
+    # (the cell owns s; a is its partner, held at the curve a neighbouring cell solved it at; n is no partner of it: a
+    # coupling between two paths neither of which the cell owns is that other cell's)
     coff = np.r_[0, np.cumsum([c["curve"].n_control for c in pr.chains])]
     held = (pr.chains[a]["curve"].knots, whole.c[coff[a]:coff[a + 1]])
-    sub = problem.restrict(pr, {s}, {a: held})
-    assert all(c[0] == s or c[2] == s for c in sub.couplings) and 0 < len(sub.couplings) < len(pr.couplings)
-    assert "pin" in sub.chains[a] and "pin" not in sub.chains[s] and "pin" not in sub.chains[n]
+    keep = sorted({a, s})
+    sub = problem.restrict(pr, keep, {s}, {a: held})
+    assert len(sub.chains) == 2 and 0 < len(sub.couplings) < len(pr.couplings)
+    ia, is_ = keep.index(a), keep.index(s)
+    assert all(is_ in (c[0], c[2]) for c in sub.couplings)
+    assert "pin" in sub.chains[ia] and "pin" not in sub.chains[is_] and "held" in sub.names[ia]
     got = solve.solve(sub)
-    assert np.allclose(got.z[sm.of(a)], whole.z[sm.of(a)], atol=1e-6)            # (held)
-    assert np.allclose(got.z[sm.of(s)], whole.z[sm.of(s)], atol=1e-3)            # (the owned path meets it where it was)
+    off = np.r_[0, np.cumsum([len(c["t"]) for c in sub.chains])]
+    assert np.allclose(got.z[off[ia]:off[ia + 1]], whole.z[sm.of(a)], atol=1e-6)            # (held)
+    assert np.allclose(got.z[off[is_]:off[is_ + 1]], whole.z[sm.of(s)], atol=1e-3)         # (the owned path meets it where it was)
 
 
 def test_a_path_held_at_a_curve_its_laws_are_not_asked_and_its_controls_are_fixed():
@@ -79,7 +70,8 @@ def test_a_path_held_at_a_curve_its_laws_are_not_asked_and_its_controls_are_fixe
     coff = np.r_[0, np.cumsum([c["curve"].n_control for c in pr.chains])]
     a = max(range(len(pr.chains)), key=lambda p: len(pr.chains[p]["t"]))
     up = base.c[coff[a]:coff[a + 1]] + 3.0                    # (a curve no law lets it: 3 m up from what the solve gave)
-    sub = problem.restrict(pr, {p for p in range(len(pr.chains)) if p != a}, {a: (pr.chains[a]["curve"].knots, up)})
+    keep = list(range(len(pr.chains)))
+    sub = problem.restrict(pr, keep, {p for p in keep if p != a}, {a: (pr.chains[a]["curve"].knots, up)})
     got = solve.solve(sub)
     assert np.allclose(got.c[coff[a]:coff[a + 1]], up, atol=1e-9)      # (held, whatever its grade, even with no road to meet)
 

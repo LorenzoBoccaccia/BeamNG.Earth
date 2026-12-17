@@ -21,6 +21,7 @@ A cell's heights for the build: its members (over the cell and CELL_PAD_M round 
 sampling), each point's height the cells' (read: a cell's piece of the same feature and mode running the same way
 (DIR_COS) within NEAR_M). Each piece then has what each side's band is narrowed by (narrow (k, 2): left, right of its
 own direction), the band less what fits there at those heights (shoulders.narrowing, #161)."""
+import dataclasses
 from dataclasses import dataclass, field
 import itertools
 import logging
@@ -147,10 +148,10 @@ def _segments(pcs_prof):
     return {key: tuple(np.concatenate(c) for c in zip(*v)) for key, v in acc.items()}
 
 
-def _moves(net, sm, pr, z, dk, where_, mine):
-    """Cell.moves of a solved cell: plan.moves of the pieces of its paths and their partners at their heights (its decks
-    over tubes lids), the shortfalls of its own paths alone (plan.moves' own), the pieces with a move whole."""
-    pcs = outputs.pieces_on_paths(net, sm, z)
+def _moves(net, sm, pr, z, dk, where_, held, mine):
+    """Cell.moves of a solved cell: plan.moves of the pieces of its paths and their partners (held) at their heights (its
+    decks over tubes lids), the shortfalls of its own paths alone (plan.moves' own), the pieces with a move whole."""
+    pcs = [pc for pc in outputs.pieces_on_paths(net, sm, z) if pc[3] in held]
     lids = [_on_decks(xy, [(a, b) for f, a, b in dk if f == outputs.fid_of(net.members[i])])
             if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in pcs]
     mv = plan.moves(net, sm, pr, pcs, lids, where_, z, own=mine)
@@ -176,66 +177,165 @@ def _lines(net):
     return [_path_line(net, p) for p in range(len(net.paths))]
 
 
-def _owner(line, ids):
-    """The cell_id of the point at the middle of a path's line's arc length."""
-    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+def has_data(planner, cid, memo=None):
+    """Whether map cell cid (a cell_id) holds any members: a cell with none has no solve (the edge of the map as it is
+    held, a captured area's)."""
+    import mapcells
+    memo = {} if memo is None else memo
+    if cid not in memo:
+        x, y = cell_of_id(cid)
+        memo[cid] = bool(planner._shape_members(mapcells.CellKey(mapcells.ZOOM, x, y)))
+    return memo[cid]
+
+
+def _owner(planner, line, ids, memo=None):
+    """The cell_id of the cell that owns a path: the one at the middle of its line's arc length, or where that cell holds
+    no map data (it has no solve), the nearest to the middle along the arc that does; -1 where none does (a stretch of a
+    line past the edge of the map as it is held: no cell solves it, and no cell holds a partner to it). A fact of the path
+    and the map alone: every cell that reads the path finds the same."""
+    d = network._dense(line)
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(d, axis=0).T))]
     h = 0.5 * float(s[-1])
-    return int(ids(np.array([[np.interp(h, s, line[:, 0]), np.interp(h, s, line[:, 1])]]))[0])
+    mid = int(ids(np.array([[np.interp(h, s, d[:, 0]), np.interp(h, s, d[:, 1])]]))[0])
+    if has_data(planner, mid, memo):
+        return mid
+    cid = np.asarray(ids(d), np.int64)
+    for q in np.argsort(np.abs(s - h), kind="stable").tolist():
+        if has_data(planner, int(cid[q]), memo):
+            return int(cid[q])
+    return -1
 
 
-def _ring(net, lines, mine):
-    """{paths} the cell's partners: the paths with a point within the volumes' reach of one of its own paths' line (two
-    paths' volumes, the pairs of a clearance and a join's, lie within twice a lane and a sample step of each other, the
-    clearance's pad more; every join and crossing of the network is within it)."""
-    from scipy.spatial import cKDTree
-    reach = 2.0 * max(max(float(m.lane), float(m.half)) for m in net.members) + samples.STEP_M + problem.CLEAR_PAD_M
-    pts, pid = [], []
-    for p, ln in enumerate(lines):
-        d = network._dense(ln)
-        pts.append(d)
-        pid.append(np.full(len(d), p, np.int64))
-    pts, pid = np.concatenate(pts), np.concatenate(pid)
-    own = np.isin(pid, np.fromiter(mine, np.int64, len(mine)))
-    if not own.any():
-        return set()
-    hit = cKDTree(pts[own]).query_ball_tree(cKDTree(pts), reach)
-    got = {int(q) for near in hit for q in pid[near]}
-    return got - set(mine)
+class _Area:
+    """What the cells of one build read, built once (#698): the members over the 3 x 3 cells round each of its solves
+    (READ_PAD_M more), their network (network.build: the members cut at the cell edges where nothing is near, chained into
+    paths), the paths' owners and every solve's own paths and partners (mine, ring); and, posed once (pose), the network's
+    samples, ground and problem. A cell's solve takes its slice of them: its own paths and their partners, whole. Whole
+    because each path's cuts are decided with what is round its own crossings (network.edge_cuts), read here round every
+    cell it can reach: so every area that holds a cell's 3 x 3 cells makes of a path of that cell the same path
+    (path_key)."""
+
+    def __init__(self, planner, solves):
+        self.solves = frozenset((int(x), int(y)) for x, y in solves)
+        self.lock = threading.RLock()
+        self.ready = False
+        self.posed = None
+        self.planner = planner
+
+    def _box(self):
+        xs, ys = [x for x, _y in self.solves], [y for _x, y in self.solves]
+        boxes = [cell_box(self.planner, (x, y)) for x in (min(xs) - 1, max(xs) + 1) for y in (min(ys) - 1, max(ys) + 1)]
+        return (np.min([b[0] for b in boxes], axis=0) - READ_PAD_M, np.max([b[1] for b in boxes], axis=0) + READ_PAD_M)
+
+    def build(self):
+        """The members, network, owners and each solve's mine and ring, then past the open ends (an end outside the box may
+        go on to what was not read) of every path that touches a solve and of every partner of its own, until each is
+        whole: so each one's owner (its arc midpoint's cell) is the one every other area reading it finds."""
+        from scipy.spatial import cKDTree
+        with self.lock:
+            if self.ready:
+                return self
+            planner = self.planner
+            ids = cell_ids(planner)
+            box = self._box()
+            for turn in range(GROW_MAX):
+                ms = members_in(planner, *box)
+                if not ms:
+                    self.box, self.ms, self.net, self.owner, self.sets = box, ms, None, None, {}
+                    break
+                net = network.build(ms, _linenet.Network(), box, cell_of=cells_xy(planner))
+                lines = _lines(net)
+                memo = {}
+                owner = np.array([_owner(planner, ln, ids, memo) for ln in lines], np.int64)
+                dense = [network._dense(ln) for ln in lines]
+                pts = np.concatenate(dense)
+                pid = np.concatenate([np.full(len(d), p, np.int64) for p, d in enumerate(dense)])
+                cid = np.asarray(ids(pts), np.int64)
+                reach = 2.0 * max(max(float(m.lane), float(m.half)) for m in net.members) + samples.STEP_M \
+                    + problem.CLEAR_PAD_M
+                tree = cKDTree(pts)
+                touched = {}                    # (cell_id: the paths with a point in it)
+                for c, p in set(zip(cid.tolist(), pid.tolist())):
+                    touched.setdefault(c, set()).add(p)
+                sets, need = {}, set()
+                for x, y in sorted(self.solves):
+                    touch = touched.get(cell_id(x, y), set())
+                    mine = {p for p in touch if owner[p] == cell_id(x, y)}
+                    ring = set()
+                    if mine:
+                        own = np.isin(pid, np.fromiter(mine, np.int64, len(mine)))
+                        hit = cKDTree(pts[own]).query_ball_tree(tree, reach)
+                        ring = {int(q) for near in hit for q in pid[near]} - mine
+                        ring = {p for p in ring if owner[p] >= 0}
+                    sets[(x, y)] = (mine, ring)
+                    need |= touch | ring
+
+                def open_ends(p):
+                    ln = lines[p]
+                    if net.paths[p].closed:
+                        return []
+                    return [e for e in (ln[0], ln[-1]) if not (np.all(e >= box[0]) and np.all(e <= box[1]))]
+                ends = [e for p in sorted(need) for e in open_ends(p)]
+                self.box, self.ms, self.net, self.owner, self.sets = box, ms, net, owner, sets
+                if not ends:
+                    break
+                ends = np.array(ends)
+                box = (np.minimum(box[0], ends.min(0) - READ_PAD_M), np.maximum(box[1], ends.max(0) + READ_PAD_M))
+            else:
+                log.warning("grading: 3D area of cells %s of region %s: paths still open after %d reads",
+                            sorted(self.solves), planner.region, GROW_MAX)
+            self.ready = True
+            return self
+
+    def read(self, cx, cy):
+        """(box, members, network, owner (P,) cell_id per path, mine {paths the cell owns}, ring {its partners})."""
+        self.build()
+        mine, ring = self.sets.get((int(cx), int(cy)), (set(), set()))
+        return self.box, self.ms, self.net, self.owner, mine, ring
+
+    def pose(self):
+        """(samples, ground, problem) of the whole network, made once."""
+        self.build()
+        with self.lock:
+            if self.posed is None:
+                planner, net = self.planner, self.net
+                t1 = time.perf_counter()
+                sm = samples.sample(net, layers.order(net))
+                g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
+                pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)))
+                if time.perf_counter() - t1 > BUILD_SLOW_S:
+                    log.warning("grading: 3D area of cells %s of region %s: its %d paths took %.1f s to pose",
+                                sorted(self.solves), planner.region, len(net.paths), time.perf_counter() - t1)
+                self.posed = (sm, g, pr)
+            return self.posed
 
 
-def _read(planner, cx, cy):
-    """(box, members, network, owner (P,) cell_id per path, mine {paths the cell owns}, ring {its partners}): the members
-    read over the cell and READ_PAD_M round it, then past the open ends (an end outside the box may go on to what was not
-    read) of every path that touches the cell and of every partner of one the cell owns (_ring), until each is whole: so
-    each one's owner (its arc midpoint's cell) is the one every other cell reading it finds."""
-    ids = cell_ids(planner)
-    home = cell_id(cx, cy)
-    lo, hi = cell_box(planner, (cx, cy))
-    box = (lo - READ_PAD_M, hi + READ_PAD_M)
-    for turn in range(GROW_MAX):
-        ms = members_in(planner, *box)
-        if not ms:
-            return box, ms, None, None, set(), set()
-        net = network.build(ms, _linenet.Network(), box, cell_of=cells_xy(planner))
-        lines = _lines(net)
-        owner = np.array([_owner(ln, ids) for ln in lines], np.int64)
-        touch = [p for p, ln in enumerate(lines) if (ids(network._dense(ln)) == home).any()]
-        mine = {p for p in touch if owner[p] == home}
-        ring = _ring(net, lines, mine) if mine else set()
+AREAS_KEPT = 4              # areas a planner keeps (each holds its network, samples and problem)
 
-        def open_ends(p):
-            ln = lines[p]
-            if net.paths[p].closed:
-                return []
-            return [e for e in (ln[0], ln[-1]) if not (np.all(e >= box[0]) and np.all(e <= box[1]))]
-        need = set(touch) | ring
-        ends = [e for p in sorted(need) for e in open_ends(p)]
-        if not ends:
-            return box, ms, net, owner, mine, ring
-        ends = np.array(ends)
-        box = (np.minimum(box[0], ends.min(0) - READ_PAD_M), np.maximum(box[1], ends.max(0) + READ_PAD_M))
-    log.warning("grading: 3D cell (%d, %d) of region %s: paths still open after %d reads", cx, cy, planner.region, GROW_MAX)
-    return box, ms, net, owner, mine, ring
+
+def register(planner, keys):
+    """One area for the cells of keys not in an area of the planner's yet: built when a cell of it is solved (a cell already
+    solved never reads one). Its reads are the 3 x 3 cells round each cell."""
+    keys = {(int(x), int(y)) for x, y in keys}
+    with planner.lock:
+        areas = planner.__dict__.setdefault("_grade3d_areas", [])
+        left = {k for k in keys if not any(k in a.solves for a in areas)}
+        if left:
+            areas.append(_Area(planner, left))
+            del areas[:-AREAS_KEPT]
+
+
+def _area_of(planner, cx, cy):
+    """The area that holds cell (cx, cy)'s solve: the one a build registered for it (solved_cells), or the 3 x 3 cells round
+    it."""
+    key = (int(cx), int(cy))
+    with planner.lock:
+        areas = planner.__dict__.setdefault("_grade3d_areas", [])
+        for a in reversed(areas):
+            if key in a.solves:
+                return a
+    register(planner, [key])
+    return _area_of(planner, cx, cy)
 
 
 def shore(planner, net, sm, g):
@@ -306,37 +406,44 @@ def _turned(knots, controls):
     return float(knots[-1]) - np.asarray(knots, np.float64)[::-1], np.asarray(controls, np.float64)[::-1]
 
 
+PIN_M = network.OVERLAP_M   # m: a path is its owner's (a curve of Cell.curves) where its three places lie this near that one's:
+                            # as the network reads two copies of a line (a cut lands a step or two apart in another read)
+
+
+def _path_places(net, p):
+    """(3, 2) path p's start, its middle (by arc length) and its end."""
+    ln = _path_line(net, p)
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(ln, axis=0).T))]
+    mid = np.array([np.interp(0.5 * s[-1], s, ln[:, 0]), np.interp(0.5 * s[-1], s, ln[:, 1])])
+    return np.array([ln[0], mid, ln[-1]])
+
+
 def _pin_of(net, pr, p, blk, where_):
     """(knots, controls) of path p held at the curve its owner cell blk solved it at (Cell.curves), turned about where the
-    two cells read the path the other way along. NotSolved where the cell has no such path."""
+    two cells read the path the other way along. The curve is the one whose key's places (path_key) lie within PIN_M of the
+    path's own: the same road is read from the cells' lane sections in one area and from its unsplit copy in another
+    (gradeshapes.one_road), its line and its cuts a metre or so apart. NotSolved where the cell has no such path."""
     from .solve import NotSolved
-    key, back = path_key(net, p)
-    got = blk.curves.get(key)
-    if got is None:
-        raise NotSolved("grade3d: %s: %s is held at its owner cell's curve, which the cell does not have (%s; the cell has "
-                        "%d)" % (where_, pr.names[p], key, len(blk.curves)))
-    return _turned(*got) if back else got
-
+    here = _path_places(net, p)
+    for key in sorted(blk.curves):
+        there = np.array([int(v) for v in key.replace("|", ",").split(",")], np.float64).reshape(3, 2) * KEY_M
+        for back, mine in ((False, here), (True, here[::-1])):
+            if float(np.abs(there - mine).max()) <= PIN_M:
+                got = blk.curves[key]
+                return _turned(*got) if back else got
+    raise NotSolved("grade3d: %s: %s is held at its owner cell's curve, which the cell does not have (%s; the cell has "
+                    "%d)" % (where_, pr.names[p], path_key(net, p)[0], len(blk.curves)))
 
 def _posed(planner, cx, cy):
-    """What cell (cx, cy)'s solve is made of, a dict: box, members ms, the network net of its paths and its ring's alone
-    (network.restrict: paths chained with every road that meets them, the work theirs only), samples sm, problem pr,
-    mine {its paths}, ring {its partners'}, owner (path -> cell_id), pins {path: controls} of the ring's paths an earlier
-    cell owns, sub (the problem of its paths and its ring's: problem.restrict); net None where no path is its own."""
-    box, ms, whole, owner, mine, ring = _read(planner, cx, cy)
+    """What cell (cx, cy)'s solve is made of, a dict: box, members ms, the network net of everything it read (its paths
+    whole), samples sm and problem pr posed on all of it once, mine {its paths}, ring {its partners'}, owner (path ->
+    cell_id), pins {path: (knots, controls)} of the ring's paths an earlier cell owns, keep (its paths and its ring's, in
+    pr) and sub (their problem, the LP's: problem.restrict); sub None where no path is its own."""
+    area = _area_of(planner, cx, cy)
+    box, ms, net, owner, mine, ring = area.read(cx, cy)
     if not ms or not mine:
-        return dict(box=box, ms=ms, net=None, mine=set(), ring=set(), owner=owner, pins={}, sub=None)
-    keep = sorted(mine | ring)
-    net = network.restrict(whole, keep)
-    at = {p: k for k, p in enumerate(keep)}
-    mine, ring, owner = {at[p] for p in mine}, {at[p] for p in ring}, owner[keep]
-    t1 = time.perf_counter()
-    sm = samples.sample(net, layers.order(net))
-    g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
-    pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)))
-    if time.perf_counter() - t1 > BUILD_SLOW_S:
-        log.warning("grading: 3D cell (%d, %d) of region %s: its %d paths took %.1f s to pose", cx, cy, planner.region,
-                    len(net.paths), time.perf_counter() - t1)
+        return dict(box=box, ms=ms, net=None, mine=set(), ring=set(), owner=owner, pins={}, sub=None, keep=[])
+    sm, _g, pr = area.pose()
     mine_rank = rank(cx, cy)
     earlier = {}
     for q in sorted(ring):
@@ -344,12 +451,12 @@ def _posed(planner, cx, cy):
         if rank(*who) < mine_rank:
             earlier.setdefault(who, []).append(q)
     got = solved_cells(planner, sorted(earlier), threads=True)
-    pins = {}
-    for who, qs in earlier.items():
-        for q in qs:
-            pins[q] = _pin_of(net, pr, q, got[who], where(planner, cx, cy))
-    return dict(box=box, ms=ms, net=net, sm=sm, pr=pr, mine=mine, ring=ring, owner=owner, pins=pins,
-                sub=problem.restrict(pr, mine, pins), ground=g)
+    where_ = where(planner, cx, cy)
+    # (a path's identity across cells is its places, path_key: the pin identity, by ruling on #698)
+    pins = {q: _pin_of(net, pr, q, got[who], where_) for who, qs in earlier.items() for q in qs}
+    keep = sorted(mine | ring)
+    return dict(box=box, ms=ms, net=net, sm=sm, pr=pr, mine=mine, ring=ring, owner=owner, pins=pins, keep=keep,
+                sub=problem.restrict(pr, keep, mine, pins))
 
 
 def conflict(planner, cx, cy):
@@ -376,16 +483,23 @@ def _solve_cell(planner, cx, cy):
     ctx = _posed(planner, cx, cy)
     if ctx["sub"] is None:
         return Cell((lo, hi), {}, time.perf_counter() - t0, {"members": len(ctx["ms"])})
-    net, sm, pr, mine = ctx["net"], ctx["sm"], ctx["pr"], ctx["mine"]
+    net, sm, pr, mine, keep = ctx["net"], ctx["sm"], ctx["pr"], ctx["mine"], ctx["keep"]
     where_ = where(planner, cx, cy)
     sol = solve.solve(ctx["sub"], where_)
     d = sol.diagnostics
-    z = sol.z
+    held = set(keep)
+    pr = dataclasses.replace(pr, paths=held)        # (the plan reads the cell's paths and its ring's alone; the area's is shared)
+    z = np.full(len(sm), np.nan)                    # (NaN where no path of the cell's or its ring's: not in its solve)
+    at = 0
+    for p in keep:
+        n = len(pr.chains[p]["t"])
+        z[sm.of(p)] = sol.z[at:at + n]
+        at += n
     rk = [rank(*cell_of_id(v)) for v in ctx["owner"]]
     mine_rank = rank(cx, cy)
 
     def own(a, b):                  # (the crossings of this cell: the later of its two paths' owners, who has both final)
-        return max(rk[a], rk[b]) == mine_rank
+        return a in held and b in held and max(rk[a], rk[b]) == mine_rank
     zown = np.full(len(sm), np.nan)                 # (what the cell keeps: its own paths' heights)
     for p in mine:
         zown[sm.of(p)] = z[sm.of(p)]
@@ -393,7 +507,7 @@ def _solve_cell(planner, cx, cy):
     for fid, lst in outputs.ceilings(net, sm, pr, z, own).items():
         prof.setdefault(fid, []).extend(lst)
     dk = decks.find(net, sm, pr, z, own)
-    mv = _moves(net, sm, pr, z, dk, where_, mine)
+    mv = _moves(net, sm, pr, z, dk, where_, held, mine)
     diag = {"status": d.get("status"), "rows": d.get("rows"), "unknowns": d.get("unknowns"), "controls": d.get("controls"),
             "members": len(ctx["ms"]), "samples": len(sm), "lp": d.get("lp"), "owned": len(mine), "ring": len(ctx["ring"]),
             "pinned": len(ctx["pins"])}
@@ -401,7 +515,8 @@ def _solve_cell(planner, cx, cy):
     curves_out = {}
     for p in sorted(mine):
         key, back = path_key(net, p)
-        got = (np.asarray(pr.chains[p]["curve"].knots, np.float64), np.asarray(sol.c[coff[p]:coff[p + 1]], np.float64))
+        k = keep.index(p)
+        got = (np.asarray(pr.chains[p]["curve"].knots, np.float64), np.asarray(sol.c[coff[k]:coff[k + 1]], np.float64))
         curves_out[key] = _turned(*got) if back else got
     return Cell((lo, hi), _segments(prof), time.perf_counter() - t0, diag, dk, mv, curves_out)
 
@@ -410,6 +525,7 @@ def solved_cells(planner, keys, threads=False):
     """{(x, y): Cell} of the cells keys, each solved if it is not yet (the ones no cell has asked for yet side by side: the
     kernel releases the GIL)."""
     keys = list(keys)
+    register(planner, keys)
     if threads and len(keys) > 1:
         from concurrent.futures import ThreadPoolExecutor
         import xproc
@@ -638,7 +754,7 @@ def read(cells, fid, mode, xy):
 def cell_box(planner, home):
     """(lo, hi) of map cell home (a CellKey, its text, or (x, y)) in the planner's frame."""
     import mapcells
-    if isinstance(home, tuple):
+    if not isinstance(home, mapcells.CellKey) and isinstance(home, tuple):
         home = mapcells.CellKey(mapcells.ZOOM, int(home[0]), int(home[1]))
     w, s, e, n = (home if isinstance(home, mapcells.CellKey) else mapcells.parse(str(home))).bounds()
     x, y, _ = planner.frame.geodetic_to_enu(np.array([s, s, n, n], np.float64), np.array([w, e, w, e], np.float64), 0.0)

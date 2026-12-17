@@ -93,12 +93,18 @@ def approaches(network, samples, problem, z=None):
     return got
 
 
+def _pieces(network, samples, problem, z):
+    """outputs.pieces_on_paths at the heights z, of the problem's paths alone (Problem.paths)."""
+    pcs = outputs.pieces_on_paths(network, samples, z)
+    return pcs if problem.paths is None else [pc for pc in pcs if pc[3] in problem.paths]
+
+
 def _plain_contacts(network, samples, problem):
     """(pieces, contacts) of the paths at height 0 (no solve's heights), None where there are no pieces: kept on the
     problem for approaches (without z) and reach, which ask the same."""
     got = getattr(problem, "plan_plain", None)
     if got is None or got[0] is not network or got[1] is not samples:
-        pcs = outputs.pieces_on_paths(network, samples, np.zeros(len(samples)))
+        pcs = _pieces(network, samples, problem, np.zeros(len(samples)))
         got = (network, samples, (pcs, shoulders.contacts(network, pcs, None)) if pcs else None)
         problem.plan_plain = got
     return got[2]
@@ -111,7 +117,7 @@ def _approaches(network, samples, problem, z):
             return []
         c = plain[1]
     else:
-        pcs = outputs.pieces_on_paths(network, samples, z)
+        pcs = _pieces(network, samples, problem, z)
         if not pcs:
             return []
         c = shoulders.contacts(network, pcs, None)
@@ -120,7 +126,7 @@ def _approaches(network, samples, problem, z):
         return []
     clear = {}                      # (upper path, lower path) -> {upper sample: the crossing's sample there}
     for cp, (what, _k) in zip(problem.couplings, problem.why):
-        if what == "clear" and cp[0] != cp[2]:
+        if what == "clear" and cp[0] != cp[2] and (problem.paths is None or (cp[0] in problem.paths and cp[2] in problem.paths)):
             pu, iu, pl = cp[0], cp[1] % (samples.of(cp[0]).stop - samples.of(cp[0]).start), cp[2]
             if network.members[int(samples.member[samples.of(pu).start + iu])].kind in UPPER_KINDS:
                 clear.setdefault((pu, pl), set()).add(iu)
@@ -418,8 +424,8 @@ def reach(network, samples, problem, own=None):
 def moves(network, samples, problem, pieces, lids=None, where=None, z=None, own=None):
     """[(k, 2) move (m, frame)] per piece of pieces [(member, xy (k, 2), z (k,), path, s (k,))] (the module's rule;
     lids as shoulders.edges'; z the solve's heights per sample, the pieces' own: the crossings' approaches,
-    decks.approaches; own: the set of the paths a cell owns,
-    the shortfalls with one of them in the pair alone). Raises solve.NotSolved where it has no answer."""
+    decks.approaches; own: the set of the paths a cell owns, the shortfalls with one of them in the pair alone).
+    Raises solve.NotSolved where it has no answer."""
     from .solve import NotSolved
     out = [np.zeros((len(xy), 2)) for _i, xy, _z, _p, _s in pieces]
     if not pieces:

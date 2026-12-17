@@ -46,11 +46,13 @@ class Problem:
     sample j, kind, value)], kind "eq" (z_a = z_b), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
     value times b's: a road going on into another); why: [(what, index)] one per coupling: ("join", k) of
     samples.joins, ("clear", k) of samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b;
-    names: one per path, what it is made of (a contradiction is named by them)."""
+    names: one per path, what it is made of (a contradiction is named by them); paths: the set of paths a cell's heights
+    exist for (its own and its ring's) where the plan reads only those (plan.approaches), None: all."""
     chains: list
     couplings: list = field(default_factory=list)
     why: list = field(default_factory=list)
     names: list = field(default_factory=list)
+    paths: object = None
 
     def summary(self):
         kinds = {}
@@ -149,17 +151,20 @@ def over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l):
     return pairs
 
 
-def restrict(pr, owned, pins=None):
-    """The Problem of a cell: pr's paths (a cell's own and its ring's), the couplings that have an owned path among their
-    two (owned: a set of path indices: a coupling between two paths of the ring, neither its own, is the cell of one of
-    them's: its two heights there are held by it), pins {path: (knots, controls)}: a path held at the curve a
-    neighbouring cell solved it at (pin), the others free. The paths and their samples are pr's own, in its order."""
+def restrict(pr, keep, owned, pins=None):
+    """(Problem, keep): the problem of a cell's solve: pr's paths keep (sorted path indices: the cell's own and its ring's,
+    renumbered 0.. in that order) with the couplings that have a path of owned (a set of path indices of pr) among their
+    two: a coupling between two paths of the ring, neither its own, is the cell of one of them's, which holds its two
+    heights. pins {path of pr: (knots, controls)}: a path held at the curve a neighbouring cell solved it at (pin). The
+    chains are pr's own, as posed on the whole read network: a path's terrain, laws and samples are the same in every
+    cell that reads it."""
     pins = pins or {}
-    chains = [pin(c, *pins[p]) if p in pins else dict(c) for p, c in enumerate(pr.chains)]
-    out = Problem(chains, names=[n + (" (held at its cell's curve)" if p in pins else "") for p, n in enumerate(pr.names)])
+    at = {p: k for k, p in enumerate(keep)}
+    chains = [pin(pr.chains[p], *pins[p]) if p in pins else dict(pr.chains[p]) for p in keep]
+    out = Problem(chains, names=[pr.names[p] + (" (held at its cell's curve)" if p in pins else "") for p in keep])
     for c, w in zip(pr.couplings, pr.why):
-        if c[0] in owned or c[2] in owned:
-            out.couplings.append(c)
+        if c[0] in at and c[2] in at and (c[0] in owned or c[2] in owned):
+            out.couplings.append((at[c[0]], c[1], at[c[2]], c[3]) + tuple(c[4:]))
             out.why.append(w)
     return out
 

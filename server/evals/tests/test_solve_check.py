@@ -12,7 +12,7 @@ import solve_check as sc  # noqa: E402
 
 ROOM = ("NotSolved: grade3d: the room between roads beside each other not solved (#319): The HiGHS status code was not "
         "recognized. (HiGHS Status 15: model_status is Unknown)")
-BLOCK = ("NotSolved: grade3d: block (2, -6) of region (519, 349) at 49.42248, 2.68841 has no answer: its laws and clearances "
+BLOCK = ("NotSolved: grade3d: cell (2, -6) of region (519, 349) at 49.42248, 2.68841 has no answer: its laws and clearances "
          "cannot hold together with the map's joins (57 paths, 64897 rows, LP {'wall_s': 0.83})")
 
 
@@ -32,8 +32,8 @@ def test_the_repository_s_set_reads():
     assert len(js) >= 20 and len({j[0] for j in js}) == len(js)
 
 
-def test_a_failure_s_place_is_its_block_or_its_kind():
-    assert sc.failure_key(BLOCK) == "block 2,-6 of region 519,349"
+def test_a_failure_s_place_is_its_cell_or_its_kind():
+    assert sc.failure_key(BLOCK) == "cell 2,-6 of region 519,349"
     assert sc.failure_key(BLOCK.replace("0.83", "1.20")) == sc.failure_key(BLOCK)
     assert sc.failure_key(ROOM) == sc.failure_key(ROOM.replace("15", "4"))
     assert sc.failure_key(ROOM) != sc.failure_key(BLOCK)
@@ -44,7 +44,7 @@ def test_only_a_failure_the_former_run_did_not_have_is_new():
               "slow": {"status": "ok", "failures": []}}
     now = {"a5": {"status": "failed", "failures": [ROOM]}, "comp": {"status": "failed", "failures": [BLOCK]},
            "slow": {"status": "timeout", "failures": ["no result in 1800 s"]}, "fresh": {"status": "ok", "failures": []}}
-    assert sc.new_failures(now, before) == {"comp": ["block 2,-6 of region 519,349"], "slow": ["timeout"]}
+    assert sc.new_failures(now, before) == {"comp": ["cell 2,-6 of region 519,349"], "slow": ["timeout"]}
     # (a failure fixed is not new; nothing failing is nothing new)
     assert sc.new_failures(before, now) == {}
 
