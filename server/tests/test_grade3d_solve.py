@@ -231,7 +231,9 @@ from grade3d import solve
 def work():
     n = 20
     A = np.random.rand(30, n); b = np.random.rand(30)
-    assert solve.highs(np.ones(n), A_ub=-A, b_ub=-b, bounds=[(0, 10)] * n).status == 0
+    import scipy.sparse as sp
+    lp = solve.LP(np.ones(n), sp.csr_matrix(A), b, np.full(30, np.inf), np.zeros(n), np.full(n, 10.0), [])
+    assert solve.highs(lp).status == "Optimal"
 for k in range(100):
     ts = [threading.Thread(target=work) for _ in range(4)]
     for t in ts: t.start()
@@ -333,16 +335,16 @@ def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_
     assert _z(net, sm, sol, "deck", x=0.0) - need >= 10.0 - 1e-3                  # (the deck clears it)
 
 
-def _street_and_ramp(kind, level, start):
-    """A street on the ground along x, and a ramp of kind (a tunnel, a deck) from start (x, y) running into it at a
-    shallow angle, up to its node on the street at (0, 0): its last 28 m inside the street's width."""
+def _street_and_ramp(kind, level, start, cls="service"):
+    """A street on the ground along x, and a ramp of kind (a tunnel, a deck) and class cls from start (x, y) running into
+    it at a shallow angle, up to its node on the street at (0, 0): its last 28 m inside the street's width."""
     line = [list(start), [-28.0, -4.0], [0.0, 0.0]]
     n = int(np.hypot(*np.diff(np.asarray(line), axis=0).T).sum() / 2.0) + 1
     s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(np.asarray(line), axis=0).T))]
     t = np.linspace(0.0, s[-1], n)
     ramp = np.stack([np.interp(t, s, np.asarray(line)[:, 0]), np.interp(t, s, np.asarray(line)[:, 1])], axis=1)
     return [_m("street", _line(-600, 0, 600, 0, 121), cls="primary", kmh=30),
-            _m("ramp", ramp, kind, cls="service", level=level)]
+            _m("ramp", ramp, kind, cls=cls, level=level)]
 
 
 @pytest.mark.parametrize("kind,level", [("tunnel", -1.0), ("deck", 1.0)])
@@ -382,6 +384,29 @@ def test_a_tunnel_long_under_the_street_it_joins_is_under_it_from_where_its_own_
         elif x < need / g - 8.0:
             assert lay.upper is None and lay.why in ("merge", "joined"), (x, lay.why)
     assert _z(net, sm, sol, "street", x=-150.0) - _z(net, sm, sol, "ramp", x=-150.0) >= need - 1e-5
+    _held(got)
+
+
+def test_a_link_deck_leaving_the_street_it_runs_along_climbs_onto_its_grade_on_its_drive_curve():
+    # (#725, Shanghai: the trunk_link onto the Beiheng elevated leaves Tianmu West Road along the road's own line, a deck
+    # from 54 m on. At its 12 % it climbs the 6.35 m clearance in 53 m, so the pairs from there were held over the road;
+    # leaving the road level with it, on its 400 m drive curve, it climbs 3.6 m in 54 m, and the block had no answer.
+    # The merge is as far as its grade, eased in on its curve, needs)
+    from grade3d import laws as _laws
+    ms = _street_and_ramp("deck", 1.0, (-300.0, -4.0), cls="trunk_link")
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    g, rad, _kmh, drive = _laws.law_of(ms[1])
+    r = max(rad, drive)
+    held = [(lay, float(-sm.xy[sm.of(pa)][i][0])) for pa, i, pb, _j, lay in sm.volumes if pa != pb]
+    need = max(lay.need for lay, _x in held)
+    ease = need / g + g * r / 2.0         # (m from the node: need = g (x - g r / 2), its grade reached at g r)
+    assert g * r < ease and ease > need / g + 15.0
+    for lay, x in held:
+        if ease + 8.0 < x < 270.0:
+            assert lay.upper is not None, (x, lay.why)
+        elif x < ease - 8.0:
+            assert lay.upper is None and lay.why in ("merge", "joined"), (x, lay.why)
     _held(got)
 
 
@@ -629,11 +654,25 @@ def test_a_program_highs_presolve_broke_on_solves():
     d = np.load(os.path.join(os.path.dirname(__file__), "fixtures", "highs_popoli_block.npz"), allow_pickle=False)
     A = sp.csr_matrix((d["ub_data"], d["ub_indices"], d["ub_indptr"]), shape=tuple(d["ub_shape"]))
     E = sp.csr_matrix((d["eq_data"], d["eq_indices"], d["eq_indptr"]), shape=tuple(d["eq_shape"]))
-    bounds = [(None if not np.isfinite(a) else float(a), None if not np.isfinite(b) else float(b))
-              for a, b in zip(d["lo"], d["hi"])]
-    res = solve.highs(d["c"], A_ub=A, b_ub=d["b_ub"], A_eq=E, b_eq=d["b_eq"], bounds=bounds,
-                      options=dict(primal_feasibility_tolerance=1.0e-8, dual_feasibility_tolerance=1.0e-8))
-    assert res.status == 0, res.message
+    lp = solve.LP(d["c"], sp.vstack([A, E], format="csr"), np.r_[np.full(A.shape[0], -np.inf), d["b_eq"]],
+                  np.r_[d["b_ub"], d["b_eq"]], np.where(np.isfinite(d["lo"]), d["lo"], -np.inf),
+                  np.where(np.isfinite(d["hi"]), d["hi"], np.inf), [])
+    res = solve.highs(lp, dict(primal_feasibility_tolerance=1.0e-8, dual_feasibility_tolerance=1.0e-8))
+    assert res.status == "Optimal", res.status
+
+
+def test_a_contradiction_is_named_from_the_solver_s_own_certificate():
+    # (#709: a block with no answer is named by the rows of HiGHS's infeasibility certificate, its dual ray, in the one
+    # solve: Vienna's block (0, 6) with a 2 m clearance put between two samples the map joins, 62k rows, was named in
+    # 9.6 s; its elastic program under IPM took 258 s. Here: _under_then_over's two clearances that cannot both hold)
+    _net, _sm, _lw, pr = _pose(_under_then_over())
+    lp = solve.program(pr)
+    res = solve.highs(lp)
+    assert res.status == "Infeasible" and res.ray is not None, res.status
+    held = solve._certificate(lp, res.ray)
+    assert any(g[0] == "clear" for g in held), held
+    with pytest.raises(solve.NotSolved, match="certificate.*clearance"):
+        solve.solve(pr)
 
 
 def test_a_deck_over_a_road_it_crosses_clears_it_and_the_road_stays_on_its_ground():
