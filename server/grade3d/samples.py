@@ -267,10 +267,13 @@ def approaches(network, sm):
     """(N,) bool: the samples on a path's approach to a structure (a deck, a tunnel): its ground run from one of its
     own structure's ends (a sample not on the ground next to one on it), or from where the map joins it to a
     structure's middle (a road leaving a bridge's span: it is at the deck's height there, not at its ground; #722,
-    La Defense's car park storey roads (OSM level=1) entered from Rue Michel-Ange's bridge), back along the path to the
-    nearest join of it (not that join's own sample), or to the path's end. The mid-span join's own sample is on it: it is
-    on the span (one such, its join sample tied one pavement with the service road under the bridge, kept the block with
-    no answer)."""
+    La Defense's car park storey roads (OSM level=1) entered from Rue Michel-Ange's bridge), or from where the map joins it
+    to the upper of a clearance within that clearance's lead (the length the upper needs to climb it: a road leaving the
+    upper on its climb to its deck; #724, Birmingham's Six Ways Island: the slip road off the roundabout, drawn beside
+    the A34 20 m from where the roundabout's deck clears it, was one pavement with it), back along the path to the
+    nearest join of it (not that join's own sample), or to the path's end. A join's own sample is on it, mid-span or in a
+    lead: it is at the upper's height (one such, its join sample tied one pavement with the service road under the
+    bridge, kept the block with no answer). The clearance's own lower is on none of its lead: it keeps its ground."""
     kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
     ground = np.isin(kind, ("ground", "rail"))
     out = np.zeros(len(sm.s), bool)
@@ -306,8 +309,36 @@ def approaches(network, sm):
             for step in (-1, 1):        # (from the join's own sample, each way along the path)
                 if 0 <= k + step < n:
                     run(p, k + step, step)
+    by_path = {}
+    for pa, ia, pb, ib in sm.joins:
+        by_path.setdefault(pa, []).append((ia, pb, ib))
+        by_path.setdefault(pb, []).append((ib, pa, ia))
+    from . import laws as _laws
+    for pa, ia, pb, ib, lay in sm.crossings:
+        if lay.upper is None:
+            continue
+        (pu, iu, mu), pl = ((pa, ia, lay.a), pb) if lay.upper == "a" else ((pb, ib, lay.b), pa)
+        g, rad, _kmh, drive = _laws.law_of(network.members[mu])
+        r, need = max(float(rad), float(drive)), float(lay.need)
+        if g <= 0 or need <= 0:
+            continue
+        # (the lead: the length the upper climbs need in, its grade eased in from none on its vertical curve, as
+        # layers.Reach.eased)
+        lead = need / g + g * r / 2.0 if need >= g * g * r / 2.0 else np.sqrt(2.0 * r * need)
+        su = sm.of(pu)
+        at = float(sm.s[su][int(iu) % (su.stop - su.start)])
+        for i, q, k in by_path.get(pu, ()):
+            if q in (pu, pl) or abs(float(sm.s[su][int(i) % (su.stop - su.start)]) - at) > lead:
+                continue                # (the clearance's own lower keeps its ground, #716)
+            n = int(sm.off[q + 1] - sm.off[q])
+            k = int(k) % n
+            if not ground[int(sm.off[q]) + k]:
+                continue
+            out[int(sm.off[q]) + k] = True      # (the join's own sample: on the upper's climb)
+            for step in (-1, 1):
+                if 0 <= k + step < n:
+                    run(q, k + step, step)
     return out
-
 
 
 def _to_line(sm, pid, a, b):

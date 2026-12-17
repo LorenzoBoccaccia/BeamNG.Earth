@@ -98,3 +98,19 @@ def test_a_road_the_map_joins_to_a_bridge_s_span_is_on_its_approach_and_no_pavem
     assert app[sl][np.hypot(*(sm.xy[sl] - [0.0, 0.0]).T) > 1.0].all()     # (all but the join's own sample)
     q = net.at[4][0]
     assert not any((a == p and b == q) or (a == q and b == p) for a, _i, b, _j, _t, _d, _c in sm.shared)
+
+
+def test_a_road_leaving_the_upper_of_a_clearance_on_its_climb_is_on_its_approach_and_no_pavement_with_the_lower():
+    # (#724, Birmingham's Six Ways Island: the slip road off the roundabout, which climbs onto its deck over the A34, drawn
+    # beside the A34 20 m from the clearance, was one pavement with it and level with the roundabout at their join)
+    ms = [_m("w", _line(-300, 0, -40, 0, 27)), _m("deck", _line(-40, 0, 40, 0, 9), "deck", 1.0),
+          _m("e", _line(40, 0, 300, 0, 27)),
+          _m("slip", [[-60.0, 0.0], [-6.0, 30.0], [-6.0, 150.0]]),     # (off the ring's climb, then beside the lower)
+          _m("lower", _line(0, -200, 0, 200, 41))]
+    net = network.build(ms)
+    sm = samples.sample(net, layers.order(net))
+    app = samples.approaches(net, sm)
+    p, q = net.at[3][0], net.at[4][0]
+    assert app[sm.of(p)].all()
+    assert not app[sm.of(q)].any()          # (the lower keeps its ground)
+    assert not any((a == p and b == q) or (a == q and b == p) for a, _i, b, _j, _t, _d, _c in sm.shared)
