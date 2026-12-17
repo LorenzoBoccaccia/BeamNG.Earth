@@ -222,6 +222,28 @@ def test_a_decks_end_over_a_motorway_on_the_ground_joins_it_only_at_a_node_of_bo
     assert net.joins == []
 
 
+def test_two_roads_at_two_levels_meet_only_where_one_ends():
+    # (#726, Pregerson: a 17 m road on the ground joined by a map node mid-span to the I-110 connector's flyover, 4.65
+    # and 6.35 m over the roads 31 m either side: its block had no answer. Inside both lines, the node is a crossing)
+    def mm(key, line, kind, level, at):
+        return Member(key, np.asarray(line, np.float64), kind, "service", None, level, 3.0, None,
+                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=3.0)
+    deck = mm("deck", _line(-200, 0, 200, 0, 41), "deck", 1.0, [("a", -200.0, 0.0), ("b", 200.0, 0.0), ("x", 0.0, 0.0)])
+    road = mm("road", _line(0, -40, 0, 40, 17), "ground", 0.0, [("s", 0.0, -40.0), ("e", 0.0, 40.0), ("x", 0.0, 0.0)])
+    net = network.build([deck, road])
+    assert net.joins == [] and len(net.crossings) == 1
+    linenet.reset()
+    # (the same node at an end of the road: a ramp landing on the deck, joined)
+    road = mm("road", _line(0, -40, 0, 0, 9), "ground", 0.0, [("s", 0.0, -40.0), ("x", 0.0, 0.0)])
+    net = network.build([deck, road])
+    assert len(net.joins) == 1
+    linenet.reset()
+    # (two roads at one level, a node inside both: a junction, joined)
+    road = mm("road", _line(0, -40, 0, 40, 17), "deck", 1.0, [("s", 0.0, -40.0), ("e", 0.0, 40.0), ("x", 0.0, 0.0)])
+    net = network.build([deck, road])
+    assert len(net.joins) == 1
+
+
 def test_a_rail_decks_end_by_a_street_joins_it_only_at_a_node_of_both():
     # (Yokohama: a rail deck ending 2 m from the street it bridges, a point of each 4.6 cm apart there. Read as one map
     # node, the deck was joined to the street and held 5.83 m over it at once: its block had no answer)

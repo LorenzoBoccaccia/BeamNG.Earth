@@ -648,10 +648,23 @@ def _node_s(net, i, x, y):
     return memo[k]
 
 
+def _levels_cross(net, i, j, si, sj):
+    """Do members i and j, at two levels of the map (Member.level: OSM's layer), cross at s si on i and sj on j rather
+    than meet, the place lying inside both lines (past JOIN_M of each one's ends)? Two roads at two levels meet only
+    where one of them ends: a ramp landing on a deck or a road, a slip road leaving a bridge. A node the map gives
+    both inside both is where one passes over the other, the two joined by the editor where they cross (#726: a 17 m
+    road on the ground at Pregerson joined mid-span to the I-110 connector's flyover, which stands 4.65 and 6.35 m
+    over the roads 31 m either side of it)."""
+    if (net.m[i].level or 0) == (net.m[j].level or 0):
+        return False
+    return min(si, net.L[i] - si) > JOIN_M and min(sj, net.L[j] - sj) > JOIN_M
+
+
 def _joins(net, i, j, ends):
-    """[(s on i, s on j)]: where the map's node graph joins members i and j, at any levels:
+    """[(s on i, s on j)]: where the map's node graph joins members i and j:
     - at each map node both hold (Member.nodes), where their lines meet by it (_meet, within NODE_M of where each
-      places it: Member.node_xy, placed from the map's connector fractions, metres apart on two short ways);
+      places it: Member.node_xy, placed from the map's connector fractions, metres apart on two short ways); of two
+      members at two levels, only where the node is by an end of one of them (_levels_cross: inside both, they cross);
     - two parts of one way (its ground, deck and tunnel pieces, its lane sections) end to end: one road going on;
     - a member whose nodes are not known (no node_xy) where an end's point lies on the other's (_coincide).
     Nothing else: two lines lying near each other are not joined. A node of both whose lines do not meet by it is no
@@ -675,6 +688,8 @@ def _joins(net, i, j, ends):
                     out.append((a, b))
                     continue
                 got = _meet(net, i, j, si0, sj0)
+                if got is not None and _levels_cross(net, i, j, got[0], got[1]):
+                    continue
                 if got is None or got[2] > JOIN_M:
                     key = (repr(mi.key), repr(mj.key), c)
                     if key not in _NODES_APART and len(_NODES_APART) < 4096:
