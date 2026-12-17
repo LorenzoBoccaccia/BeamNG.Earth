@@ -376,8 +376,6 @@ def _portals(chains, wm):
     boundary between the two samples, the approach's terrain at its sample."""
     out = []
     for p, c in enumerate(chains):
-        if "pin" in c:
-            continue
         tube, on, s = np.asarray(c["tube"], bool), np.asarray(c["ground"], bool), np.asarray(c["s"], np.float64)
         for i in np.flatnonzero(tube[:-1] != tube[1:]).tolist():
             a, b = (i, i + 1) if not tube[i] else (i + 1, i)           # (the approach's sample, the tube's)
@@ -408,7 +406,7 @@ def _profile(chains, joined, off, coff, N, Z):
     out = []
     for p, c in enumerate(chains):
         tube = np.asarray(c["tube"], bool)
-        if "pin" in c or not tube.any() or c["curve"].length <= 0:
+        if not tube.any() or c["curve"].length <= 0:
             continue
         curve, s = c["curve"], np.asarray(c["s"], np.float64)
         u, nc = curve.full, curve.n_control
@@ -532,8 +530,13 @@ def program(problem):
         Bb = _shift(_curves.basis(chains[pb]["curve"], foot, 0), int(coff[pb]), ncol)
         rows.two(Zc[ab[ks, 0]] - Bb, np.array([float(couplings[k][5]) for k in ks]), [why[k] for k in ks])
     for p, c in enumerate(chains):
-        if "pin" in c:                  # (a neighbouring cell's answer: its laws held there, its controls fixed below)
-            continue
+        h = c.get("hold")
+        if h is not None:               # (a neighbouring cell's path: its height, and its grade at a join, where they meet)
+            rows.eq(_shift(_curves.basis(c["curve"], h["s"], 0), int(coff[p]), ncol), h["z"], ("hold", p))
+            g = np.flatnonzero(np.isfinite(h["grade"]))
+            if len(g):
+                rows.eq(_shift(_curves.basis(c["curve"], h["s"][g], 1), int(coff[p]), ncol), h["grade"][g], ("hold", p))
+    for p, c in enumerate(chains):
         curve = c["curve"]
         D, _den = _curves.grade_rows(curve)
         if D.shape[0]:
@@ -549,8 +552,6 @@ def program(problem):
         c = chains[p]
         Dp = Dd[at:at + len(u)]
         at += len(u)
-        if "pin" in c:
-            continue
         for group, lim in _bounds(c, u).items():
             on = np.flatnonzero(lim > 0)
             if len(on):
@@ -571,14 +572,8 @@ def program(problem):
     lam = LAMBDA * unit * span
     wt = TUBE_W * unit * (np.concatenate([w_ for _p, _r, w_ in tubes]) if tubes else np.zeros(0))
     cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, [x[3] for x in portals], [x[3] for x in portals], wt, wt]
-    lo = np.r_[np.full(N, -np.inf), np.zeros(ncol - N)]
-    hi = np.full(ncol, np.inf)
-    for p, c in enumerate(chains):
-        if "pin" in c:                  # (a neighbouring cell's answer: its controls fixed)
-            pin = np.asarray(c["pin"], np.float64)
-            lo[int(coff[p]):int(coff[p]) + len(pin)] = hi[int(coff[p]):int(coff[p]) + len(pin)] = pin
     lay = dict(Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, ncol=ncol, unit=unit)
-    return rows.lp(cvec, lo, hi, lay)
+    return rows.lp(cvec, np.r_[np.full(N, -np.inf), np.zeros(ncol - N)], np.full(ncol, np.inf), lay)
 
 
 def _named(chains, couplings, why, names, core):
@@ -601,7 +596,8 @@ def _named(chains, couplings, why, names, core):
             c = chains[g[1]]
             xy = np.asarray(c["xy"])
             from . import laws as _laws
-            law = ("grade %.3f" % float(np.min(c["glim"]))) if g[0] == "grade" else \
+            law = ("its height and grade held at its cell's where it meets this cell's paths") if g[0] == "hold" else \
+                ("grade %.3f" % float(np.min(c["glim"]))) if g[0] == "grade" else \
                 ("vertical curve %.0f m" % float(np.max(c["R"]))) if g[0] == "curve" else \
                 ("sea floor") if g[0] == "floor" else \
                 ("its ground under another's clearance") if g[0] == "under" else \

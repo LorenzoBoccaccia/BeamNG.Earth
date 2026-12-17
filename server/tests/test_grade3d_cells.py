@@ -42,14 +42,14 @@ def test_the_cells_beside_each_other_are_of_different_classes_and_a_cell_waits_o
     assert region.cell_of_id(region.cell_id(8820, 6071)) == (8820, 6071)
 
 
-def test_a_cells_problem_keeps_the_couplings_of_its_own_paths_and_holds_a_neighbours_at_its_curve():
+def test_a_cells_problem_keeps_the_couplings_of_its_own_paths_and_holds_a_neighbours_height_where_they_meet():
     net, sm, pr = _pose(_fork())
     whole = solve.solve(pr)
     owner = {int(sm.member[sm.of(p).start]): p for p in range(len(net.paths))}
     names = [str(m.key) for m in net.members]
     a, s, n = (owner[names.index(k)] for k in ("a", "s", "n"))
-    # (the cell owns s; a is its partner, held at the curve a neighbouring cell solved it at; n is no partner of it: a
-    # coupling between two paths neither of which the cell owns is that other cell's)
+    # (the cell owns s; a is its partner, held at the heights a neighbouring cell solved it at where s meets it; n is no
+    # partner of it: a coupling between two paths neither of which the cell owns is that other cell's)
     coff = np.r_[0, np.cumsum([c["curve"].n_control for c in pr.chains])]
     held = (pr.chains[a]["curve"].knots, whole.c[coff[a]:coff[a + 1]])
     keep = sorted({a, s})
@@ -57,24 +57,28 @@ def test_a_cells_problem_keeps_the_couplings_of_its_own_paths_and_holds_a_neighb
     assert len(sub.chains) == 2 and 0 < len(sub.couplings) < len(pr.couplings)
     ia, is_ = keep.index(a), keep.index(s)
     assert all(is_ in (c[0], c[2]) for c in sub.couplings)
-    assert "pin" in sub.chains[ia] and "pin" not in sub.chains[is_] and "held" in sub.names[ia]
+    assert "hold" in sub.chains[ia] and "hold" not in sub.chains[is_] and "held" in sub.names[ia]
     got = solve.solve(sub)
     off = np.r_[0, np.cumsum([len(c["t"]) for c in sub.chains])]
-    assert np.allclose(got.z[off[ia]:off[ia + 1]], whole.z[sm.of(a)], atol=1e-6)            # (held)
+    h = sub.chains[ia]["hold"]
+    z_a = got.z[off[ia]:off[ia + 1]]
+    assert len(h["s"]) and np.allclose(np.interp(h["s"], sub.chains[ia]["s"], z_a), h["z"], atol=1e-6)       # (held where s meets it)
     assert np.allclose(got.z[off[is_]:off[is_ + 1]], whole.z[sm.of(s)], atol=1e-3)         # (the owned path meets it where it was)
 
 
-def test_a_path_held_at_a_curve_its_laws_are_not_asked_and_its_controls_are_fixed():
+def test_a_path_held_where_it_meets_the_cell_s_paths_is_free_elsewhere_with_its_laws():
     net, sm, pr = _pose(_fork())
     base = solve.solve(pr)
     coff = np.r_[0, np.cumsum([c["curve"].n_control for c in pr.chains])]
     a = max(range(len(pr.chains)), key=lambda p: len(pr.chains[p]["t"]))
-    up = base.c[coff[a]:coff[a + 1]] + 3.0                    # (a curve no law lets it: 3 m up from what the solve gave)
+    up = base.c[coff[a]:coff[a + 1]] + 0.5                    # (half a metre up from what the solve gave)
     keep = list(range(len(pr.chains)))
     sub = problem.restrict(pr, keep, {p for p in keep if p != a}, {a: (pr.chains[a]["curve"].knots, up)})
     got = solve.solve(sub)
-    assert np.allclose(got.c[coff[a]:coff[a + 1]], up, atol=1e-9)      # (held, whatever its grade, even with no road to meet)
-
+    h = sub.chains[a]["hold"]
+    z_a = got.z[sum(len(c["t"]) for c in sub.chains[:a]):][:len(sub.chains[a]["t"])]
+    assert np.allclose(np.interp(h["s"], sub.chains[a]["s"], z_a), h["z"], atol=1e-6)      # (its height where it meets them)
+    assert not np.allclose(got.c[coff[a]:coff[a + 1]], up, atol=1e-3)                      # (its controls are not all fixed)
 
 def test_a_path_is_known_by_its_places_whichever_way_or_under_whatever_keys_its_cells_read_it():
     one = network.build([_m("a", _line(0, 0, 100, 0, 11)), _m("b", _line(100, 0, 200, 0, 11))])

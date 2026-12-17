@@ -152,38 +152,58 @@ def over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l):
 
 
 def restrict(pr, keep, owned, pins=None):
-    """(Problem, keep): the problem of a cell's solve: pr's paths keep (sorted path indices: the cell's own and its ring's,
-    renumbered 0.. in that order) with the couplings that have a path of owned (a set of path indices of pr) among their
-    two: a coupling between two paths of the ring, neither its own, is the cell of one of them's, which holds its two
-    heights. pins {path of pr: (knots, controls)}: a path held at the curve a neighbouring cell solved it at (pin). The
-    chains are pr's own, as posed on the whole read network: a path's terrain, laws and samples are the same in every
-    cell that reads it."""
+    """The problem of a cell's solve: pr's paths keep (sorted path indices: the cell's own and its ring's, renumbered 0..
+    in that order) with the couplings that have a path of owned (a set of path indices of pr) among their two: a coupling
+    between two paths of the ring, neither its own, is the cell of one of them's, which holds its two heights.
+    pins {path of pr: (knots, controls)}: a path a neighbouring cell solved. It is free in this cell's solve, its laws
+    held, but at the places it meets the cell's own paths (its samples of the joins and clearances) it is held at that
+    cell's height, and its grade at a join: the values the two cells share (hold). The one-pavement rows between a pinned
+    path and a path of the cell are posed at those places alone: elsewhere the pair is the later cell's to hold, as the
+    path of its own it will be there. The chains are pr's own, as posed on the whole read network: a path's terrain, laws
+    and samples are the same in every cell that reads it."""
     pins = pins or {}
     at = {p: k for k, p in enumerate(keep)}
-    chains = [pin(pr.chains[p], *pins[p]) if p in pins else dict(pr.chains[p]) for p in keep]
-    out = Problem(chains, names=[pr.names[p] + (" (held at its cell's curve)" if p in pins else "") for p in keep])
+    out = Problem([dict(pr.chains[p]) for p in keep],
+                  names=[pr.names[p] + (" (held at its cell's height where it meets this cell's paths)" if p in pins else "")
+                         for p in keep])
+    shared = {}                         # (pinned path: {sample: whether a join holds its grade there})
+    for c in pr.couplings:
+        if c[0] in at and c[2] in at and (c[0] in owned or c[2] in owned) and c[4] in ("eq", "grade", "ge"):
+            for p, i in ((c[0], c[1]), (c[2], c[3])):
+                if p in pins:
+                    n = len(pr.chains[p]["t"])
+                    shared.setdefault(p, {})
+                    shared[p][i % n] = shared[p].get(i % n, False) or c[4] != "ge"
+    for p, got in shared.items():
+        out.chains[at[p]] = hold(pr.chains[p], *pins[p], got)
     for c, w in zip(pr.couplings, pr.why):
         if c[0] in at and c[2] in at and (c[0] in owned or c[2] in owned):
+            if c[4] == "lean":
+                ends = [(q, j) for q, j in ((c[0], c[1]), (c[2], c[3])) if q in pins]
+                if any(j % len(pr.chains[q]["t"]) not in shared.get(q, ()) for q, j in ends):
+                    continue
             out.couplings.append((at[c[0]], c[1], at[c[2]], c[3]) + tuple(c[4:]))
             out.why.append(w)
     return out
 
 
-def pin(chain, knots, controls):
-    """chain held at the curve (its knots (n + 1,), its control heights (n + 3,)) a neighbouring cell solved the path at:
-    the solve fixes its controls and asks none of its laws (the cell held them), its terrain's curve (tau) fitted on that
-    curve's knots as pose does. The curve may differ from the one pose made (its knots are the events of the roads that
-    meet the path, and the cells' neighbours differ); the path's samples are the same, a path's alone."""
+def hold(chain, knots, controls, at):
+    """chain with its heights held where a neighbouring cell's curve (its knots (n + 1,), its control heights (n + 3,)) has
+    them: at the samples of at {sample: whether its grade is held too}, rows of the program (solve.program), the curve the
+    chain's own. The cell's curve may differ from the one pose made (its knots are the events of the roads that meet the
+    path, and the cells' neighbours differ); the path's samples are the same, a path's alone."""
     from . import curves
     curve = curves.Curve(knots)
     controls = np.asarray(controls, np.float64)
     if len(controls) != curve.n_control:
         raise ValueError("a curve of %d controls held at %d heights" % (curve.n_control, len(controls)))
-    on = np.asarray(chain["w"]) > 0
-    on = on if on.any() else np.ones(len(on), bool)
-    s, t = np.asarray(chain["s"], np.float64), np.asarray(chain["t"], np.float64)
-    return dict(chain, curve=curve, pin=controls, tau=curves.fit(curve, s[on], t[on], smooth=TAU_SMOOTH))
-
+    s = np.asarray(chain["s"], np.float64)
+    i = np.array(sorted(at), np.int64)
+    s_at = np.clip(s[i], 0.0, float(curve.knots[-1]))
+    g = np.array([bool(at[int(k)]) for k in i])
+    z = np.asarray(curves.basis(curve, s_at, 0) @ controls).ravel()
+    dz = np.asarray(curves.basis(curve, s_at, 1) @ controls).ravel()
+    return dict(chain, hold=dict(s=s[i], z=z, grade=np.where(g, dz, np.nan)))
 
 def name(network, path):
     """What a path is made of: its members' keys, kinds, classes and levels."""

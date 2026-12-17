@@ -207,13 +207,12 @@ def _owner(planner, line, ids, memo=None):
 
 
 class _Area:
-    """What the cells of one build read, built once (#698): the members over the 3 x 3 cells round each of its solves
-    (READ_PAD_M more), their network (network.build: the members cut at the cell edges where nothing is near, chained into
-    paths), the paths' owners and every solve's own paths and partners (mine, ring); and, posed once (pose), the network's
-    samples, ground and problem. A cell's solve takes its slice of them: its own paths and their partners, whole. Whole
-    because each path's cuts are decided with what is round its own crossings (network.edge_cuts), read here round every
-    cell it can reach: so every area that holds a cell's 3 x 3 cells makes of a path of that cell the same path
-    (path_key)."""
+    """What a cell's solve reads (#698): the members over the cell and READ_PAD_M round it, then past the open ends of its
+    paths and their partners (an end outside the box may go on to what was not read), their network (network.build: the
+    members cut at the cell edges where nothing is near, chained into paths), the paths' owners, and the cell's own paths and
+    partners (mine, ring); posed once (pose): the network's samples, ground and problem. The cell solves its own paths and its
+    ring's, whole. A path is the same path in every cell that reads it (path_key): its cuts are decided by what is near its
+    crossings of the cell edges, and a cell reads that round every edge it crosses within its own box."""
 
     def __init__(self, planner, solves):
         self.solves = frozenset((int(x), int(y)) for x, y in solves)
@@ -223,8 +222,7 @@ class _Area:
         self.planner = planner
 
     def _box(self):
-        xs, ys = [x for x, _y in self.solves], [y for _x, y in self.solves]
-        boxes = [cell_box(self.planner, (x, y)) for x in (min(xs) - 1, max(xs) + 1) for y in (min(ys) - 1, max(ys) + 1)]
+        boxes = [cell_box(self.planner, k) for k in self.solves]
         return (np.min([b[0] for b in boxes], axis=0) - READ_PAD_M, np.max([b[1] for b in boxes], axis=0) + READ_PAD_M)
 
     def build(self):
@@ -310,33 +308,9 @@ class _Area:
             return self.posed
 
 
-AREAS_KEPT = 4              # areas a planner keeps (each holds its network, samples and problem)
-
-
-def register(planner, keys):
-    """One area for the cells of keys not in an area of the planner's yet: built when a cell of it is solved (a cell already
-    solved never reads one). Its reads are the 3 x 3 cells round each cell."""
-    keys = {(int(x), int(y)) for x, y in keys}
-    with planner.lock:
-        areas = planner.__dict__.setdefault("_grade3d_areas", [])
-        left = {k for k in keys if not any(k in a.solves for a in areas)}
-        if left:
-            areas.append(_Area(planner, left))
-            del areas[:-AREAS_KEPT]
-
-
 def _area_of(planner, cx, cy):
-    """The area that holds cell (cx, cy)'s solve: the one a build registered for it (solved_cells), or the 3 x 3 cells round
-    it."""
-    key = (int(cx), int(cy))
-    with planner.lock:
-        areas = planner.__dict__.setdefault("_grade3d_areas", [])
-        for a in reversed(areas):
-            if key in a.solves:
-                return a
-    register(planner, [key])
-    return _area_of(planner, cx, cy)
-
+    """What cell (cx, cy)'s solve reads: its members over the cell and READ_PAD_M round it, past their open ends."""
+    return _Area(planner, [(cx, cy)])
 
 def shore(planner, net, sm, g):
     """(N,) bool: the samples of lines on the ground that lie by the sea (seatiles.near_sea, the sea read as the sea
@@ -525,7 +499,6 @@ def solved_cells(planner, keys, threads=False):
     """{(x, y): Cell} of the cells keys, each solved if it is not yet (the ones no cell has asked for yet side by side: the
     kernel releases the GIL)."""
     keys = list(keys)
-    register(planner, keys)
     if threads and len(keys) > 1:
         from concurrent.futures import ThreadPoolExecutor
         import xproc
