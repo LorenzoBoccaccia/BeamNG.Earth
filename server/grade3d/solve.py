@@ -83,6 +83,7 @@ class Result:
     wall_s: float = 0.0
     cpu_s: float = 0.0
     first_s: float = None
+    spread_s: float = None
 
 
 def _run(lp, options):
@@ -123,14 +124,55 @@ def _run(lp, options):
         h.changeColsCost(n, np.arange(n, dtype=np.int32), np.asarray(lp.cost, np.float64))
         h.run()
         status = h.modelStatusToString(h.getModelStatus())
+    if lp.spread is not None and status == "Optimal":
+        info = h.getInfo()
+        nit0 += int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
+        t1 = time.perf_counter()
+        status = _spread(h, lp, int(A.shape[1]), float(info.objective_function_value))
+        spread_s = time.perf_counter() - t1
+    else:
+        spread_s = None
     sol, info = h.getSolution(), h.getInfo()
     nit = nit0 + int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
     ray = None
     if status == "Infeasible":
         _st, has, vals = h.getDualRay()
         ray = np.asarray(vals, np.float64)[:A.shape[0]] if has else None
-    return Result(status, np.asarray(sol.col_value, np.float64), float(info.objective_function_value),
-                  np.asarray(sol.row_dual, np.float64)[:A.shape[0]], nit, ray=ray, first_s=first_s)
+    fun = float(np.asarray(lp.cost, np.float64) @ np.asarray(sol.col_value, np.float64)[:A.shape[1]]) \
+        if spread_s is not None else float(info.objective_function_value)
+    return Result(status, np.asarray(sol.col_value, np.float64)[:A.shape[1]], fun,
+                  np.asarray(sol.row_dual, np.float64)[:A.shape[0]], nit, ray=ray, first_s=first_s, spread_s=spread_s)
+
+
+SPREAD_HOLD = 1.0e-6        # of the least cost: what the spread's solve may add to it (HiGHS's own tolerances are 1e-7)
+
+
+def _spread(h, lp, n, least):
+    """The last of the order of solves (#731): the costs held at their least (least plus SPREAD_HOLD of it, one more
+    row), the curvature spread most evenly. The LP has many optima (L1 smoothness: every profile whose grade only rises
+    between two held points costs the same) and a vertex puts the whole change at as few breakpoints as it can, the worst
+    to drive; which vertex HiGHS returns depends on the program's form. lp.spread (vp, vq, group, weight): the columns of
+    each breakpoint's |z''| = vp + vq, its group (a path), the group's weight. Minimax: per group the largest |z''| (one
+    column M_g >= vp + vq at each of its breakpoints), their weighted sum the least: a linear program from the cost
+    solve's basis. (The other form #731 asked for, the least sum of span z''^2 as a HiGHS QP, ends "Solve error" on the
+    crest test: its QP solver claims optimality with primal infeasibilities of 1e-4.) The HiGHS status."""
+    import highspy
+    inf = highspy.kHighsInf
+    cost = np.asarray(lp.cost, np.float64)
+    idx = np.flatnonzero(cost).astype(np.int32)
+    h.addRow(-inf, least + SPREAD_HOLD * abs(least) + 1e-9, len(idx), idx, cost[idx])
+    vp, vq, grp, wgt = lp.spread
+    h.changeColsCost(n, np.arange(n, dtype=np.int32), np.zeros(n))
+    G = len(wgt)
+    h.addCols(G, np.asarray(wgt, np.float64), np.zeros(G), np.full(G, inf), 0, np.zeros(0, np.int32),
+              np.zeros(0, np.int32), np.zeros(0))
+    K = len(vp)
+    start = (3 * np.arange(K)).astype(np.int32)
+    index = np.stack([vp, vq, n + grp], axis=1).ravel().astype(np.int32)
+    value = np.tile([1.0, 1.0, -1.0], K)
+    h.addRows(K, np.full(K, -inf), np.zeros(K), 3 * K, start, index, value)
+    h.run()
+    return h.modelStatusToString(h.getModelStatus())
 
 
 def _highs_worker():
@@ -201,7 +243,10 @@ class LP:
     define the costs' parts, never relaxed); lay the layout (Z, off, coff, N, ...).
 
     first (costs, or None): an order of solves. The least of first x under the rows comes first; then the least of cost x
-    with first x held at that least plus hold (one more row, from the first solve's basis)."""
+    with first x held at that least plus hold (one more row, from the first solve's basis).
+
+    spread ((vp, vq, group, weight), or None): the last of the order (#731): with cost x held at its least (to
+    SPREAD_HOLD of it), the curvature |z''| = vp + vq at each breakpoint spread most evenly (_spread)."""
     cost: np.ndarray
     A: sp.csr_matrix
     lo: np.ndarray
@@ -212,6 +257,7 @@ class LP:
     lay: dict = field(default_factory=dict)
     first: np.ndarray = None
     hold: float = 0.0
+    spread: tuple = None
 
 
 def lp_of(cost, A_ub=None, b_ub=None, A_eq=None, b_eq=None, bounds=None):
@@ -606,6 +652,11 @@ def program(problem):
     if kp:  # (invariant 1, an order of solves: the entrances' least offset first, then the costs with it held)
         lp.first = np.r_[np.zeros(N + 2 * m + 2 * K), np.ones(2 * kp), np.zeros(2 * kt)]
         lp.hold = PORTAL_HOLD_M
+    if K:   # (#731: the curvature spread, the last of the order)
+        grp = np.repeat(np.arange(len(bp_at)), [len(u) for _p, u in bp_at])
+        length = np.array([float(u[-1] - u[0]) for _p, u in bp_at])
+        k = np.arange(K)
+        lp.spread = (N + 2 * m + k, N + 2 * m + K + k, grp, np.maximum(length, 1e-3))
     return lp
 
 
@@ -736,6 +787,8 @@ def _lp_time(res):
     out = dict(queued_s=round(res.queued_s, 2), wall_s=round(res.wall_s, 2), cpu_s=round(res.cpu_s, 2), nit=int(res.nit))
     if res.first_s is not None:
         out["first_s"] = round(res.first_s, 2)
+    if res.spread_s is not None:
+        out["spread_s"] = round(res.spread_s, 2)
     return out
 
 
