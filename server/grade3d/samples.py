@@ -152,10 +152,41 @@ def sample(network, layers=()):
     cat = (lambda v, w: np.concatenate(v) if v else np.zeros(w))
     sm = Samples(cat(xys, (0, 2)).reshape(-1, 2), np.asarray(off, np.int64), cat(ss, 0), h,
                  cat(mems, 0).astype(np.int64), joins, crossings)
+    from dataclasses import replace
     from . import layers as _layers
-    sm.volumes = volumes(network, sm, _layers.Reach(network))
     sm.shared = shared_ground(network, sm)
+    # (a clearance between two places the map's joins and the one-pavement ties cannot part by its need is none: "joined",
+    # the ties read as layers.Reach's; #714)
+    reach = _layers.Reach(network, ties(network, sm))
+    for k, (pa, ia, pb, ib, x) in enumerate(sm.crossings):
+        if x.upper is not None:
+            y = _layers.layer(network, x.a, x.sa, x.b, x.sb, x.q, reach)
+            if y.upper is None:
+                sm.crossings[k] = (pa, ia, pb, ib, replace(x, upper=None, need=0.0, why=y.why))
+    sm.volumes = volumes(network, sm, reach)
     return sm
+
+
+def ties(network, sm):
+    """[(path a, s a, path b, s b, climb)]: the one-pavement pairs (shared_ground) of two members at one level, each sample
+    with its foot on the other's line, climb the most the two may stand apart there before their terrain (problem.lean):
+    the places layers.Reach holds together besides the map's joins. Two on the ground the map orders at two levels (a
+    ground part past its own structure's end keeps the structure's level, layers._ordered_as) are no tie: their own
+    clearance holds them apart."""
+    from . import layers as _layers
+    from . import problem as _problem
+    out = []
+    ms = network.members
+    for pa, ia, pb, jb, t, d, _c in sm.shared:
+        a = int(sm.off[pa]) + ia
+        j = int(sm.off[pb]) + jb
+        j1 = min(j + 1, int(sm.off[pb + 1]) - 1)
+        ma, mb = ms[int(sm.member[a])], ms[int(sm.member[j1 if t > 0.5 else j])]
+        if _layers._key(ma) != _layers._key(mb):
+            continue
+        out.append((pa, float(sm.s[a]), pb, float(sm.s[j] + t * (sm.s[j1] - sm.s[j])),
+                    _problem.lean(d, float(ma.lane), float(mb.lane))))
+    return out
 
 
 def _foot(sm, pid, a, b):
@@ -219,23 +250,79 @@ def shared_ground(network, sm):
     o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
     a, b, j, t, d, stretch = a[o], b[o], j[o], t[o], d[o], stretch[o]
     first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])]
+    a, b, j, t, d, stretch = a[first], b[first], j[first], t[first], d[first], stretch[first]
+    # (the foot's own sample, the nearer of the two it lies between; a pair whose foot is on a tunnel or a deck is none, and
+    # one where exactly one of its two sides is on an approach (approaches: to its own structure's end, or to a structure
+    # it is joined to mid-span). A ramp climbing out from under the street beside it cannot also be held to the street's
+    # height: #691's rows held Vienna's ramp to within 0.1 m of a street it passes 3.95 m under, no answer, #708)
+    foot = np.where(t > 0.5, np.minimum(j + 1, sm.off[pid[b] + 1] - 1), j)
+    app = approaches(network, sm)
+    ok = ground[foot] & (app[a] == app[foot])
     return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[y]), int(jj - sm.off[pid[y]]), float(tt), float(dd), int(c))
-            for x, y, jj, tt, dd, c in zip(a[first].tolist(), b[first].tolist(), j[first].tolist(), t[first].tolist(),
-                                           d[first].tolist(), stretch[first].tolist())]
+            for x, y, jj, tt, dd, c in zip(a[ok].tolist(), b[ok].tolist(), j[ok].tolist(), t[ok].tolist(),
+                                           d[ok].tolist(), stretch[ok].tolist())]
+
+
+def approaches(network, sm):
+    """(N,) bool: the samples on a path's approach to a structure (a deck, a tunnel): its ground run from one of its
+    own structure's ends (a sample not on the ground next to one on it), or from where the map joins it to a
+    structure's middle (a road leaving a bridge's span: it is at the deck's height there, not at its ground; #722,
+    La Defense's car park storey roads (OSM level=1) entered from Rue Michel-Ange's bridge), back along the path to the
+    nearest join of it (not that join's own sample), or to the path's end. The mid-span join's own sample is on it: it is
+    on the span (one such, its join sample tied one pavement with the service road under the bridge, kept the block with
+    no answer)."""
+    kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
+    ground = np.isin(kind, ("ground", "rail"))
+    out = np.zeros(len(sm.s), bool)
+    joined = {}
+    for pa, ia, pb, ib in sm.joins:
+        for p, i in ((pa, ia), (pb, ib)):
+            joined.setdefault(p, set()).add(int(i) % int(sm.off[p + 1] - sm.off[p]))
+
+    def run(p, k, step):
+        lo, hi = int(sm.off[p]), int(sm.off[p + 1])
+        js = joined.get(p, ())
+        while 0 <= k < hi - lo and ground[lo + k] and k not in js:
+            out[lo + k] = True
+            k += step
+    for p in range(len(sm.h)):
+        lo, hi = int(sm.off[p]), int(sm.off[p + 1])
+        g = ground[lo:hi]
+        if g.all() or not g.any():
+            continue
+        for i in np.flatnonzero(g[:-1] != g[1:]).tolist():
+            run(p, *((i, -1) if g[i] else (i + 1, 1)))      # (the ground sample at the structure's end, going away)
+    net = network.net
+    for (a, sa, b, sb), (pa, ia, pb, ib) in zip(network.joins, sm.joins):
+        for (i, si, p, k), (j, sj) in (((a, sa, pa, ia), (b, sb)), ((b, sb, pb, ib), (a, sa))):
+            mj = network.members[j]
+            if network.members[i].kind not in ("ground", "rail") or mj.kind not in _gsh.STRUCTURES:
+                continue
+            if min(float(sj), float(net.L[j]) - float(sj)) <= _gsh.JOIN_M:
+                continue                # (at the structure's end: its own path's approach, above, or a join of ends)
+            n = int(sm.off[p + 1] - sm.off[p])
+            k = int(k) % n
+            out[int(sm.off[p]) + k] = True      # (the join's own sample too: it is at the deck's height, on its span)
+            for step in (-1, 1):        # (from the join's own sample, each way along the path)
+                if 0 <= k + step < n:
+                    run(p, k + step, step)
+    return out
+
 
 
 def _to_line(sm, pid, a, b):
     """The distance from each sample a to the line of sample b's path by b (its segments either side of b)."""
-    q = sm.xy[a]
-    best = np.hypot(*(q - sm.xy[b]).T)
-    for j0, j1 in ((b - 1, b), (b, b + 1)):
-        ok = (j0 >= sm.off[pid[b]]) & (j1 < sm.off[pid[b] + 1])
-        u = sm.xy[np.where(ok, j0, b)]
-        ab = sm.xy[np.where(ok, j1, b)] - u
-        t = np.clip(np.einsum("ij,ij->i", q - u, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
-        best = np.where(ok, np.minimum(best, np.hypot(*(u + t[:, None] * ab - q).T)), best)
+    X, Y = np.ascontiguousarray(sm.xy[:, 0]), np.ascontiguousarray(sm.xy[:, 1])
+    qx, qy, bx, by = X[a], Y[a], X[b], Y[b]
+    best = np.hypot(qx - bx, qy - by)
+    # (a segment past the path's end is the point b alone: a segment of no length, whose nearest point is b's own)
+    lo, hi = sm.off[pid[b]], sm.off[pid[b] + 1]
+    for j0, j1 in ((np.maximum(b - 1, lo), b), (b, np.minimum(b + 1, hi - 1))):
+        ux, uy = X[j0], Y[j0]
+        abx, aby = X[j1] - ux, Y[j1] - uy
+        t = np.clip(((qx - ux) * abx + (qy - uy) * aby) / np.maximum(abx * abx + aby * aby, 1e-12), 0.0, 1.0)
+        best = np.minimum(best, np.hypot(ux + t * abx - qx, uy + t * aby - qy))
     return best
-
 
 def _stretches(sm, pid, a, b):
     """(stretch of each pair (a[k], b[k]): an int), for pairs of samples a sample's line inside the other's volume: one
@@ -285,15 +372,16 @@ def _merging(sm, a, b, stretch):
 def _merges(network, sm, pid, reach, lay, ka, kb, joins):
     """Whether the pair of samples ka and kb (Layer lay, a clearance), on a stretch that runs into the joins [(sample,
     sample)] of its two paths, is the one merging into the other there: from one of those joins its structures' own
-    paths (a deck's, a tunnel's) climb less than the clearance to the pair, each at its grade (reach.climb), the road on
-    the ground it joins standing where it is. With no structure in the pair, never."""
+    paths (a deck's, a tunnel's) climb less than the clearance to the pair, each leaving the join level with the road
+    on the ground it joins, that road standing where it is: its grade grows on its vertical curve (reach.eased, #725).
+    With no structure in the pair, never."""
     kind = [network.members[int(sm.member[k])].kind for k in (ka, kb)]
     sides = [k for k, kd in zip((ka, kb), kind) if kd in _gsh.STRUCTURES]
     if not sides:
         return False
     for ja, jb in joins:
         at = {int(pid[ja]): ja, int(pid[jb]): jb}
-        if sum(reach.climb(int(pid[k]), float(sm.s[k]), float(sm.s[at[int(pid[k])]])) for k in sides) < lay.need:
+        if sum(reach.eased(int(pid[k]), float(sm.s[at[int(pid[k])]]), float(sm.s[k])) for k in sides) < lay.need:
             return True
     return False
 
@@ -307,7 +395,8 @@ def volumes(network, sm, reach):
     that road's width, at a shallow angle for tens of metres, and where the map has it a tunnel or a deck up to their
     node the pairs of that stretch asked it clear under or over the very road it meets there. On the stretch of two
     paths' overlap that runs into a join of the two (_merging), a pair holds its clearance only where the structure's
-    own path climbs it from the join at its grade (_merges): the road on the ground it joins is not bent to make the
+    own path climbs it from the join, eased onto its grade on its vertical curve (_merges): the road on the ground it
+    joins is not bent to make the
     room. layers' "joined" counts both roads' climb, the street's own 14 % too: Issy's car park exit, a tunnel to its
     node on Rue Aristide Briand, was held 5.15 m under the street 20 m from there, 0.33 m more than the two can part
     and the block had no answer; where they could, the street rose 1.05 m and fell 1.18 m on flat ground for it (#199).
