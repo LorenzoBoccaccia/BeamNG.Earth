@@ -254,10 +254,14 @@ def shared_ground(network, sm):
     # (the foot's own sample, the nearer of the two it lies between; a pair whose foot is on a tunnel or a deck is none, and
     # one where exactly one of its two sides is on an approach (approaches: to its own structure's end, or to a structure
     # it is joined to mid-span). A ramp climbing out from under the street beside it cannot also be held to the street's
-    # height: #691's rows held Vienna's ramp to within 0.1 m of a street it passes 3.95 m under, no answer, #708)
+    # height: #691's rows held Vienna's ramp to within 0.1 m of a street it passes 3.95 m under, no answer, #708); nor a
+    # pair that must part (parting)
     foot = np.where(t > 0.5, np.minimum(j + 1, sm.off[pid[b] + 1] - 1), j)
     app = approaches(network, sm)
-    ok = ground[foot] & (app[a] == app[foot])
+    part = parting(network, sm)
+    apart_ = np.array([(x, int(pid[f])) in part or (int(f), int(pid[x])) in part for x, f in zip(a.tolist(), foot.tolist())],
+                      bool)
+    ok = ground[foot] & (app[a] == app[foot]) & ~apart_
     return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[y]), int(jj - sm.off[pid[y]]), float(tt), float(dd), int(c))
             for x, y, jj, tt, dd, c in zip(a[ok].tolist(), b[ok].tolist(), j[ok].tolist(), t[ok].tolist(),
                                            d[ok].tolist(), stretch[ok].tolist())]
@@ -271,20 +275,12 @@ def approaches(network, sm):
     nearest join of it (not that join's own sample), or to the path's end. The mid-span join's own sample is on it: it is
     on the span (one such, its join sample tied one pavement with the service road under the bridge, kept the block with
     no answer)."""
-    kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
-    ground = np.isin(kind, ("ground", "rail"))
+    ground = _ground(network, sm)
     out = np.zeros(len(sm.s), bool)
-    joined = {}
-    for pa, ia, pb, ib in sm.joins:
-        for p, i in ((pa, ia), (pb, ib)):
-            joined.setdefault(p, set()).add(int(i) % int(sm.off[p + 1] - sm.off[p]))
+    joined = _joined(sm)
 
     def run(p, k, step):
-        lo, hi = int(sm.off[p]), int(sm.off[p + 1])
-        js = joined.get(p, ())
-        while 0 <= k < hi - lo and ground[lo + k] and k not in js:
-            out[lo + k] = True
-            k += step
+        out[_run(sm, ground, joined, p, k, step)] = True
     for p in range(len(sm.h)):
         lo, hi = int(sm.off[p]), int(sm.off[p + 1])
         g = ground[lo:hi]
@@ -306,6 +302,72 @@ def approaches(network, sm):
             for step in (-1, 1):        # (from the join's own sample, each way along the path)
                 if 0 <= k + step < n:
                     run(p, k + step, step)
+    return out
+
+
+def parting(network, sm):
+    """{(sample, path)}: the samples of a road joined to the upper of a clearance within that clearance's lead (the
+    length the upper climbs its need in, its grade eased in from none on its vertical curve, as layers.Reach.eased), from
+    the join's own sample along the road to its next join, each with the clearance's lower: that pair must part, so it is
+    no pavement (#724, Birmingham's Six Ways Island: the slip road leaving the roundabout on its climb to the deck over
+    the A34, drawn beside the A34 20 m on, was one pavement with it). Its other ties stay: dropped, they let layers.Reach
+    part crossings it holds at grade, and pose clearances that cannot hold."""
+    from . import laws as _laws
+    ground = _ground(network, sm)
+    joined = _joined(sm)
+    at = {}
+    for pa, ia, pb, ib in sm.joins:
+        at.setdefault(pa, []).append((ia, pb, ib))
+        at.setdefault(pb, []).append((ib, pa, ia))
+    out = set()
+    for pa, ia, pb, ib, lay in sm.crossings:
+        if lay.upper is None:
+            continue
+        (pu, iu, mu), pl = ((pa, ia, lay.a), pb) if lay.upper == "a" else ((pb, ib, lay.b), pa)
+        g, rad, _kmh, drive = _laws.law_of(network.members[mu])
+        r, need = max(float(rad), float(drive)), float(lay.need)
+        if g <= 0 or need <= 0:
+            continue
+        lead = need / g + g * r / 2.0 if need >= g * g * r / 2.0 else np.sqrt(2.0 * r * need)
+        s = sm.s[sm.of(pu)]
+        for i, q, k in at.get(pu, ()):
+            if q in (pu, pl) or abs(float(s[int(i) % len(s)] - s[int(iu) % len(s)])) > lead:
+                continue
+            n = int(sm.off[q + 1] - sm.off[q])
+            k = int(k) % n
+            if not ground[int(sm.off[q]) + k]:
+                continue
+            run = [int(sm.off[q]) + k]
+            for step in (-1, 1):
+                if 0 <= k + step < n:
+                    run += _run(sm, ground, joined, q, k + step, step)
+            out.update((x, pl) for x in run)
+    return out
+
+
+def _ground(network, sm):
+    """(N,) bool: the samples on the ground (a road or a track, not a deck or a tunnel)."""
+    return np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
+
+
+def _joined(sm):
+    """{path: the indices of its samples at joins}."""
+    out = {}
+    for pa, ia, pb, ib in sm.joins:
+        for p, i in ((pa, ia), (pb, ib)):
+            out.setdefault(p, set()).add(int(i) % int(sm.off[p + 1] - sm.off[p]))
+    return out
+
+
+def _run(sm, ground, joined, p, k, step):
+    """[sample]: path p's samples on the ground from its sample k, step by step, up to its next join (not that join's own
+    sample) or its end."""
+    lo, hi = int(sm.off[p]), int(sm.off[p + 1])
+    js = joined.get(p, ())
+    out = []
+    while 0 <= k < hi - lo and ground[lo + k] and k not in js:
+        out.append(lo + k)
+        k += step
     return out
 
 
