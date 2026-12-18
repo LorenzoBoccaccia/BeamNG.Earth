@@ -5,15 +5,17 @@
     block(planner, bx, by) -> Block                             one block of the planning frame's grid, solved once
 
 The line network is cut into problems (grade3d.cuts, #791): each intersection with its links' halves, held at its cuts
-to its roads' terrain (height and grade), each solved alone, once (steps 1 to 7 on its own members). The planning frame
-is cut into square cores of BLOCK_M on a grid fixed in the frame (block (bx, by): bx * BLOCK_M ..): a block is the
-problems whose centre is in its core (cuts.Problem.xy0), the same whichever cell asks for it. It reads the members
-round its core until each of its problems is whole (_split_over), solves each and keeps its heights as outputs' pieces.
+to the height and grade its link alone has there (_target; a deck's, its two sides', _free_target), each solved alone,
+once (steps 1 to 7 on its own members); a cut a problem cannot meet under its laws joins the two problems across it
+(_settle). The planning frame is cut into square cores of BLOCK_M on a grid fixed in the frame (block (bx, by):
+bx * BLOCK_M ..): a block is the problems over its core, the same whichever cell asks for it. It reads the members round
+its core until each of its problems is whole (_split_over: one read for the blocks round it), solves each (a problem
+over two cores once: the planner keeps it, _solved) and keeps its heights as outputs' pieces.
 
 A cell's heights: its members (over the cell and CELL_PAD_M round it) as pieces (outputs.pieces of its own sampling),
-each point's height read off the one problem that solved it (the blocks holding the problems over the cell,
-blocks_for): its piece of the same feature and mode running the same way (DIR_COS) within NEAR_M, the nearest. Two
-cells, and two problems across a cut, give a point one height. Each piece then has what each side's band is narrowed by
+each point's height read off the problem that solved it (the blocks whose cores meet the cell, blocks_over): its piece
+of the same feature and mode running the same way (DIR_COS) within NEAR_M, the nearest. Two cells, and two blocks
+holding one problem, give a point one height. Each piece then has what each side's band is narrowed by
 (narrow (k, 2): left, right of its own direction), the band less what fits there at those heights (shoulders.narrowing,
 #161)."""
 from dataclasses import dataclass, field
@@ -193,11 +195,6 @@ def _read(planner, lo, hi):
         pad *= 2.0
 
 
-def _owner(pb):
-    """The block (bx, by) whose core holds problem pb's centre."""
-    return tuple(int(v) for v in np.floor(np.asarray(pb.xy0, np.float64) / BLOCK_M))
-
-
 def _station(plines, q, tan):
     """(path, station, sign) of the point q (2,) on the paths' lines plines (cuts.path_lines): the nearest path, q's
     station along it, sign +1 where it runs along tan (2,), -1 against; None where none is within the network's join
@@ -365,67 +362,46 @@ HELD_TOL_M = 0.02           # m: a cut end further than this from its target mis
 HELD_TOL_G = 0.002          # ... a grade further than this
 
 
-def _solved(planner, net, lines, spl, pb, elev, memo, what, full=True):
-    """(members, network, samples, problem, Solution, {the cuts it missed}) of problem pb, solved once a block (memo,
-    by its key): a cut end HELD_TOL_M or HELD_TOL_G off its target missed it (it could not meet it under its laws).
-    full=False: only its missed cuts are asked for (another block's problem): read from the planner's when it solved
-    it, and kept for its own block when solved here."""
+def _solved(planner, net, lines, spl, pb, elev, memo, what):
+    """(its outputs {prof, ceil, decks, moves, diag, members, samples}, {the cuts it missed}) of problem pb, solved once a
+    planner (its blocks share it: a problem across a block's cuts, or over two cores, is another block's too), by its
+    key: a cut end HELD_TOL_M or HELD_TOL_G off its target missed it (it could not meet it under its laws). Its outputs
+    are kept, not its posed network: a planner keeps SHARED of them. memo: the block's (what it solved or read)."""
     k = cuts.key(net, pb)
     got = memo.get(k)
-    if got is None:
-        with planner.lock:
-            done = planner.__dict__.setdefault("_grade3d_done", {})
-            misses = planner.__dict__.setdefault("_grade3d_miss", {})
-            got = done.pop(k, None) if full else None
-            if got is None and not full and k in misses:
-                got = (None, None, None, None, None, misses[k])
-        if got is not None:
-            if full:
-                memo[k] = got
-            return got
-        ms, pnet, sm, pr = _posed(planner, net, lines, spl, pb, elev)
-        sol = solve.solve(pr, what)
-        x = np.asarray(sol.c, np.float64)
-        coff = np.r_[0, np.cumsum([ch["curve"].n_control for ch in pr.chains])].astype(np.int64)
-        miss = set()
-        for cut, (c, s, zh, gh) in zip(pr.cut_of, pr.held):
-            xc, curve = x[coff[c]:coff[c + 1]], pr.chains[c]["curve"]
-            z = float(np.asarray(_curves.basis(curve, [s], 0) @ xc).ravel()[0])
-            g = float(np.asarray(_curves.basis(curve, [s], 1) @ xc).ravel()[0])
-            if abs(z - zh) > HELD_TOL_M or abs(g - gh) > HELD_TOL_G:
-                miss.add(cut)
-        got = memo[k] = (ms, pnet, sm, pr, sol, miss)
-        with planner.lock:
-            if len(misses) >= SHARED:
-                misses.clear()
-            misses[k] = miss
-            if not full:            # (another block's own problem: kept for it, taken once, _solve_block)
-                if len(done) >= SHARED_DONE:
-                    done.clear()
-                done[k] = got
+    if got is not None:
+        return got
+    with planner.lock:
+        done = planner.__dict__.setdefault("_grade3d_done", {})
+        got = done.get(k)
+    if got is not None:
+        memo[k] = got
+        return got
+    ms, pnet, sm, pr = _posed(planner, net, lines, spl, pb, elev)
+    sol = solve.solve(pr, what)
+    x = np.asarray(sol.c, np.float64)
+    coff = np.r_[0, np.cumsum([ch["curve"].n_control for ch in pr.chains])].astype(np.int64)
+    miss = set()
+    for cut, (c, s, zh, gh) in zip(pr.cut_of, pr.held):
+        xc, curve = x[coff[c]:coff[c + 1]], pr.chains[c]["curve"]
+        z = float(np.asarray(_curves.basis(curve, [s], 0) @ xc).ravel()[0])
+        g = float(np.asarray(_curves.basis(curve, [s], 1) @ xc).ravel()[0])
+        if abs(z - zh) > HELD_TOL_M or abs(g - gh) > HELD_TOL_G:
+            miss.add(cut)
+    z = sol.z
+    every = (np.full(2, -np.inf), np.full(2, np.inf))
+    out = dict(prof=outputs.profiles(pnet, sm, z), ceil=outputs.ceilings(pnet, sm, pr, z),
+               decks=decks.find(pnet, sm, pr, z, *every), moves=_moves(pnet, sm, pr, z, what), diag=sol.diagnostics,
+               members=len(ms), samples=len(sm))
+    got = memo[k] = (out, miss)
+    with planner.lock:
+        if len(done) >= SHARED:
+            done.clear()
+        done[k] = got
     return got
 
 
-SHARED = 65536              # problems' missed cuts a planner keeps (_solved)
-SHARED_DONE = 256           # problems solved for another block a planner keeps for it
-
-
-def _canon(net, spl, probs):
-    """Give each problem of probs made of several of spl's (cuts.regroup) the centre of the one of them of the least
-    key: its owner is that one's (_owner), whichever block merged them."""
-    by_path = {}
-    for o in spl.problems:
-        for p, s0, s1 in o.parts:
-            by_path.setdefault(p, []).append((s0, s1, o))
-    for pb in probs:
-        got = {}
-        for p, a, b in pb.parts:
-            for s0, s1, o in by_path.get(p, ()):
-                if s0 >= a - 1e-6 and s1 <= b + 1e-6:
-                    got[id(o)] = o
-        if len(got) > 1:
-            first = min(got.values(), key=lambda o: cuts.key(net, o))
-            pb.xy0 = first.xy0
+SHARED = 16384              # problems' outputs a planner keeps (_solved)
 
 
 def _ring(probs, near, only=None):
@@ -443,19 +419,17 @@ def _settle(planner, net, lines, spl, elev, bx, by, memo):
     dropped = set()
     probs = spl.problems
     what = where(planner, bx, by)
+    c0 = np.array([bx, by], np.float64) * BLOCK_M
     while True:
-        own = [pb for pb in probs if pb.xy0 is not None and _owner(pb) == (bx, by)]
+        own = [pb for pb in probs if _over(lines, pb, c0, c0 + BLOCK_M)]
         new = set()
-        for pb in own:
-            new |= _solved(planner, net, lines, spl, pb, elev, memo, what)[5]
-        for pb in _ring(probs, own):
-            new |= _solved(planner, net, lines, spl, pb, elev, memo, what, full=False)[5]
+        for pb in own + _ring(probs, own):
+            new |= _solved(planner, net, lines, spl, pb, elev, memo, what)[1]
         new -= dropped
         if not new:
             return own, len(dropped)
         dropped |= new
         probs = cuts.regroup(net, lines, spl, dropped)
-        _canon(net, spl, probs)
 
 
 def _own(planner, bx, by):
@@ -527,7 +501,7 @@ def conflict(planner, bx, by):
         net, lines, spl, over = _split_over(planner, c0, c0 + BLOCK_M)
         elev = ground.planner_elev(planner)
         for pb in over:
-            if pb.xy0 is not None and _owner(pb) == (bx, by):
+            if _over(lines, pb, c0, c0 + BLOCK_M):
                 out += solve.conflict(_posed(planner, net, lines, spl, pb, elev)[3])
     return out
 
@@ -540,7 +514,6 @@ def _solve_block(planner, bx, by):
     if not own:
         return Block((c0, c1), {}, time.perf_counter() - t0, {"members": 0})
     elev = ground.planner_elev(planner)
-    every = (np.full(2, -np.inf), np.full(2, np.inf))
     prof, mv, dk = {}, {}, []
     diag = {"status": "Solved", "rows": 0, "unknowns": 0, "controls": 0, "members": 0, "samples": 0, "lp": None,
             "problems": len(own), "solved": len(memo), "dropped": dropped, "largest_s": 0.0, "held_dz": 0.0,
@@ -548,22 +521,20 @@ def _solve_block(planner, bx, by):
     for k, pb in enumerate(own):
         t1 = time.perf_counter()
         what = "%s, problem %d of %d" % (where(planner, bx, by), k + 1, len(own))
-        ms, pnet, sm, pr, sol, _miss = _solved(planner, net, lines, spl, pb, elev, memo, what)
-        d = sol.diagnostics
-        z = sol.z
-        for fid, lst in outputs.profiles(pnet, sm, z).items():
-            prof.setdefault(fid, []).extend(lst)
-        for fid, lst in outputs.ceilings(pnet, sm, pr, z).items():
-            prof.setdefault(fid, []).extend(lst)
-        dk += decks.find(pnet, sm, pr, z, *every)
-        for key, v in _moves(pnet, sm, pr, z, what).items():
+        out, _miss = _solved(planner, net, lines, spl, pb, elev, memo, what)
+        d = out["diag"]
+        for got in (out["prof"], out["ceil"]):
+            for fid, lst in got.items():
+                prof.setdefault(fid, []).extend(lst)
+        dk += out["decks"]
+        for key, v in out["moves"].items():
             mv.setdefault(key, []).append(v)
         if d.get("status") != "Solved":
             diag["status"] = d.get("status")
         for f in ("rows", "unknowns", "controls"):
             diag[f] += int(d.get(f) or 0)
-        diag["members"] += len(ms)
-        diag["samples"] += len(sm)
+        diag["members"] += out["members"]
+        diag["samples"] += out["samples"]
         diag["largest_s"] = max(diag["largest_s"], round(time.perf_counter() - t1, 1))
         for f in ("held_dz", "held_dg"):
             diag[f] = max(diag[f], float(d.get(f) or 0.0))
@@ -748,7 +719,7 @@ def decks_at(planner, fid, pts):
     if not len(pts):
         return []
     out = []
-    for bx, by in blocks_for(planner, pts.min(0), pts.max(0)):
+    for bx, by in blocks_on(pts):
         for f, a, b in block(planner, bx, by).decks:
             if f == fid and not any(np.allclose(a, a2) and np.allclose(b, b2) for a2, b2 in out):
                 out.append((a, b))
@@ -781,28 +752,20 @@ def blended(blks, fid, mode, xy):
     return z, v
 
 
-_FOR = 256                  # boxes whose blocks a planner keeps (blocks_for)
+def blocks_on(xy):
+    """[(bx, by)] of the blocks whose cores hold the points xy (k, 2) (a road's samples, far nearer each other than
+    BLOCK_M): they hold every problem over those points (_settle)."""
+    xy = np.asarray(xy, np.float64).reshape(-1, 2)
+    if not len(xy):
+        return []
+    return sorted({(int(x), int(y)) for x, y in np.unique(np.floor(xy / BLOCK_M).astype(np.int64), axis=0)})
 
 
-def blocks_for(planner, lo, hi):
-    """[(bx, by)] of the blocks holding the problems over the box lo..hi (their owners: _owner), each box's once a
-    planner."""
-    k = tuple(np.round(np.r_[np.asarray(lo, np.float64), np.asarray(hi, np.float64)], 1).tolist())
-    with planner.lock:
-        memo = planner.__dict__.setdefault("_grade3d_for", {})
-        got = memo.get(k)
-    if got is None:
-        import roads as _roads
-        with _roads.map_only():
-            _net, _lines, spl, over = _split_over(planner, lo, hi)
-        # (and the owners of those across their cuts: a problem merged with one over the box may be theirs, _canon)
-        got = sorted({_owner(pb) for pb in over + ([] if spl is None else _ring(spl.problems, over))
-                      if pb.xy0 is not None})
-        with planner.lock:
-            if len(memo) >= _FOR:
-                memo.clear()
-            memo[k] = got
-    return got
+def blocks_box(lo, hi):
+    """[(bx, by)] of the blocks whose cores meet the box lo..hi."""
+    a = np.floor(np.asarray(lo, np.float64) / BLOCK_M).astype(int)
+    b = np.floor(np.asarray(hi, np.float64) / BLOCK_M).astype(int)
+    return [(x, y) for x in range(a[0], b[0] + 1) for y in range(a[1], b[1] + 1)]
 
 
 def cell_box(planner, home):
@@ -907,7 +870,7 @@ def cell_profiles(planner, home):
     if not pcs:
         return {}
     allxy = np.concatenate([xy for _i, xy, _z, _p, _s in pcs])
-    need = blocks_for(planner, allxy.min(0), allxy.max(0))
+    need = blocks_on(allxy)
     # (one after another: a block is many small problems, Python's work, and its neighbours share its read and its
     # problems, _split_over, _solved)
     got = {k: block(planner, *k) for k in need}
