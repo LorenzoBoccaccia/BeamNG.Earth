@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -144,7 +145,7 @@ def keep_answers(solve, folder, stats):
         res = inner(*args, **kw)
         stats["highs_s"] += time.perf_counter() - t0
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = "%s.%d.tmp" % (p, os.getpid())
+        tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())    # (two threads may solve one program)
         with open(tmp, "wb") as f:
             pickle.dump(res, f, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(tmp, p)

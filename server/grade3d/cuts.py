@@ -36,7 +36,8 @@ REACH_MAX_M = 400.0     # m: a link's end reaches this far at most
 GRADE_MIN = 0.04        # a link's grade law, at least, as reach_m reads it (a motorway's: the gentlest any road climbs)
 PIECE_MAX_M = 500.0     # m: a stretch of road on its ground between held ends is cut into pieces this long at most
 SAME_S_M = 30.0         # m: a path near itself this close along it is no mark (its own neighbours)
-PARALLEL_COS = 0.9      # two roads on their ground running within ~25 deg of each other side by side are no mark (each on its own ground)
+DECKS = ("deck", "rail_deck")  # the members a link of structure may be cut on (a deck has no ground: _settle's free cuts)
+PARALLEL_COS = 0.9      # two lines running within ~25 deg of each other side by side are no mark (each held by its own rule)
 
 
 @dataclass
@@ -76,6 +77,7 @@ class Split:
     cuts: list              # [(path, s)]
     problems: list
     ties: object = None     # (the junctions tied through links of structure: _UF, regroup)
+    free: set = field(default_factory=set)  # the cuts on decks [(path, s)]: no ground to hold them to
 
 
 def path_lines(network):
@@ -134,7 +136,6 @@ class _UF:
 def marks(network, lines=None):
     """(marks per path [(lo, hi, node, structure)], node count): what each join, crossing, structure and near pair makes an
     intersection of, PAD_M either side along its path; a join's or a pair's two places one node."""
-    from scipy.spatial import cKDTree
     lines = path_lines(network) if lines is None else lines
     P = len(network.paths)
     out = [[] for _ in range(P)]
@@ -146,11 +147,26 @@ def marks(network, lines=None):
             out[p].append((s - PAD_M, s + PAD_M, nodes, False))
         nodes += 1
     for p, path in enumerate(network.paths):
+        prev = None
         for k, (i, _f) in enumerate(path.parts):
-            if ms[i].kind not in ("ground", "rail"):
-                s0 = float(path.start[k])
-                out[p].append((s0 - PAD_M, s0 + float(network.net.L[i]) + PAD_M, nodes, True))
+            kind = ms[i].kind
+            s0 = float(path.start[k])
+            s1 = s0 + float(network.net.L[i])
+            if kind in DECKS:
+                # (a deck run: its ends, where it lands (AGENTS.md 5) or meets another structure; its crossings are
+                # marks of their own, and its stretches between links, cut as any)
+                if prev not in DECKS:
+                    out[p].append((s0 - PAD_M, s0 + PAD_M, nodes, True))
+                    nodes += 1
+                nxt = ms[path.parts[k + 1][0]].kind if k + 1 < len(path.parts) else None
+                if nxt not in DECKS:
+                    out[p].append((s1 - PAD_M, s1 + PAD_M, nodes, True))
+                    nodes += 1
+            elif kind not in ("ground", "rail"):
+                # (a tunnel whole: its profile is one curve between its two portals, #412)
+                out[p].append((s0 - PAD_M, s1 + PAD_M, nodes, True))
                 nodes += 1
+            prev = kind
     # (near pairs: two paths' lines within their halves and NEAR_PAD_M, read every DENSE_M)
     xs, pid, ss, half, tan, gr = [], [], [], [], [], []
     mhalf = np.array([float(m.half) for m in ms])
@@ -171,18 +187,57 @@ def marks(network, lines=None):
         X, pid, ss, half = np.concatenate(xs), np.concatenate(pid), np.concatenate(ss), np.concatenate(half)
         tan, gr = np.concatenate(tan), np.concatenate(gr)
         if len(X) > 1:
-            pr = cKDTree(X).query_pairs(2.0 * float(half.max()) + NEAR_PAD_M, output_type="ndarray")
-            if len(pr):
-                a, b = pr[:, 0], pr[:, 1]
+            a, b = _near_pairs(X, half)
+            if len(a):
                 d = np.hypot(*(X[a] - X[b]).T)
                 ok = (d <= half[a] + half[b] + NEAR_PAD_M) & ((pid[a] != pid[b]) | (np.abs(ss[a] - ss[b]) > SAME_S_M))
-                # (side by side on their ground: each follows its own; a cut across them holds each to its own terrain)
-                ok &= ~(gr[a] & gr[b] & (np.abs((tan[a] * tan[b]).sum(1)) > PARALLEL_COS))
-                for x, y in zip(a[ok].tolist(), b[ok].tolist()):
-                    out[pid[x]].append((ss[x] - PAD_M, ss[x] + PAD_M, nodes, False))
-                    out[pid[y]].append((ss[y] - PAD_M, ss[y] + PAD_M, nodes, False))
+                # (side by side: each held by its own rule, its ground or its deck's cut; a cut across them holds each)
+                ok &= ~(np.abs((tan[a] * tan[b]).sum(1)) > PARALLEL_COS)
+                a, b = a[ok], b[ok]
+                sw = pid[a] > pid[b]                    # (each pair lower path first)
+                a, b = np.where(sw, b, a), np.where(sw, a, b)
+                # (a run of pairs of the same two paths, each within 2 PAD_M of the last along the first: one mark)
+                o = np.lexsort((ss[a], pid[b], pid[a]))
+                a, b = a[o], b[o]
+                new = np.r_[True, (pid[a][1:] != pid[a][:-1]) | (pid[b][1:] != pid[b][:-1])
+                            | (np.diff(ss[a]) > 2.0 * PAD_M)] if len(a) else np.zeros(0, bool)
+                at = np.flatnonzero(new)
+                for i0, i1 in zip(at.tolist(), at[1:].tolist() + [len(a)]):
+                    xa, xb = a[i0:i1], b[i0:i1]
+                    out[int(pid[xa[0]])].append((float(ss[xa].min()) - PAD_M, float(ss[xa].max()) + PAD_M, nodes, False))
+                    out[int(pid[xb[0]])].append((float(ss[xb].min()) - PAD_M, float(ss[xb].max()) + PAD_M, nodes, False))
                     nodes += 1
     return out, nodes
+
+
+WIDE_M = 4.0            # m: a line this half wide or more is searched for its near pairs at its own reach (_near_pairs)
+
+
+def _near_pairs(X, half):
+    """(a, b) the index pairs of the points X (k, 2) of halves half (k,) within the reach two such points can be near
+    at (their halves and NEAR_PAD_M): the narrow lines among themselves at the narrow reach, the wide against all at
+    the wide one, so a city's many narrow streets are not searched at a motorway's width."""
+    from scipy.spatial import cKDTree
+    wide = half >= WIDE_M
+    nw, ww = np.flatnonzero(~wide), np.flatnonzero(wide)
+    out = []
+    if len(nw) > 1:
+        pr = cKDTree(X[nw]).query_pairs(2.0 * float(half[nw].max()) + NEAR_PAD_M, output_type="ndarray")
+        out.append(nw[pr])
+    if len(ww):
+        tw = cKDTree(X[ww])
+        r = float(half[ww].max()) + float(half.max()) + NEAR_PAD_M
+        if len(ww) > 1:
+            out.append(ww[tw.query_pairs(2.0 * float(half[ww].max()) + NEAR_PAD_M, output_type="ndarray")])
+        if len(nw):
+            m = tw.sparse_distance_matrix(cKDTree(X[nw]), r, output_type="ndarray")
+            if len(m):
+                out.append(np.c_[ww[m["i"]], nw[m["j"]]])
+    out = [x.reshape(-1, 2) for x in out if len(x)]
+    if not out:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    pr = np.concatenate(out)
+    return pr[:, 0], pr[:, 1]
 
 
 def reach_m(structure, grade):
@@ -252,6 +307,7 @@ def split(network, grade_of=None, lines=None):
     for _ in junctions:
         juf.new()
     cuts = []
+    free = set()
 
     def even(p, s0, s1):
         n = int(np.ceil((s1 - s0) / PIECE_MAX_M - 1e-9))
@@ -267,7 +323,14 @@ def split(network, grade_of=None, lines=None):
         L = ln.s1 - ln.s0
         if not ln.ground:
             if ln.a is not None and ln.b is not None:
-                juf.union(ln.a, ln.b)
+                if _all_deck(network, ln.p, ln.s0, ln.s1):
+                    # (a deck between two intersections: cut once, as a link no longer than its two ends reach is; no
+                    # ground holds it, so its cut is free: the two problems either side give its target)
+                    c = (ln.p, ln.s0 + L * da / (da + db))
+                    cuts.append(c)
+                    free.add(c)
+                else:
+                    juf.union(ln.a, ln.b)
             continue
         if da is None:                      # (a dead end before b: cut db from b, the rest a stretch)
             if L > db:
@@ -283,13 +346,24 @@ def split(network, grade_of=None, lines=None):
             cuts.append((ln.p, ln.s0 + da))
             cuts.append((ln.p, ln.s1 - db))
             even(ln.p, ln.s0 + da, ln.s1 - db)
-    return Split(junctions, links, sorted(cuts), _problems(network, lines, junctions, juf, links, cuts), juf)
+    return Split(junctions, links, sorted(cuts), _problems(network, lines, junctions, juf, links, cuts), juf, free)
 
 
 def regroup(network, lines, spl, dropped):
     """[Problem] of the Split spl less the cuts dropped {(path, s)}: the problems either side of a dropped cut one."""
     keep = [c for c in spl.cuts if c not in dropped]
     return _problems(network, lines, spl.junctions, spl.ties, spl.links, keep)
+
+
+def _all_deck(network, p, s0, s1):
+    """Whether path p is on a deck all along s0 .. s1."""
+    path = network.paths[p]
+    for k, (i, _f) in enumerate(path.parts):
+        a = float(path.start[k])
+        b = a + float(network.net.L[i])
+        if b > s0 + 1e-6 and a < s1 - 1e-6 and network.members[i].kind not in DECKS:
+            return False
+    return True
 
 
 def _on_ground(network, p, s0, s1):
