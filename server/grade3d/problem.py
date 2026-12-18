@@ -293,7 +293,8 @@ def pavement(network, samples, clears, add, chains):
     out = []
     for pa, ia, pb, jb, t, d, c, la, lb in rows:
         ta, tb = np.asarray(chains[pa]["t"], np.float64), np.asarray(chains[pb]["t"], np.float64)
-        v, off, first = lean(d, la, lb), 0.0, False
+        v0 = v = lean(d, la, lb)
+        off, first = 0.0, False
         if d > la + lb:         # (side by side, their lanes apart: the strip between them lies as the terrain does)
             hill = abs(float(ta[ia % len(ta)]) - float(tb[jb % len(tb)] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb % len(tb)])))
             v = max(v, hill)
@@ -306,7 +307,26 @@ def pavement(network, samples, clears, add, chains):
                 v, off, first = SHARED_EPS_M, _offset(samples, pa, ia, pb, jb, t, bank, paint[k]), True
             elif _grading.laid_over(lay(pa)[0][ia], ranks[k]) and d <= lay(pa)[1][ia] and not on:
                 continue        # (a's own carriageway, laid: b's samples on it are held to it)
-        out.append((not first, pa, ia, pb, jb, t, c, v, off))
+        out.append((not first, pa, ia, pb, jb, t, c, v, off, v0))
+    # (a road the map joins to the laid one where it meets its carriageway: the join holds the two at one height and
+    # grade there, and a's laws hold up to it; the edge hold is a road's meeting the laid carriageway from the side
+    # alone, the coordinator's ruling on #772. A laid stretch of a with a join of the pair in it, or at its ends, is no
+    # laid stretch: its pairs lean as two roads of one pavement)
+    joined = set()
+    for qa, ia_, qb, ib_ in samples.joins:
+        joined.add((qa, ia_ % len(chains[qa]["s"]), qb))
+        joined.add((qb, ib_ % len(chains[qb]["s"]), qa))
+    cand = {}
+    for loose, pa, ia, pb, *_r in out:
+        if not loose:
+            cand.setdefault((pa, pb), set()).add(ia % len(chains[pa]["s"]))
+    free = set()
+    for (pa, pb), idx in cand.items():
+        for run in _runs(sorted(idx)):
+            if any((pa, i, pb) in joined for i in range(run[0] - 1, run[-1] + 2)):
+                free.update((pa, i, pb) for i in run)
+    out = [(True, pa, ia, pb, jb, t, c, v0, 0.0, v0) if (pa, ia % len(chains[pa]["s"]), pb) in free
+           else (loose, pa, ia, pb, jb, t, c, v, off, v0) for loose, pa, ia, pb, jb, t, c, v, off, v0 in out]
     # (a's sample is the laid road's surface: none of a's own laws there, solve._laid)
     for loose, pa, ia, *_r in out:
         if not loose:
@@ -316,9 +336,12 @@ def pavement(network, samples, clears, add, chains):
     # surface's first. On the laid surface, a's height there is not what is built (the grader lays the other's): it is
     # held to it at its laid stretch's edge, the edge's sample and the one inside it, so the edge has the laid surface's
     # height and its slope along a (C1), where a's own laws begin; the coordinator's ruling on #772)
-    for loose, pa, ia, pb, jb, t, c, v, off in sorted(out, key=lambda r: r[0]):
+    held_at = {}
+    for loose, pa, ia, pb, jb, t, c, v, off, _v0 in sorted(out, key=lambda r: r[0]):
         if not loose and not _edge(chains[pa]["laid"], ia):
             continue
+        if not loose:
+            held_at.setdefault(pa, {})[ia % len(chains[pa]["s"])] = off
         foot = jb if t == 0.0 else jb + 1 if t == 1.0 else None
         if foot is not None:
             key = frozenset(((pa, ia), (pb, foot)))
@@ -326,6 +349,52 @@ def pavement(network, samples, clears, add, chains):
                 continue
             posed.add(key)
         add((pa, ia, pb, jb, "lean", v, float(t), off), ("ground", c))
+    for pa, at in held_at.items():
+        _junction_turn(chains[pa], at)
+
+
+def _junction_turn(ch, at):
+    """Past each edge of chain ch's laid stretches, its turn from the laid road's crossfall into its own profile is a
+    junction's: driven at roadlaws.JUNCTION_KMH, its vertical curve and drive law that speed's radius R_j, over R_j
+    times the change of grade the crossfall gives it there (dg: its held offsets' change over the edge's two samples,
+    at: {sample: offset}), then its class's law (the coordinator's ruling on #772: a turning junction is taken slowly; at
+    a diverge the angle, and so dg, is small)."""
+    import roadlaws
+    from types import SimpleNamespace
+    rj = float(roadlaws.laws(SimpleNamespace(cls="road", kmh=roadlaws.JUNCTION_KMH))[1])
+    laid = ch["laid"]
+    s = np.asarray(ch["s"], np.float64)
+    n = len(s)
+    for i in range(n):
+        for out in (i + 1, i - 1):
+            inner = 2 * i - out
+            if not (0 <= out < n and 0 <= inner < n) or not laid[i] or laid[out] or not laid[inner]:
+                continue
+            if i not in at or inner not in at:
+                continue
+            dg = abs(at[i] - at[inner]) / max(abs(s[i] - s[inner]), 1e-9)
+            reach = rj * dg
+            if reach <= 0.0:
+                continue
+            for key in ("R", "drive"):
+                ch[key] = np.array(ch[key], np.float64)
+            k = out
+            while 0 <= k < n and not laid[k] and abs(s[k] - s[i]) <= reach + float(ch["step"]):
+                for key in ("R", "drive"):
+                    if ch[key][k] > rj:
+                        ch[key][k] = rj
+                k += out - i
+
+
+def _runs(idx):
+    """[[i, i + 1, ...]]: the sorted sample indices idx in runs of consecutive ones."""
+    out = []
+    for i in idx:
+        if out and i == out[-1][-1] + 1:
+            out[-1].append(i)
+        else:
+            out.append([i])
+    return out
 
 
 def _edge(laid, i, reach=2):
