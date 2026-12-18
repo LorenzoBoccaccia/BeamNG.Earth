@@ -7520,7 +7520,7 @@ def _planned_roads(store, md, key, feats):
     # (the blocks over the cell and CELL_PAD_M round it, as its heights' (region.cell_profiles): a long road's copy is
     # moved where its cell's are, not along its whole length kilometres off)
     lo, hi = _region.cell_box(pl, key)
-    got = {k: _region.block(pl, *k) for k in _region.blocks_over(lo - _region.CELL_PAD_M, hi + _region.CELL_PAD_M)}
+    got = {k: _region.block(pl, *k) for k in _region.blocks_for(pl, lo - _region.CELL_PAD_M, hi + _region.CELL_PAD_M)}
     fids = {f for blk in got.values() for f, mode in blk.moves if mode == "set"}
     if not fids:
         return feats

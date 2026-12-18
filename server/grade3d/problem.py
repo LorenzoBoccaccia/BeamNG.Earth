@@ -46,11 +46,14 @@ class Problem:
     sample j, kind, value)], kind "eq" (z_a = z_b), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
     value times b's: a road going on into another); why: [(what, index)] one per coupling: ("join", k) of
     samples.joins, ("clear", k) of samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b;
-    names: one per path, what it is made of (a contradiction is named by them)."""
+    names: one per path, what it is made of (a contradiction is named by them); held: [(chain, station, z, grade)] the
+    ends where its network was cut (grade3d.cuts), each held to its road's terrain there, height and grade (C1 with the
+    problem on the cut's other side)."""
     chains: list
     couplings: list = field(default_factory=list)
     why: list = field(default_factory=list)
     names: list = field(default_factory=list)
+    held: list = field(default_factory=list)
 
     def summary(self):
         kinds = {}

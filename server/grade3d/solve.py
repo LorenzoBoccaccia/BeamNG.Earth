@@ -553,6 +553,11 @@ def program(problem):
         w_ = np.asarray(within)
         rows.two(sample_rows(ab[w_, 0], ab[w_, 1]), np.array([float(couplings[k][5]) for k in within]),
                  [why[k] for k in within])
+    for p, s, zh, gh in getattr(problem, "held", ()):
+        # (a cut end, grade3d.cuts: its height and its grade the road's terrain there, as the problem across the cut
+        # holds its own end: one road, C1 through the cut)
+        rows.eq(_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), ncol), float(zh), ("held", p))
+        rows.eq(_shift(_curves.basis(chains[p]["curve"], [s], 1), int(coff[p]), ncol), float(gh), ("held", p))
     lean = {}                   # (one pavement: |z_a - z_b at the foot of a on b's line| <= its lean, rows by the path b)
     for k, c in enumerate(couplings):
         if c[4] == "lean":
@@ -636,6 +641,7 @@ def _named(chains, couplings, why, names, core):
                 ("vertical curve %.0f m" % float(np.max(c["R"]))) if g[0] == "curve" else \
                 ("sea floor") if g[0] == "floor" else \
                 ("its ground under another's clearance") if g[0] == "under" else \
+                ("its end held at a cut, its terrain there (grade3d.cuts)") if g[0] == "held" else \
                 ("drive %.2f g over a %.0f m chord (%.0f m)" % (_laws.DRIVE_LIFT_G, 2 * _laws.DRIVE_CHORD_M,
                                                                float(np.max(c["drive"]))))
             out.append("%s of [%s], (%.1f, %.1f) to (%.1f, %.1f)" % (law, names[g[1]], xy[0, 0], xy[0, 1], xy[-1, 0],
