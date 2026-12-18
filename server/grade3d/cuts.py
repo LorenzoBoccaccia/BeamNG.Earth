@@ -152,14 +152,18 @@ def marks(network, lines=None):
                 nodes += 1
     # (near pairs: two paths' lines within their halves and NEAR_PAD_M, read every DENSE_M)
     xs, pid, ss, half, tan, gr = [], [], [], [], [], []
+    mhalf = np.array([float(m.half) for m in ms])
+    mground = np.array([m.kind in ("ground", "rail") for m in ms], bool)
     for p, (xy, s) in enumerate(lines):
         d, u = _dense(xy, s)
         xs.append(d)
         pid.append(np.full(len(u), p))
         ss.append(u)
-        at = [ms[_member_at(network, p, v)] for v in u]
-        half.append(np.array([float(m.half) for m in at]))
-        gr.append(np.array([m.kind in ("ground", "rail") for m in at], bool))
+        path = network.paths[p]
+        mem = np.array([i for i, _f in path.parts], np.int64)
+        k = np.clip(np.searchsorted(np.asarray(path.start, np.float64), u, "right") - 1, 0, len(mem) - 1)
+        half.append(mhalf[mem[k]])
+        gr.append(mground[mem[k]])
         g = np.gradient(d, axis=0) if len(d) > 1 else np.zeros_like(d)
         tan.append(g / np.maximum(np.hypot(*g.T), 1e-9)[:, None])
     if xs:
@@ -309,32 +313,36 @@ def _problems(network, lines, junctions, juf, links, cuts):
     for _ in pieces:
         uf.new()
     # (a piece holding a junction's span is that junction's; a junction's pieces, and junctions tied, one problem)
-    jpiece = {}
+    spans_of = {}
+    for j, J in enumerate(junctions):
+        for q, lo, hi in J.spans:
+            spans_of.setdefault(q, []).append((lo, hi, j))
+    jpiece, pj = {}, [[] for _ in pieces]
     for n, (p, s0, s1) in enumerate(pieces):
-        for j, J in enumerate(junctions):
-            for q, lo, hi in J.spans:
-                if q == p and hi >= s0 and lo <= s1:
-                    r = juf.find(j)
-                    if r in jpiece:
-                        uf.union(jpiece[r], n)
-                    else:
-                        jpiece[r] = n
+        for lo, hi, j in spans_of.get(p, ()):
+            if hi >= s0 and lo <= s1:
+                pj[n].append(j)
+                r = juf.find(j)
+                if r in jpiece:
+                    uf.union(jpiece[r], n)
+                else:
+                    jpiece[r] = n
     # (two paths joined end to end in the map are tied by their join's junction already; the joins between pieces
     # of other paths at a cut are none: cuts lie on links, away from every mark)
     groups = {}
     for n in range(len(pieces)):
         groups.setdefault(uf.find(n), []).append(n)
     out = []
+    cut_set = {(p, s) for p, s in cuts}
     for ns in groups.values():
         parts = [pieces[n] for n in ns]
         cset = []
         for p, s0, s1 in parts:
-            if any(abs(s0 - c) < 1e-9 for q, c in cuts if q == p):
+            if (p, s0) in cut_set:
                 cset.append((p, s0, 0))
-            if any(abs(s1 - c) < 1e-9 for q, c in cuts if q == p):
+            if (p, s1) in cut_set:
                 cset.append((p, s1, 1))
-        js = sorted({j for j, J in enumerate(junctions) if any(
-            q == p and hi >= s0 and lo <= s1 for q, lo, hi in J.spans for p, s0, s1 in parts)})
+        js = sorted({j for n in ns for j in pj[n]})
         pts = [lines[p][0][(lines[p][1] >= s0) & (lines[p][1] <= s1)] for p, s0, s1 in parts]
         if js:
             pts = [np.asarray(lines[q][0][(lines[q][1] >= lo) & (lines[q][1] <= hi)]) for j in js

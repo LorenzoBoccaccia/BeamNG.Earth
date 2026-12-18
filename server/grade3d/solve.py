@@ -49,6 +49,7 @@ import scipy.sparse as sp
 from . import curves as _curves
 
 LAMBDA = 1.0e-3             # of the median earthwork weight per m: the smoothness of what the earthwork leaves free
+HELD_G_TOL = 0.01          # a cut end's grade within this of its terrain's (grade3d.cuts: two problems meet within twice it)
 PORTAL_HOLD_M = 0.01        # m: the entrances' least total offset (the first solve's) is held to within this after it
 PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
 TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
@@ -557,7 +558,9 @@ def program(problem):
         # (a cut end, grade3d.cuts: its height and its grade the road's terrain there, as the problem across the cut
         # holds its own end: one road, C1 through the cut)
         rows.eq(_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), ncol), float(zh), ("held", p))
-        rows.eq(_shift(_curves.basis(chains[p]["curve"], [s], 1), int(coff[p]), ncol), float(gh), ("held", p))
+        G = _shift(_curves.basis(chains[p]["curve"], [s], 1), int(coff[p]), ncol)
+        rows.add(G, float(gh) + HELD_G_TOL, ("held", p))
+        rows.add(-G, -(float(gh) - HELD_G_TOL), ("held", p))
     lean = {}                   # (one pavement: |z_a - z_b at the foot of a on b's line| <= its lean, rows by the path b)
     for k, c in enumerate(couplings):
         if c[4] == "lean":
