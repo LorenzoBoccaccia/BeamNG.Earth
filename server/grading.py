@@ -1746,6 +1746,32 @@ def grade_rank(spec):
     return (GRADE_RANK_BUILT if spec.kind in roadsmod.BUILT else 0) + road_rank(spec)
 
 
+# grade_points' rank rules (earthfast gradebins.rs, the same numbers): a lower road gives way whole on a higher one's
+# carriageway when it is unpaved or its rank within RANK_SIDE_MAX_DIFF of the higher's; a road of rank RANK_HOLD_MAX or
+# less holds its carriageway whole over any lower one
+RANK_SIDE_MAX_DIFF = 6
+RANK_HOLD_MAX = 2 * JUNCTION_RANK["primary"] + GRADE_RANK_BUILT
+
+
+def laid_over(rank_hi, rank_lo):
+    """Whether, on the painted carriageway of a road of grade rank rank_hi (grade_rank), the grader lays that road's own
+    surface (its centre line's height, banked) over a road of rank rank_lo overlapping it there: the lower one gives way
+    whole (an unpaved road, or one within RANK_SIDE_MAX_DIFF of it), or the higher holds its carriageway (rank at most
+    RANK_HOLD_MAX). Otherwise (equal ranks; a motorway or trunk over a road far below its rank) the two are blended. The
+    one rule of which road is laid where two overlap: grade_points' (gradebins.rs, its pass 1 yield and its finish hold)
+    and the 3D solve's one pavement (grade3d.problem.pavement: a road laid over another is the other's height there,
+    #772). Pure."""
+    if rank_hi is None or rank_lo is None or rank_hi <= rank_lo:
+        return False
+    return rank_lo < GRADE_RANK_BUILT or rank_hi - rank_lo <= RANK_SIDE_MAX_DIFF or rank_hi <= RANK_HOLD_MAX
+
+
+def banked(spec, ring=False):
+    """Whether road spec's carriageway is banked on its curves (bank: a built motorway's or trunk's, a roundabout's
+    ring level across). Pure."""
+    return BANK_ON and spec.kind in roadsmod.BUILT and spec.cls in BANK_DESIGN and not (RING_LEVEL_ON and ring)
+
+
 def _nearest_on(p, x, y):
     """(distance, height, arc position from p's nearer end) of the point of Plan p's centreline nearest (x, y)
     (native/earthfast planset.rs)."""
@@ -3674,14 +3700,15 @@ class _Planner:
         # climbed onto its level-2 deck at a motorway's 934 m curves and 6.5 %, not a link's 278 m and 10 %, and its
         # block had no answer)
         gl = c.get("ground_link") or [False] * len(c["ground"])
-        for (line, half, cls), gid, kmh, lk, lane, core in zip(c["ground"], c.get("ground_ids", []), gk, gl,
-                                                                c["ground_lane"], c["ground_core"]):
+        lay = c.get("ground_lay") or [(None, None, False)] * len(c["ground"])
+        for (line, half, cls), gid, kmh, lk, lane, core, (rk, paint, bk) in zip(
+                c["ground"], c.get("ground_ids", []), gk, gl, c["ground_lane"], c["ground_core"], lay):
             line = np.asarray(line, np.float64)[:, :2]
             ids, at = _piece_nodes(nodes, gid[0], line)
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
                                    _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core),
-                                   park=roadsmod.car_park_road(line, lims)))
+                                   park=roadsmod.car_park_road(line, lims), rank=rk, paint=paint, banked=bool(bk)))
         nb = len(c["bridges"])
         for line, cls, fid, lv, h, kmh, lane in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
                                                     c.get("bridge_ids", [None] * nb),
@@ -4312,6 +4339,7 @@ class _Planner:
 
     def _cell_enu_calc(self, k, ground):
         parts = {}
+        ring_ids = set()                # (the roundabouts' rings: level across, banked)
         f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         span_ll = []
         mouth_ll = []                   # (the ends of the tunnels' pieces, lon / lat, placed as the roads' are)
@@ -4332,6 +4360,8 @@ class _Planner:
                                 span_ll.append(ring)
                     continue
                 fid = str(f.ids[i])
+                if rs[i] is not None and roadsmod.is_ring(f, i):
+                    ring_ids.add(fid)
                 # (a bridge part's level: OSM's layer as Overture's level rules, 1 without one; stacked decks' order)
                 blv = roadsmod.bridge_levels(f, i) if bs[i] is not None else []
                 for kind, sp, ps in (("bridge", bs[i], roadsmod.bridge_parts(f, i) if bs[i] is not None else ()),
@@ -4381,6 +4411,8 @@ class _Planner:
                                         # fit beside its lanes, grade3d.shoulders, #161)
         ground_lane = []                # (per ground part: half its travel width, roads.travel_width: its volume's,
                                         # #155)
+        ground_lay = []                 # (per ground part: (grade_rank, painted half, banked): how the grader lays it
+                                        # where another road overlaps it, laid_over; the solve's one pavement, #772)
         blane = []                      # (per bridge: the same)
         gkmh, bkmh = [], []             # (per ground part / bridge: its speed limit, km/h or None)
         items = sorted(parts.items())
@@ -4410,7 +4442,9 @@ class _Planner:
                 ground_ids.append((fid, j, profile_sigma(sp), profile_median(sp)))
                 ground_link.append(_is_link(sp))
                 ground_lane.append(roadsmod.travel_width(sp) / 2)
-                ground_core.append(plan_halves(sp)[1])
+                paint_, core_ = plan_halves(sp)
+                ground_core.append(core_)
+                ground_lay.append((grade_rank(sp), paint_, banked(sp, fid in ring_ids)))
                 gkmh.append(getattr(sp, "kmh", None))
         rail_xy, rail_gxy = [], []
         if rail or rail_g:
@@ -4451,7 +4485,7 @@ class _Planner:
                 "bridge_levels": blevels,
                 "bridge_half": bhalf, "bridge_lane": blane, "ground": ground_l, "ground_ids": ground_ids,
                 "ground_link": ground_link,
-                "ground_lane": ground_lane, "ground_core": ground_core,
+                "ground_lane": ground_lane, "ground_core": ground_core, "ground_lay": ground_lay,
                 "ground_kmh": gkmh, "bridge_kmh": bkmh,
                 "end_of": end_of, "span_bridges": span_xy,
                 "ends": np.asarray(ends, np.float64).reshape(-1, 2), "rail_bridges": rail_xy, "rail_ground": rail_gxy,

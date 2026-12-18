@@ -1,5 +1,7 @@
 """grade3d.problem and grade3d.solve: the network's chains and couplings, the least earthwork that holds every join,
 clearance and law, the answer measured from the heights alone; with no answer, the contradiction named."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -415,6 +417,37 @@ def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
     _net, sm, _lw, pr = _pose(ms)
     assert sm.volumes == [] and pr.couplings and {c[4] for c in pr.couplings} == {"lean"}
+
+
+def test_a_road_on_a_laid_carriageway_is_on_its_banked_surface():
+    # (#772: m1, vienna_a23 and breitenleer, a primary or a secondary inside a motorway's carriageway stood 0.2-0.4 m off
+    # the motorway's surface the grader lays there, within the camber limit's lean; the surface kinked where the overlap
+    # ended. On the laid road's carriageway the other road is on its surface: its centre's height plus its bank across)
+    import grading
+
+    def arc(r, a0, a1, n):
+        a = np.linspace(a0, a1, n)
+        r = np.broadcast_to(r(a) if callable(r) else r, a.shape)
+        return np.stack([r * np.sin(a), 400.0 - r * np.cos(a)], 1)
+    mw = Member("mw", arc(400.0, -0.75, 0.75, 151), "ground", "motorway", 110, 0.0, 8.0, None, None, lane=5.5,
+                rank=118, paint=7.0, banked=True)
+    # (3 m to its left along its middle, then away from it, 20 m off at its ends)
+    pr = Member("pr", arc(lambda a: 397.0 - 17.0 * np.clip((np.abs(a) - 0.08) / 0.07, 0.0, 1.0), -0.15, 0.15, 61),
+                "ground", "primary", 50, 0.0, 4.0, None, None, lane=3.5, rank=114, paint=3.5)
+    net, sm, _lw, pr_, sol, got = _run([mw, pr])
+    assert got["lean_excess_max"] < 1e-6, got
+    laid = [c for c in pr_.couplings if c[4] == "lean" and c[5] == problem.SHARED_EPS_M]
+    assert laid and all(len(c) == 8 for c in laid)
+    p_mw, p_pr = (net.at[[str(m.key) for m in net.members].index(k)][0] for k in ("mw", "pr"))
+    assert {(c[0], c[2]) for c in laid} == {(p_pr, p_mw)}     # (the primary's samples on the motorway's surface only)
+    e = grading.bank(sm.xy[sm.of(p_mw)], SimpleNamespace(kind="paved", cls="motorway", link=False), (False, False), (1, 1))
+    mid = int(np.argmin(np.abs(sm.xy[sm.of(p_mw)][:, 0])))
+    assert e[mid] < -0.07                                     # (banked into its left-hand curve, its left side low)
+    # (held at its laid stretch's two edges, the edge's sample and the one inside: the motorway's surface 3 m to its left)
+    assert len(laid) == 4 and all(abs(c[7]) > 0.1 for c in laid), [c[7] for c in laid]
+    # (its middle on the motorway's carriageway: none of its own laws there; its ends its own)
+    got = pr_.chains[p_pr]["laid"]
+    assert got[len(got) // 2] and not got[0] and not got[-1]
 
 
 def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_and_two_apart_are_not():

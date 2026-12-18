@@ -250,31 +250,145 @@ def pavement(network, samples, clears, add, chains):
     two roads leans) and the terrain's own difference between the two lines at the foot (the coordinator, #690, #707: the
     rule keeps roads that share asphalt from parting, it does not flatten a hillside). The two roads' heights
     are the pair's own alone: a pair a clearance holds (one passes over the other there: the clearance is its law) is no
-    pavement."""
+    pavement.
+
+    Where the grader lays one of them over the other (grading.laid_over: on its painted carriageway, the one road of the
+    highest rank there), the pavement there is the laid road's surface: its centre line's height at the foot plus its
+    bank across (grading.bank) at the other's offset, and the other's sample is on it within SHARED_EPS_M, a lean of
+    (pa, ia, pb, j, "lean", SHARED_EPS_M, t, offset): |z_a - z_b there - offset| <= SHARED_EPS_M (#772: the lean
+    of the camber limit let a minor road stand 0.2-0.4 m off the motorway's surface laid over it, a kink where the
+    overlap ends). A sample on its own road's laid carriageway is that road's surface: the other's samples on it are
+    held to it. Where two of the highest rank are laid there, the grader blends them, and so do the leans. A sample on
+    the laid surface is that road's, not its own: its chain's "laid" (n,) bool, where none of its own laws is posed
+    (solve: they start at the laid carriageway's edge, the turn from the laid road's crossfall into its own profile its
+    vertical curve past the edge; the coordinator's ruling on #772)."""
     held = set()
     for pu, iu, pl, il in clears:
         held.add((pu, iu, pl))
         held.add((pl, il, pu))
-    posed = set()
+    lays = {}
+
+    def lay(p):
+        if p not in lays:
+            lays[p] = _lay(network, samples, p)
+        return lays[p]
+
+    rows = []
     for pa, ia, pb, jb, t, d, c in samples.shared:
         if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
             continue
         sa, sb = samples.of(pa), samples.of(pb)
         la = float(network.members[samples.member[sa][ia]].lane)
         lb = float(network.members[samples.member[sb][jb]].lane)
-        # (a lean whose foot is the other path's sample is a law of two samples, the same from either: posed once)
+        rows.append((pa, ia, pb, jb, t, d, c, la, lb))
+    # (the roads laid over each sample: on whose painted carriageway it lies, of a rank laid over its own)
+    over = {}
+    for pa, ia, pb, jb, t, d, c, la, lb in rows:
+        if d > la + lb:
+            continue
+        ra, rb = lay(pa)[0][ia], lay(pb)[0][_near(jb, t, lay(pb)[0])]
+        if d <= lay(pb)[1][_near(jb, t, lay(pb)[1])] and _grading.laid_over(rb, ra):
+            over.setdefault((pa, ia), []).append(rb)
+    posed = set()
+    out = []
+    for pa, ia, pb, jb, t, d, c, la, lb in rows:
+        ta, tb = np.asarray(chains[pa]["t"], np.float64), np.asarray(chains[pb]["t"], np.float64)
+        v, off, first = lean(d, la, lb), 0.0, False
+        if d > la + lb:         # (side by side, their lanes apart: the strip between them lies as the terrain does)
+            hill = abs(float(ta[ia % len(ta)]) - float(tb[jb % len(tb)] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb % len(tb)])))
+            v = max(v, hill)
+        else:
+            ranks, paint, bank = lay(pb)
+            k = _near(jb, t, ranks)
+            on = over.get((pa, ia), ())
+            if on and ranks[k] == max(on) and on.count(max(on)) == 1 and d <= paint[k] \
+                    and _grading.laid_over(ranks[k], lay(pa)[0][ia]):
+                v, off, first = SHARED_EPS_M, _offset(samples, pa, ia, pb, jb, t, bank, paint[k]), True
+            elif _grading.laid_over(lay(pa)[0][ia], ranks[k]) and d <= lay(pa)[1][ia] and not on:
+                continue        # (a's own carriageway, laid: b's samples on it are held to it)
+        out.append((not first, pa, ia, pb, jb, t, c, v, off))
+    # (a's sample is the laid road's surface: none of a's own laws there, solve._laid)
+    for loose, pa, ia, *_r in out:
+        if not loose:
+            n = len(chains[pa]["s"])
+            chains[pa].setdefault("laid", np.zeros(n, bool))[ia % n] = True
+    # (a lean whose foot is the other path's sample is a law of two samples, the same from either: posed once, the laid
+    # surface's first. On the laid surface, a's height there is not what is built (the grader lays the other's): it is
+    # held to it at its laid stretch's edge, the edge's sample and the one inside it, so the edge has the laid surface's
+    # height and its slope along a (C1), where a's own laws begin; the coordinator's ruling on #772)
+    for loose, pa, ia, pb, jb, t, c, v, off in sorted(out, key=lambda r: r[0]):
+        if not loose and not _edge(chains[pa]["laid"], ia):
+            continue
         foot = jb if t == 0.0 else jb + 1 if t == 1.0 else None
         if foot is not None:
             key = frozenset(((pa, ia), (pb, foot)))
             if key in posed:
                 continue
             posed.add(key)
-        ta, tb = np.asarray(chains[pa]["t"], np.float64), np.asarray(chains[pb]["t"], np.float64)
-        v = lean(d, la, lb)
-        if d > la + lb:         # (side by side, their lanes apart: the strip between them lies as the terrain does)
-            hill = abs(float(ta[ia % len(ta)]) - float(tb[jb % len(tb)] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb % len(tb)])))
-            v = max(v, hill)
-        add((pa, ia, pb, jb, "lean", v, float(t)), ("ground", c))
+        add((pa, ia, pb, jb, "lean", v, float(t), off), ("ground", c))
+
+
+def _edge(laid, i, reach=2):
+    """Whether sample i of a path is within reach samples of one of its samples not on a laid surface (laid: (n,) bool):
+    its laid stretch's edge sample or the one inside it."""
+    n = len(laid)
+    i %= n
+    return not laid[max(0, i - reach):min(n, i + reach + 1)].all()
+
+
+def _near(j, t, a):
+    """The index of the nearer of a path's samples j and j + 1 (a foot t of the way between them) in its array a."""
+    n = len(a)
+    return min(j + 1, n - 1) if t > 0.5 else j % n
+
+
+def _lay(network, samples, p):
+    """((n,) grade ranks, (n,) painted half widths, (n,) banks) of path p's samples, n its samples: how the grader lays
+    each one's road (gradeshapes.Member rank, paint, banked; a structure's sample or one not known: None, 0 and 0).
+    The bank is grading.bank's along the path's line over each run of one banked road on the ground, faded at a deck or a
+    tunnel (a deck is level across) and carried on past the path's ends (the grader's banking context, the roads it goes
+    on into)."""
+    from types import SimpleNamespace
+    sl = samples.of(p)
+    xy = np.asarray(samples.xy[sl], np.float64)
+    ms = [network.members[int(m)] for m in samples.member[sl]]
+    n = len(ms)
+    ranks = [m.rank if m.kind == "ground" else None for m in ms]
+    paint = np.array([float(m.paint or 0.0) if m.kind == "ground" else 0.0 for m in ms])
+    bank = np.zeros(n)
+    i = 0
+    while i < n:
+        m = ms[i]
+        if not (m.kind == "ground" and m.banked):
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and ms[j + 1].kind == "ground" and ms[j + 1].banked and ms[j + 1].cls == m.cls:
+            j += 1
+        if j - i + 1 >= 3:
+            cls = str(m.cls)
+            spec = SimpleNamespace(kind="paved", cls=cls.removesuffix("_link"), link=cls.endswith("_link"))
+            abut = (i > 0 and ms[i - 1].kind != "ground", j + 1 < n and ms[j + 1].kind != "ground")
+            b = _grading.bank(xy[i:j + 1], spec, abut, (1, 1))
+            if b is not None:
+                bank[i:j + 1] = b
+        i = j + 1
+    return ranks, paint, bank
+
+
+def _offset(samples, pa, ia, pb, jb, t, bank, paint):
+    """m: the laid road b's surface at a's sample over its centre line's height at the foot (between b's samples jb and
+    jb + 1, t of the way): its bank there times a's offset toward b's left, at most its painted half width (as
+    grade_points tilts its carriageway)."""
+    xb = np.asarray(samples.xy[samples.of(pb)], np.float64)
+    n = len(xb)
+    j0, j1 = (jb % n, jb % n + 1) if jb % n + 1 < n else (n - 2, n - 1)
+    foot = (1.0 - t) * xb[jb % n] + t * xb[min(jb + 1, n - 1)]
+    u = xb[j1] - xb[j0]
+    q = np.asarray(samples.xy[samples.of(pa)], np.float64)[ia % len(samples.xy[samples.of(pa)])] - foot
+    left = float(u[0] * q[1] - u[1] * q[0]) / max(float(np.hypot(*u)), 1e-9)
+    e = (1.0 - t) * float(bank[jb % n]) + t * float(bank[min(jb + 1, n - 1)])
+    return e * float(np.clip(left, -paint, paint))
 
 
 def lean(d, la, lb):

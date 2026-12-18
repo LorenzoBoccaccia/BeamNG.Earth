@@ -100,8 +100,8 @@ RAILS = ("rail", "rail_deck")
 # steepest road the laws allow (gradelaw: a link in a village, 17 %), a track's grade is railways.GRADE: so a track costs
 # that ratio times a road's dip to move, the least it can cost, and it moves only where nothing cheaper closes the conflict.
 
-Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park",
-                    defaults=(None, False, None, None, None, False))
+Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park rank paint "
+                    "banked", defaults=(None, False, None, None, None, False, None, None, False))
 # key: hashable, unique, the same from every cell; line (k, 2) frame ENU; kind: "ground", "deck", "tunnel", "rail",
 # "rail_deck"; cls: road class ("rail" for track); kmh: speed limit or None; level: the map's level (OSM's layer) of a
 # deck or a rail deck, 0 on the ground (_over: the order of two crossing members of one kind); half: half
@@ -115,7 +115,11 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # volume's (grade3d.samples.volumes, #155); core: the half width the build makes of it beside its lanes, as far as it
 # fits (grade3d.shoulders, #161): a road on the ground's graded core (grading.plan_halves: its carriageway as a town's,
 # and its flat verge), None: half; park: a car park's road (roads.car_park_road: its aisles and its roads inside a car
-# park with storeys), held to a car park's laws (CAR_PARK_CURVE_M, CAR_PARK_SLAB_M)
+# park with storeys), held to a car park's laws (CAR_PARK_CURVE_M, CAR_PARK_SLAB_M); rank: a road on the ground's
+# grade rank (grading.grade_rank: which of two overlapping roads the grader lays, grading.laid_over), None: not known;
+# paint: its painted carriageway's half width (grading.plan_halves: the grader's hold and yield reach that far), None:
+# not known; banked: its carriageway is banked on its curves as the grader lays it (grading.banked: grading.bank on its
+# line)
 
 # a car park's (roads.CAR_PARK_CURVE_M, CAR_PARK_SLAB_M; grading sets them from there): the tightest vertical curve of its
 # roads, and the structure under its storey (its floor slab)

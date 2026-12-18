@@ -121,5 +121,28 @@ class MajorEndOnMinorRoad(unittest.TestCase):
         self.assertTrue(np.array_equal(own, lane.z))
 
 
+class LaidOver(unittest.TestCase):
+    def test_grade_points_lays_the_road_laid_over_says(self):
+        # (#772: grading.laid_over is the one rule of which road the grader lays where two overlap; the 3D solve's one
+        # pavement reads it. grade_points (gradebins.rs) must lay the same: on the higher road's carriageway, its height,
+        # or a blend where laid_over says none)
+        s = np.arange(0.0, 201.0, 4.0)
+        for hi, lo in (("motorway", "primary"), ("motorway", "secondary"), ("motorway", "residential"),
+                       ("trunk", "tertiary"), ("primary", "residential"), ("secondary", "track")):
+            # (two of one rank: not here. grade_points holds the first one's carriageway when the other's core is the
+            # shallower and comes after it, a blend in the other order: reported on #772)
+            b = grading.Plan(np.stack([s, 0 * s], 1), 10.0 + 0 * s, 8.0, road_half=6.0)
+            a = grading.Plan(np.stack([s, 0 * s + 2.0], 1), 10.6 + 0 * s, 4.0, road_half=3.0)
+            sb = roads.Spec(12.0, "paved", False, hi, False)
+            sa = roads.Spec(6.0, "unpaved" if lo == "track" else "paved", False, lo, False)
+            b.rank, a.rank, b.rid, a.rid = grading.grade_rank(sb), grading.grade_rank(sa), 1, 2
+            for plans in ([b, a], [a, b]):
+                z = float(grading.grade_points(np.array([100.0]), np.array([2.0]), np.array([10.0]), plans, 0.0)[0])
+                if grading.laid_over(b.rank, a.rank):
+                    self.assertAlmostEqual(z, 10.0, delta=0.01, msg=(hi, lo, z))
+                else:
+                    self.assertGreater(z, 10.05, (hi, lo, z))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

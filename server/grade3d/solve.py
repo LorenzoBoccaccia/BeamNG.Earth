@@ -259,6 +259,11 @@ class _Rows:
         lim = np.asarray(lim, np.float64)
         self._put(M, -lim, lim, group)
 
+    def band(self, M, mid, lim, group):
+        """|M x - mid| <= lim: one ranged row each."""
+        mid, lim = np.asarray(mid, np.float64), np.asarray(lim, np.float64)
+        self._put(M, mid - lim, mid + lim, group)
+
     def eq(self, M, v, group):
         """M x = v."""
         self._put(M, v, v, group)
@@ -320,7 +325,36 @@ def _bounds(c, u):
         # (a road on its land: no stricter than its terrain's own, tau's z'' there, where its class has a curve law)
         own = np.abs(_curves.basis(c["curve"], u, 2) @ np.asarray(c["tau"], np.float64))
         curve = np.where(land & (curve > 0), np.maximum(curve, own), curve)
-    return {"curve": curve, "drive": read / _limit(c, u, "drive")}
+    drive = read / _limit(c, u, "drive")
+    laid = _laid(c, u)
+    if laid.any():          # (on another road's laid carriageway: its surface, none of this road's laws, #772)
+        curve, drive = np.where(laid, 0.0, curve), np.where(laid, 0.0, drive)
+    return {"curve": curve, "drive": drive}
+
+
+def _on_laid(chains, c):
+    """Whether coupling c's sample on either path is on another road's laid carriageway (problem.pavement's "laid"):
+    a road going on into another there ("grade") has the laid surface's grade, not its own law's (#772)."""
+    for p, i in ((c[0], c[1]), (c[2], c[3])):
+        laid = chains[p].get("laid")
+        if laid is not None and bool(laid[i % len(laid)]):
+            return True
+    return False
+
+
+def _laid(c, u):
+    """(k,) bool: whether a sample within a sample step of each station u of path c is on another road's laid
+    carriageway (problem.pavement's "laid"), where none of its own laws is posed."""
+    laid = np.asarray(c.get("laid", np.zeros(len(c["s"]), bool)), bool)
+    u = np.asarray(u, np.float64)
+    if not laid.any():
+        return np.zeros(len(u), bool)
+    s = np.asarray(c["s"], np.float64)
+    h = float(c["step"]) + 1e-9
+    a = np.searchsorted(s, u - h, "left")
+    b = np.searchsorted(s, u + h, "right")
+    run = np.r_[0, np.cumsum(laid)]
+    return run[b] - run[a] > 0
 
 
 def _land(c, u):
@@ -358,6 +392,10 @@ def _grade_limit(c):
         run = np.r_[0, np.cumsum(~land)]
         whole = run[i1 + 2] - run[i0] == 0          # (segments i0 .. i1: samples i0 .. i1 + 1)
         out = np.where(whole & np.isfinite(out), np.maximum(out, own), out)
+    laid = np.asarray(c.get("laid", np.zeros(len(s), bool)), bool)
+    if laid.any():          # (a coefficient over another road's laid carriageway: none of this road's laws, #772)
+        run = np.r_[0, np.cumsum(laid)]
+        out = np.where(run[np.minimum(i1 + 2, len(s))] - run[i0] > 0, np.inf, out)
     return out
 
 
@@ -535,7 +573,7 @@ def program(problem):
         rows.eq(sample_rows(ab[e, 0], ab[e, 1]), 0.0, [why[k] for k in eq])
     # (grade of a at its station = factor x b's: the grades read off the curves' derivative rows)
     for k, c in enumerate(couplings):
-        if c[4] == "grade":
+        if c[4] == "grade" and not _on_laid(chains, c):
             pa, ia, pb, ib = c[:4]
             sa = float(chains[pa]["s"][ia % len(chains[pa]["s"])])
             sb = float(chains[pb]["s"][ib % len(chains[pb]["s"])])
@@ -564,7 +602,10 @@ def program(problem):
         jb = np.array([couplings[k][3] % nb for k in ks])
         tb = sp.diags(np.array([float(couplings[k][6]) for k in ks]))
         Bb = (sp.identity(len(ks)) - tb) @ Zc[off[pb] + jb] + tb @ Zc[off[pb] + np.minimum(jb + 1, nb - 1)]
-        rows.two(_curves.exact(Zc[ab[ks, 0]] - Bb), np.array([float(couplings[k][5]) for k in ks]), [why[k] for k in ks])
+        # (a lean about its offset: the laid road's bank at the other's sample, problem.pavement, #772)
+        v = np.array([float(couplings[k][5]) for k in ks])
+        o = np.array([float(couplings[k][7]) if len(couplings[k]) > 7 else 0.0 for k in ks])
+        rows.band(_curves.exact(Zc[ab[ks, 0]] - Bb), o, v, [why[k] for k in ks])
     for p, c in enumerate(chains):
         curve = c["curve"]
         D, _den = _curves.grade_rows(curve)
@@ -831,9 +872,12 @@ def measure(problem, sol):
             nb = off[pb + 1] - off[pb]
             j = ib % nb
             zb = (1.0 - float(c[6])) * float(z[off[pb] + j]) + float(c[6]) * float(z[off[pb] + min(j + 1, nb - 1)])
-            lean_x = max(lean_x, abs(float(z[off[pa] + ia % (off[pa + 1] - off[pa])]) - zb) - float(c[5]))
+            o = float(c[7]) if len(c) > 7 else 0.0
+            lean_x = max(lean_x, abs(float(z[off[pa] + ia % (off[pa + 1] - off[pa])]) - zb - o) - float(c[5]))
             continue
         if c[4] == "grade":
+            if _on_laid(chains, c):
+                continue
             sa, sb = (float(chains[q]["s"][i % len(chains[q]["s"])]) for q, i in ((pa, ia), (pb, ib)))
             ga = float((_curves.basis(chains[pa]["curve"], [sa], 1) @ sol.c[coff[pa]:coff[pa + 1]])[0])
             gb = float((_curves.basis(chains[pb]["curve"], [sb], 1) @ sol.c[coff[pb]:coff[pb + 1]])[0])
