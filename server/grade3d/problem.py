@@ -55,6 +55,29 @@ class Problem:
     names: list = field(default_factory=list)
     held: list = field(default_factory=list)
 
+    def hold(self, held):
+        """Hold the cut ends held [(chain, station, z, grade)]: the terrain's own curve (tau) of each such chain made to
+        pass through its end's height and grade, by the two controls of that end. The laws on land are no stricter than
+        tau's own grade and curve (solve._grade_limit, solve._bounds), so a road on its land can always meet its cut, the
+        problem across the cut alike: one road, C1 through it."""
+        from . import curves as _curves
+        import scipy.sparse as _sp
+        self.held = list(held)
+        for c, s, zh, gh in self.held:
+            ch = self.chains[c]
+            curve = ch["curve"]
+            nc = curve.n_control
+            if nc < 2 or curve.length <= 0:
+                continue
+            at = slice(0, 2) if s <= float(ch["s"][0]) + 1e-6 else slice(nc - 2, nc)
+            tau = np.asarray(ch["tau"], np.float64).copy()
+            B = _sp.vstack([_sp.csr_matrix(_curves.basis(curve, [s], d)) for d in (0, 1)]).toarray()
+            A = B[:, at]
+            if abs(np.linalg.det(A)) < 1e-12:
+                continue
+            tau[at] += np.linalg.solve(A, np.array([zh, gh]) - B @ tau)
+            ch["tau"] = tau
+
     def summary(self):
         kinds = {}
         for w, _k in self.why:

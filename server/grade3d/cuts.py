@@ -75,6 +75,7 @@ class Split:
     links: list
     cuts: list              # [(path, s)]
     problems: list
+    ties: object = None     # (the junctions tied through links of structure: _UF, regroup)
 
 
 def path_lines(network):
@@ -282,7 +283,13 @@ def split(network, grade_of=None, lines=None):
             cuts.append((ln.p, ln.s0 + da))
             cuts.append((ln.p, ln.s1 - db))
             even(ln.p, ln.s0 + da, ln.s1 - db)
-    return Split(junctions, links, sorted(cuts), _problems(network, lines, junctions, juf, links, cuts))
+    return Split(junctions, links, sorted(cuts), _problems(network, lines, junctions, juf, links, cuts), juf)
+
+
+def regroup(network, lines, spl, dropped):
+    """[Problem] of the Split spl less the cuts dropped {(path, s)}: the problems either side of a dropped cut one."""
+    keep = [c for c in spl.cuts if c not in dropped]
+    return _problems(network, lines, spl.junctions, spl.ties, spl.links, keep)
 
 
 def _on_ground(network, p, s0, s1):
@@ -395,31 +402,3 @@ def pieces(network, pb):
                 if x >= u0 - 1e-9 and y <= u1 + 1e-9:
                     out.append(q._replace(key=key + ("cut", round(float(x), 2))))
     return out
-
-
-TARGET_W_M = 30.0       # m either side of a cut its road's terrain is read over
-TARGET_STEP_M = 1.0     # m: ... this often
-
-
-def target(lines, p, s, elev):
-    """(z, grade) of path p's road at its arc length s (a cut): its terrain there, read every TARGET_STEP_M within
-    TARGET_W_M along its line (elev(xy (k, 2)) -> (k,)), its running median and Gaussian as ground.smooth makes a path's
-    terrain, then the least-squares line over ground.SIGMA_M round s: the road's terrain fit, as the solve's terrain rule
-    reads it (not a DEM pixel). The same numbers whichever problem asks (its arguments are the path's line alone)."""
-    from . import ground as _ground
-    xy, ss = lines[p]
-    u = np.arange(-TARGET_W_M, TARGET_W_M + 1e-9, TARGET_STEP_M) + s
-    u = np.clip(u, float(ss[0]), float(ss[-1]))
-    pts = np.c_[np.interp(u, ss, xy[:, 0]), np.interp(u, ss, xy[:, 1])]
-    raw = np.asarray(elev(pts), np.float64).ravel()
-    ok = np.isfinite(raw)
-    if not ok.any():
-        return 0.0, 0.0
-    raw = np.interp(u, u[ok], raw[ok])
-    from scipy.ndimage import gaussian_filter1d, median_filter
-    k = max(1, int(round(_ground.MEDIAN_M / TARGET_STEP_M)) | 1)
-    sm_ = gaussian_filter1d(median_filter(raw, size=k, mode="nearest"), _ground.SIGMA_M / TARGET_STEP_M, mode="nearest")
-    near = np.abs(u - s) <= max(_ground.SIGMA_M, 2.0 * TARGET_STEP_M)
-    A = np.c_[np.ones(int(near.sum())), u[near] - s]
-    c, *_ = np.linalg.lstsq(A, sm_[near], rcond=None)
-    return float(c[0]), float(c[1])

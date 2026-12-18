@@ -49,7 +49,7 @@ import scipy.sparse as sp
 from . import curves as _curves
 
 LAMBDA = 1.0e-3             # of the median earthwork weight per m: the smoothness of what the earthwork leaves free
-HELD_G_TOL = 0.01          # a cut end's grade within this of its terrain's (grade3d.cuts: two problems meet within twice it)
+HELD_G_M = 20.0            # m: a cut end's grade missed by 0.01 weighs as 0.2 m of its height missed (the first solve)
 PORTAL_HOLD_M = 0.01        # m: the entrances' least total offset (the first solve's) is held to within this after it
 PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
 TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
@@ -516,9 +516,14 @@ def program(problem):
     K = Dd.shape[0]
     span = np.concatenate([(np.r_[u[1:], u[-1]] - np.r_[u[0], u[:-1]]) / 2.0 for _p, u in bp_at]) if bp_at else np.zeros(0)
     wm = [per_m[off[p]:off[p + 1]] for p in range(len(chains))]
-    portals = _portals(chains, wm)
+    # (the targets that yield as little as the laws need, invariant 1: each tunnel entrance's height; each cut end's
+    # height and grade (grade3d.cuts: the problem across the cut holds its own end alike, one road C1 through the cut),
+    # its grade's miss weighed as HELD_G_M of road at that grade)
+    portals = [(p, s, h, 0, 1.0) for p, s, h in _portals(chains, wm)]
+    for p, s, zh, gh in getattr(problem, "held", ()):
+        portals += [(p, s, float(zh), 0, 1.0), (p, s, float(gh), 1, HELD_G_M)]
     kp = len(portals)
-    Zp = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), N) for p, s, _h in portals],
+    Zp = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [s], d), int(coff[p]), N) for p, s, _h, d, _w in portals],
                    format="csr") if kp else sp.csr_matrix((0, N))
     joined = set(ab[[k for k, c in enumerate(couplings) if c[4] == "eq"]].ravel().tolist())
     tubes = _profile(chains, joined, off, coff, N, Z)
@@ -554,13 +559,6 @@ def program(problem):
         w_ = np.asarray(within)
         rows.two(sample_rows(ab[w_, 0], ab[w_, 1]), np.array([float(couplings[k][5]) for k in within]),
                  [why[k] for k in within])
-    for p, s, zh, gh in getattr(problem, "held", ()):
-        # (a cut end, grade3d.cuts: its height and its grade the road's terrain there, as the problem across the cut
-        # holds its own end: one road, C1 through the cut)
-        rows.eq(_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), ncol), float(zh), ("held", p))
-        G = _shift(_curves.basis(chains[p]["curve"], [s], 1), int(coff[p]), ncol)
-        rows.add(G, float(gh) + HELD_G_TOL, ("held", p))
-        rows.add(-G, -(float(gh) - HELD_G_TOL), ("held", p))
     lean = {}                   # (one pavement: |z_a - z_b at the foot of a on b's line| <= its lean, rows by the path b)
     for k, c in enumerate(couplings):
         if c[4] == "lean":
@@ -602,7 +600,7 @@ def program(problem):
                           format="csr"), 0.0, None)
     if kp:  # (z at the entrance - PP + PQ = the approach's line)
         rows.eq(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp),
-                           sp.csr_matrix((kp, 2 * kt))], format="csr"), np.array([h for _p, _s, h in portals]), None)
+                           sp.csr_matrix((kp, 2 * kt))], format="csr"), np.array([h for _p, _s, h, _d, _w in portals]), None)
     if kt:  # (z at the tube's stations - its profile = TP - TQ)
         rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt)],
                           format="csr"), 0.0, None)
@@ -611,8 +609,9 @@ def program(problem):
     cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt]
     lay = dict(Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, ncol=ncol, unit=unit)
     lp = rows.lp(cvec, np.r_[np.full(N, -np.inf), np.zeros(ncol - N)], np.full(ncol, np.inf), lay)
-    if kp:  # (invariant 1, an order of solves: the entrances' least offset first, then the costs with it held)
-        lp.first = np.r_[np.zeros(N + 2 * m + 2 * K), np.ones(2 * kp), np.zeros(2 * kt)]
+    if kp:  # (invariant 1, an order of solves: the entrances' and cut ends' least offset first, then the costs with it held)
+        pw = np.array([w_ for _p, _s, _h, _d, w_ in portals])
+        lp.first = np.r_[np.zeros(N + 2 * m + 2 * K), pw, pw, np.zeros(2 * kt)]
         lp.hold = PORTAL_HOLD_M
     return lp
 
@@ -644,7 +643,6 @@ def _named(chains, couplings, why, names, core):
                 ("vertical curve %.0f m" % float(np.max(c["R"]))) if g[0] == "curve" else \
                 ("sea floor") if g[0] == "floor" else \
                 ("its ground under another's clearance") if g[0] == "under" else \
-                ("its end held at a cut, its terrain there (grade3d.cuts)") if g[0] == "held" else \
                 ("drive %.2f g over a %.0f m chord (%.0f m)" % (_laws.DRIVE_LIFT_G, 2 * _laws.DRIVE_CHORD_M,
                                                                float(np.max(c["drive"]))))
             out.append("%s of [%s], (%.1f, %.1f) to (%.1f, %.1f)" % (law, names[g[1]], xy[0, 0], xy[0, 1], xy[-1, 0],
@@ -780,6 +778,14 @@ def solve(problem, what="the area"):
     z = np.asarray(lay["Z"] @ x).ravel()
     diag = dict(status="Solved", rows=rows, unknowns=int(lay["ncol"]), controls=int(lay["N"]),
                 samples=int(lay["off"][-1]), objective=float(res.fun), lp=_lp_time(res))
+    held = list(getattr(problem, "held", ()))
+    if held:    # (each cut end's miss of its target, m and grade: where it yielded to the laws)
+        coff = lay["coff"]
+        dz = [abs(float(_curves.basis(problem.chains[p]["curve"], [s], 0) @ x[coff[p]:coff[p + 1]]) - zh)
+              for p, s, zh, _g in held]
+        dg = [abs(float(_curves.basis(problem.chains[p]["curve"], [s], 1) @ x[coff[p]:coff[p + 1]]) - gh)
+              for p, s, _z, gh in held]
+        diag["held_dz"], diag["held_dg"] = round(max(dz), 3), round(max(dg), 4)
     return Solution(z, time.perf_counter() - t0, diag, x)
 
 
