@@ -382,12 +382,17 @@ def _solved(planner, net, lines, spl, pb, elev, memo, what):
     x = np.asarray(sol.c, np.float64)
     coff = np.r_[0, np.cumsum([ch["curve"].n_control for ch in pr.chains])].astype(np.int64)
     miss = set()
+    by = {}
     for cut, (c, s, zh, gh) in zip(pr.cut_of, pr.held):
+        by.setdefault(c, []).append((cut, s, zh, gh))
+    for c, ends in by.items():
         xc, curve = x[coff[c]:coff[c + 1]], pr.chains[c]["curve"]
-        z = float(np.asarray(_curves.basis(curve, [s], 0) @ xc).ravel()[0])
-        g = float(np.asarray(_curves.basis(curve, [s], 1) @ xc).ravel()[0])
-        if abs(z - zh) > HELD_TOL_M or abs(g - gh) > HELD_TOL_G:
-            miss.add(cut)
+        ss = [s for _cut, s, _z, _g in ends]
+        z = np.asarray(_curves.basis(curve, ss, 0) @ xc).ravel()
+        g = np.asarray(_curves.basis(curve, ss, 1) @ xc).ravel()
+        for r, (cut, _s, zh, gh) in enumerate(ends):
+            if abs(z[r] - zh) > HELD_TOL_M or abs(g[r] - gh) > HELD_TOL_G:
+                miss.add(cut)
     z = sol.z
     every = (np.full(2, -np.inf), np.full(2, np.inf))
     out = dict(prof=outputs.profiles(pnet, sm, z), ceil=outputs.ceilings(pnet, sm, pr, z),

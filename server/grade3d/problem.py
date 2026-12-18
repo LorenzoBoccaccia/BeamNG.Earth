@@ -63,19 +63,26 @@ class Problem:
         from . import curves as _curves
         import scipy.sparse as _sp
         self.held = list(held)
+        by = {}
         for c, s, zh, gh in self.held:
+            by.setdefault(c, []).append((s, zh, gh))
+        for c, ends in by.items():
             ch = self.chains[c]
             curve = ch["curve"]
             nc = curve.n_control
             if nc < 2 or curve.length <= 0:
                 continue
-            at = slice(0, 2) if s <= float(ch["s"][0]) + 1e-6 else slice(nc - 2, nc)
+            ss = [s for s, _z, _g in ends]
+            B0 = _sp.csr_matrix(_curves.basis(curve, ss, 0)).toarray()
+            B1 = _sp.csr_matrix(_curves.basis(curve, ss, 1)).toarray()
             tau = np.asarray(ch["tau"], np.float64).copy()
-            B = _sp.vstack([_sp.csr_matrix(_curves.basis(curve, [s], d)) for d in (0, 1)]).toarray()
-            A = B[:, at]
-            if abs(np.linalg.det(A)) < 1e-12:
-                continue
-            tau[at] += np.linalg.solve(A, np.array([zh, gh]) - B @ tau)
+            for r, (s, zh, gh) in enumerate(ends):
+                at = slice(0, 2) if s <= float(ch["s"][0]) + 1e-6 else slice(nc - 2, nc)
+                B = np.vstack([B0[r], B1[r]])
+                A = B[:, at]
+                if abs(np.linalg.det(A)) < 1e-12:
+                    continue
+                tau[at] += np.linalg.solve(A, np.array([zh, gh]) - B @ tau)
             ch["tau"] = tau
 
     def summary(self):
