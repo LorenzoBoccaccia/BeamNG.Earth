@@ -186,7 +186,8 @@ def pose(network, samples, laws):
         ch["road"] = road[samples.member[samples.of(p)]] & ~approach[samples.of(p)]
         ch["starts"] = np.asarray(network.paths[p].start[1:], np.float64)
         chains.append(ch)
-    for ch, knots in zip(chains, curves.knots_all(network, samples, range(len(chains)), [ch["t"] for ch in chains])):
+    for ch, knots in zip(chains, curves.knots_all(network, samples, range(len(chains)), [ch["t"] for ch in chains],
+                                                  [(ch["glim"], ch["R"]) for ch in chains])):
         ch["curve"] = curves.Curve(knots)
     # (the terrain's own curve: fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's
     # stretch between is the line between, and a path with no such ground is fitted to its terrain whole)

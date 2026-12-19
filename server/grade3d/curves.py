@@ -2,7 +2,7 @@
 12: the solve acts on a road's height as Bezier curves, its control points the parameters).
 
     Curve(knots)                          the breakpoints (0 to the path's length); a clamped cubic: n + 3 control heights
-    knots_of(network, sm, p, ground_t)    path p's breakpoints
+    knots_of(network, sm, p, ground_t, laws)    path p's breakpoints
     basis(curve, s, d=0)                  rows of the value (d = 0), the grade (1) and the z'' (2) at stations s, on the control heights
     fit(curve, s, t)                      the control heights whose curve is nearest the heights t at stations s
     grade_rows(curve)                     the grade's control coefficients: the grade lies between the least and greatest of them
@@ -309,9 +309,28 @@ def _on(st, x):
     return np.where(x - st[k - 1] <= st[k] - x, st[k - 1], st[k])
 
 
-def knots_all(network, sm, paths, ground_t):
-    """[knots_of(network, sm, p, ground_t[k]) for k, p in enumerate(paths)]: the paths of a solve unit refined together, each
-    round's fits of the paths still off their ground one banded solve."""
+LAW_REACH = 2              # stations either side of a change of law that are breakpoints (_law_changes)
+
+
+def _law_changes(glim, R, n):
+    """The station indices (of n) that are breakpoints round each change of law along a path: where the grade allowed
+    (glim, per segment) or the vertical curve (R, per station) changes, its station and LAW_REACH either side. A grade
+    coefficient spans three knot intervals and takes the strictest law of its span (solve._grade_limit); with these the
+    stricter law reaches at most two sample steps past its own stretch. Sparse there, a car park ramp's 5 m landing held
+    the ramp's first 16 m to its 5 %: Compiegne's two ramps leaving one street, one up and one down, could not part the
+    2.6 m their crossing asks (#723)."""
+    g = np.asarray(glim, np.float64)[:max(n - 1, 0)]
+    r = np.asarray(R, np.float64)[:n]
+    at = set(np.flatnonzero(g[1:] != g[:-1]) + 1) | set(np.flatnonzero(r[1:] != r[:-1]) + 1)
+    out = set()
+    for c in at:
+        out.update(range(max(0, c - LAW_REACH), min(n - 1, c + LAW_REACH) + 1))
+    return np.asarray(sorted(out), np.int64)
+
+
+def knots_all(network, sm, paths, ground_t, laws=None):
+    """[knots_of(network, sm, p, ground_t[k], laws[k]) for k, p in enumerate(paths)]: the paths of a solve unit refined
+    together, each round's fits of the paths still off their ground one banded solve."""
     out = [None] * len(paths)
     live = []                                                   # (index, knots, stations of the ground, their ground)
     stations = []
@@ -324,6 +343,8 @@ def knots_all(network, sm, paths, ground_t):
             out[k] = np.array([0.0, length])
             continue
         out[k] = np.unique(_on(st, _fill(_merge(_events(network, sm, p), length))))
+        if laws is not None and laws[k] is not None:
+            out[k] = np.unique(np.r_[out[k], st[_law_changes(laws[k][0], laws[k][1], len(st))]])
         mem, inv = np.unique(sm.member[sl], return_inverse=True)
         kinds = np.array([network.members[int(i)].kind in ("ground", "rail") for i in mem])[inv.ravel()]
         if kinds.any():
@@ -345,9 +366,10 @@ def knots_all(network, sm, paths, ground_t):
     return out
 
 
-def knots_of(network, sm, p, ground_t):
+def knots_of(network, sm, p, ground_t, laws=None):
     """Path p's breakpoints (an ascending array from 0 to its length): its ends and its events (_events), more between
-    them evenly so that none are more than KNOT_M apart, then on a road on the ground (the part's kind ground or rail)
+    them evenly so that none are more than KNOT_M apart, the stations round each change of its laws (laws: (glim, R) of
+    its samples, _law_changes: nearer than MIN_KNOT_M there), then on a road on the ground (the part's kind ground or rail)
     refined: while the least-squares fit of its ground ground_t (the smoothed ground at the path's samples) is off by more
     than FIT_TOL_M at a sample of the ground, the interval holding that sample is split in two, down to MIN_KNOT_M. A
     road on hilly ground gets more breakpoints and a flat one fewer, by the one rule. A path shorter than MIN_KNOT_M is one
@@ -357,4 +379,4 @@ def knots_of(network, sm, p, ground_t):
     that): a station is on a breakpoint or a sample step or more off it, never a sliver. A station a hair past a knot
     reads its cubic B-splines as (d/h)^3/6, 1e-12 .. 1e-8 of its row, which the linear program cannot tell from round-off
     (#755: Perth 915's dual simplex ends with no status on them)."""
-    return knots_all(network, sm, [p], [ground_t])[0]
+    return knots_all(network, sm, [p], [ground_t], [laws])[0]
