@@ -51,13 +51,17 @@ def _held(got):
     assert got["drive_excess_max"] < 1e-6 and got["grade_gap_max"] < 1e-6, got
 
 
-def _measured_lift(net, sm, sol, key, cls):
-    """The drivability measure's lift_g along a road's solved line (straight between its samples, read every metre)."""
+def _measured_lift(net, sm, sol, key, cls=None):
+    """The drivability measure's lift_g along a road's solved line (straight between its samples, read every metre),
+    at the design speed the measure reads (drivability.speed: laws.design_speed)."""
     import drivability as dv
+    from grade3d import laws
     i = [str(m.key) for m in net.members].index(key)
     p = net.at[i][0]
     s, z = sm.s[sm.of(p)], sol.z[sm.of(p)]
-    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), cls)[0]
+    ss = np.arange(0.0, s[-1], 1.0)
+    v = dv.speed(net.members[i], laws.path_line(net, p), ss)
+    return dv._lift(np.interp(ss, s, z), v)[0]
 
 
 def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it():
@@ -98,8 +102,9 @@ def test_a_primary_on_a_35_m_bend_follows_its_75_m_crest_and_a_straight_is_still
     p = 0
     z, t, s = sol.z[sm.of(p)], lw.t[sm.of(p)], sm.s[sm.of(p)]
     assert np.abs(z - t).max() <= curves.FIT_TOL_M
-    core = (s > laws.DRIVE_CHORD_M + 1.0) & (s < s[-1] - laws.DRIVE_CHORD_M - 1.0)
-    assert np.allclose(lw.drive[sm.of(p)][core], R, rtol=2e-2)
+    assert np.allclose(lw.drive[sm.of(p)], R, rtol=2e-2)
+    lift = _measured_lift(net, sm, sol, "bend")
+    assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6, lift.max()
 
     straight = np.stack([np.linspace(0.0, L, 41), np.zeros(41)], axis=1)
 
@@ -116,6 +121,20 @@ def test_a_primary_on_a_35_m_bend_follows_its_75_m_crest_and_a_straight_is_still
     assert np.abs(z - t).max() > 10.0 * curves.FIT_TOL_M                      # (still cut)
     lift = _measured_lift(net, sm, sol, "straight", "primary")
     assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6 and lift.max() > 0.5 * laws.DRIVE_LIFT_G, lift.max()
+
+
+def test_a_limit_capped_primary_s_crest_reads_the_same_design_speed_in_the_measure():
+    # (#715: a primary with a 50 km/h limit is driven at 50 km/h in both the solve and the measure; its drive radius
+    # is (50 / 3.6)^2 / (0.2 g) = 98.3 m, tighter than the class's 318.55 m)
+    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary", kmh=50)]
+    crest = lambda xy: 10.0 + 0.06 * np.maximum(0.0, 60.0 - np.abs(xy[:, 0]))
+    net, sm, lw, pr, sol, got = _run(ms, crest)
+    _held(got)
+    v = 50.0 / 3.6
+    assert np.allclose(lw.drive[sm.of(0)], v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G))
+    lift = _measured_lift(net, sm, sol, "road")
+    assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6, lift.max()
+    assert lift.max() > 0.5 * laws.DRIVE_LIFT_G, lift.max()
 
 
 def test_a_bridge_over_a_road_clears_it_and_its_approaches_meet_the_ground():
