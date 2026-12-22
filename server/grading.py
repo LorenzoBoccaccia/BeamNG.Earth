@@ -4628,6 +4628,7 @@ class _Planner:
             f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
             if f is None or not len(f) or not _tubes_crossed(f):
                 return self._cell_enu(k, ground=False)
+        _solved_deck_blocks(f, _ACTIVE_STORE)
         import neighbours
         import revisit
         with revisit.scope() as made, neighbours.map_neighbours():
@@ -7463,38 +7464,14 @@ def _solved_decks_hook(feats, i):
     return got
 
 
-def _tubes_crossed(feats):
-    """Whether a road on the ground of feats crosses a tube piece of the layer (the blocks _solved_decks asks)."""
-    tubes = _tubes(feats)
-    if not tubes:
-        return False
-    for i in range(len(feats)):
-        rings = [np.asarray(r, np.float64) for part in feats.parts(i) for r in part if len(r) >= 2]
-        pieces = roadsmod.ground_ranges(roadsmod.tag_level_ranges(feats, i), 0.0)
-        if len(rings) != 1 or not pieces:
-            continue
-        for g in roadsmod.sub_polylines(rings, pieces, whole=True):
-            g = np.asarray(g, np.float64)
-            if len(g) < 2:
-                continue
-            lo, hi = g.min(axis=0), g.max(axis=0)
-            for t, box in tubes:
-                if (box[2:] < lo).any() or (box[:2] > hi).any() or not roadsmod._crosses(g, t):
-                    continue
-                return True
-    return False
-
-
-def _solved_decks(store, feats, i):
-    tubes = _tubes(feats)
-    if not tubes:
-        return []
+def _tube_hits(feats, i, tubes):
+    """(ring (k, 2), crossing points lon/lat (n, 2)) of feature i's ground pieces over the layer's tube pieces; ring None
+    when the feature has no single ring or no ground piece."""
     rings = [np.asarray(r, np.float64) for part in feats.parts(i) for r in part if len(r) >= 2]
     pieces = roadsmod.ground_ranges(roadsmod.tag_level_ranges(feats, i), 0.0)
     if len(rings) != 1 or not pieces:
-        return []
-    ring = rings[0]
-    hits = []
+        return None, []
+    ring, hits = rings[0], []
     for g in roadsmod.sub_polylines(rings, pieces, whole=True):
         g = np.asarray(g, np.float64)
         if len(g) < 2:
@@ -7504,7 +7481,46 @@ def _solved_decks(store, feats, i):
             if (box[2:] < lo).any() or (box[:2] > hi).any() or not roadsmod._crosses(g, t):
                 continue
             hits.append(_cross_point(g, t))
-    if not hits:
+    return ring, hits
+
+
+def _tubes_crossed(feats):
+    """Whether a road on the ground of feats crosses a tube piece of the layer (the blocks _solved_decks asks)."""
+    tubes = _tubes(feats)
+    if not tubes:
+        return False
+    return any(_tube_hits(feats, i, tubes)[1] for i in range(len(feats)))
+
+
+def _solved_deck_blocks(feats, store):
+    """The blocks _solved_decks_hook will ask for on feats, solved side by side (#721)."""
+    if store is None:
+        return
+    tubes = _tubes(feats)
+    if not tubes:
+        return
+    from grade3d import region as _region
+    need = {}
+    for i in range(len(feats)):
+        ring, hits = _tube_hits(feats, i, tubes)
+        if not hits:
+            continue
+        hits = np.asarray(hits, np.float64)
+        pl, _idx = store.planners_of(hits[:1, 1], hits[:1, 0])[0]
+        e, n, _ = pl.frame.geodetic_to_enu(hits[:, 1], hits[:, 0], 0.0)
+        keys = need.setdefault(id(pl), (pl, set()))[1]
+        for x, y in zip(np.asarray(e, np.float64), np.asarray(n, np.float64)):
+            keys.update(_region.blocks_over(np.array([x, y]), np.array([x, y])))
+    for pl, keys in need.values():
+        _solve_blocks(pl, sorted(keys))
+
+
+def _solved_decks(store, feats, i):
+    tubes = _tubes(feats)
+    if not tubes:
+        return []
+    ring, hits = _tube_hits(feats, i, tubes)
+    if ring is None or not hits:
         return []
     hits = np.asarray(hits, np.float64)
     pl, _idx = store.planners_of(hits[:1, 1], hits[:1, 0])[0]
@@ -7571,6 +7587,24 @@ def planned_roads(store, md, key, feats):
     return got
 
 
+def _solve_blocks(pl, need):
+    """{block key: Block} of blocks need solved side by side on up to region.WORKERS threads (#721); each block's solve
+    releases the GIL, and block() still solves each key once (the others wait for it)."""
+    from grade3d import region as _region
+    need = list(need)
+    if len(need) <= 1:
+        return {k: _region.block(pl, *k) for k in need}
+    from concurrent.futures import ThreadPoolExecutor as _Pool
+    import xproc
+    check = xproc.thread_cancel()
+
+    def one(k):
+        xproc.set_thread_cancel(check)
+        return _region.block(pl, *k)
+    with _Pool(min(len(need), _region.WORKERS), thread_name_prefix="blocks") as ex:
+        return dict(zip(need, ex.map(one, need)))
+
+
 def _planned_roads(store, md, key, feats):
     import geodesy
     import hashlib
@@ -7585,7 +7619,7 @@ def _planned_roads(store, md, key, feats):
     # (the blocks over the cell and CELL_PAD_M round it, as its heights' (region.cell_profiles): a long road's copy is
     # moved where its cell's are, not along its whole length kilometres off)
     lo, hi = _region.cell_box(pl, key)
-    got = {k: _region.block(pl, *k) for k in _region.blocks_over(lo - _region.CELL_PAD_M, hi + _region.CELL_PAD_M)}
+    got = _solve_blocks(pl, _region.blocks_over(lo - _region.CELL_PAD_M, hi + _region.CELL_PAD_M))
     fids = {f for blk in got.values() for f, mode in blk.moves if mode == "set"}
     if not fids:
         return feats

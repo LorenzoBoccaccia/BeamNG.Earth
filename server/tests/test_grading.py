@@ -764,6 +764,29 @@ class DeckEnuTest(unittest.TestCase):
         self.assertEqual(calls, [(False, False, True, "across")], "the map layer, with solved decks enabled")
 
 
+class ParallelBlocksTest(unittest.TestCase):
+    def test_independent_blocks_are_solved_side_by_side(self):
+        import threading
+        import time
+        from grade3d import region
+        state = {"active": 0, "peak": 0}
+        lock = threading.Lock()
+
+        def fake(pl, bx, by):
+            with lock:
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+            time.sleep(0.05)
+            with lock:
+                state["active"] -= 1
+            return (bx, by)
+        need = [(0, 0), (1, 0), (2, 0)]
+        with unittest.mock.patch.object(region, "block", fake):
+            got = grading._solve_blocks(object(), need)
+        self.assertEqual(got, {k: k for k in need})
+        self.assertGreaterEqual(state["peak"], 2, "independent blocks ran on one thread")
+
+
 class DirtTest(unittest.TestCase):
     """A dirt road is worn: potholes and patches on its profile (grading.dirt_bumps), a lean to one side
     (grading.dirt_bank). A built road gets neither, and a main dirt road much less than a country lane."""
