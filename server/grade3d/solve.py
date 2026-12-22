@@ -357,8 +357,9 @@ def _free(couplings, off, ab, n, w):
     return [np.flatnonzero(comp == g) for g in np.flatnonzero(~held)]
 
 
-def _limit(c, u, key):
-    """(k,) the least positive c[key] (per sample) within a sample step of each station u of the path: inf where none."""
+def _limit(c, u, key, most=False):
+    """(k,) the least positive c[key] (per sample) within a sample step of each station u of the path: inf where none.
+    most: the greatest (the strictest radius: its 1 / R the least allowed |z''|)."""
     s, v = np.asarray(c["s"], np.float64), np.asarray(c[key], np.float64)
     h = float(c["step"]) + 1e-9
     lo = np.searchsorted(s, u - h, "left")
@@ -368,7 +369,7 @@ def _limit(c, u, key):
         seg = v[a:b]
         seg = seg[seg > 0]
         if len(seg):
-            out[j] = seg.min()
+            out[j] = seg.max() if most else seg.min()
     return out
 
 
@@ -389,7 +390,7 @@ def _bounds(c, u):
         # (a road on its land: no stricter than its terrain's own, tau's z'' there, where its class has a curve law)
         own = np.abs(_curves.basis(c["curve"], u, 2) @ np.asarray(c["tau"], np.float64))
         curve = np.where(land & (curve > 0), np.maximum(curve, own), curve)
-    return {"curve": curve, "drive": read / _limit(c, u, "drive")}
+    return {"curve": curve, "drive": read / _limit(c, u, "drive", most=True)}
 
 
 def _land(c, u):

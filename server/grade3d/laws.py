@@ -200,18 +200,22 @@ def drive_radius(m):
 
 def plan_radius(xy, s, chord=None):
     """m: radius of the circle through the plan points at s - C, s and s + C (C = chord, DRIVE_CHORD_M: the drive
-    chord), at each arc length s along the plan line xy ((k, 2), in order); inf on a straight."""
+    chord), at each arc length s along the plan line xy ((k, 2), in order); inf on a straight. Where the chord would
+    leave the line at either end, the nearest chord that fits inside it is read (the design speed of a road on a bend
+    does not jump to the class's at the line's end: the 35 m bend's end reads 35 m, not inf)."""
     C = DRIVE_CHORD_M if chord is None else float(chord)
     xy = np.asarray(xy, np.float64)
     s = np.atleast_1d(np.asarray(s, np.float64))
     if len(xy) < 2:
         return np.full(len(s), np.inf)
     t = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+    L = float(t[-1])
+    q = np.clip(s, min(C, L / 2.0), max(L - C, L / 2.0)) if L > 0 else np.zeros(len(s))
 
-    def at(q):
-        return np.c_[np.interp(q, t, xy[:, 0]), np.interp(q, t, xy[:, 1])]
+    def at(u):
+        return np.c_[np.interp(u, t, xy[:, 0]), np.interp(u, t, xy[:, 1])]
 
-    p0, p1, p2 = at(s - C), at(s), at(s + C)
+    p0, p1, p2 = at(q - C), at(q), at(q + C)
     a = np.hypot(*(p1 - p0).T)
     b = np.hypot(*(p2 - p1).T)
     c = np.hypot(*(p2 - p0).T)
