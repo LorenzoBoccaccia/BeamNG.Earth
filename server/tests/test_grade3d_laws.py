@@ -42,8 +42,9 @@ def test_a_faster_road_has_the_gentler_laws_and_costs_more_to_move():
     per_m = {p: lw.w[sm.of(p)][1:-1] / sm.h[p] for p in (mw, st)}
     assert np.allclose(per_m[mw], 8.0 * (110 / laws.REF_KMH) ** 2)
     assert np.allclose(per_m[st], 8.0 * (30 / laws.REF_KMH) ** 2)
-    # (a major road driven over at its class's driving speed: its drive law; a street has none)
-    v = laws.DRIVE_MS["motorway"]
+    # (a major road driven over at its design speed: the lowest of its class's and its signed limit on a straight; a
+    # street has none)
+    v = min(laws.DRIVE_MS["motorway"], 110.0 / 3.6)
     assert np.allclose(lw.drive[sm.of(mw)], v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G))
     assert np.all(lw.drive[sm.of(st)] == 0.0)
 
@@ -170,7 +171,7 @@ def test_a_road_on_the_ground_may_follow_its_terrain_s_own_curve_fitted_by_tau()
         D, _den = solve._curves.grade_rows(c["curve"])
         assert p == dk or np.all(lim >= np.abs(D @ c["tau"]) - 1e-9)
     assert lw.R[sm.of(st)].min() > 20.0                                     # (the class's own, not the terrain's)
-    v = laws.DRIVE_MS["motorway"]
+    v = min(laws.DRIVE_MS["motorway"], 110.0 / 3.6)
     assert np.allclose(lw.drive[sm.of(mw)], v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G))
 
 
