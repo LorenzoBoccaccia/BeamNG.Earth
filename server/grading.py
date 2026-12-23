@@ -8502,9 +8502,9 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
-    P, z, d, S, r, hs, rs, held, beside, decked, portal, inside = (
+    P, z, d, S, r, hs, rs, held, beside, decked, portal, inside, ended = (
         P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order], beside[order],
-        decked[order], portal[order], inside[order])
+        decked[order], portal[order], inside[order], ended[order])
     first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
     if portal.any():
         grp = np.cumsum(first) - 1
@@ -8517,8 +8517,15 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # the floor's height there stood the ground 0.6 m over Casagranda's deck, #229)
     first &= beside | ~trench[S]
     first &= ~portal                # (past a road's end at a portal: the mouth plan holds the ground there, #368)
-    P, z, S, deep, hs, rs, held, decked = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
-                                           held[first], decked[first])
+    P, z, S, deep, hs, rs, held, decked, ended = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
+                                                  held[first], decked[first], ended[first])
+    # (round past its end a road has no line of its own: where another road at its level runs on beside the point, on its
+    # carriageway, the point is that road's. Averaged in, the end's one height lay flat across the lanes going on, #791)
+    runs = (hs - deep <= rs) & ~decked & ~ended
+    along = np.full(len(px), np.nan)
+    along[P[runs]] = z[runs]
+    stay = ~ended | ~(np.abs(z - along[P]) <= LANE_UNDER_M)
+    P, z, S, deep, hs, rs, held, decked = (v[stay] for v in (P, z, S, deep, hs, rs, held, decked))
     # (on a road's carriageway: its own, whatever another core's depth there, #317. Not round past its plan's end under
     # the deck it goes on into: the deck carries the road there, and the ground under it is the road's below. The A61's
     # motorway, its plan stopped at its deck's abutment over a road 6 m lower: its round end held the ground at its

@@ -425,6 +425,17 @@ class GradePointsTest(unittest.TestCase):
             surf2, share2 = grading.lane_surface(np.array([20.0]), np.array([0.0]), pack)
             self.assertTrue(np.allclose(surf2, 32.45, atol=0.02) and np.allclose(share2, 1.0))
 
+    def test_a_road_ending_on_a_climbing_road_leaves_its_lanes_their_slope(self):
+        def height(x):
+            return 100.0 + 0.05 * x
+        main = grading.Plan(np.array([[-60.0, 0.0], [60.0, 0.0]]), np.array([height(-60.0), height(60.0)]), 8.0, road_half=5.0)
+        side = grading.Plan(np.array([[0.0, 0.0], [0.0, 60.0]]), np.array([height(0.0), height(0.0)]), 8.0, road_half=5.0)
+        for p in (main, side):
+            p.rank = grading.grade_rank(roads.Spec(10.0, "paved", False, "tertiary"))
+        x = np.arange(-6.0, 6.01, 0.5)              # (the far lane: past the side road's end, under its round end)
+        surf, _share = grading.lane_surface(x, np.full(len(x), -2.0), grading.PlanPack([main, side]))
+        self.assertTrue(np.allclose(surf, height(x), atol=1e-6), f"off the road's own line: {surf - height(x)}")
+
     def test_a_deeper_dirt_road_still_leaves_the_paved_carriageway_whole(self):
         # A dirt path 1.8 m under the asphalt's level beside it (the height rule's fade starts at 1.5 m): the paved
         # carriageway is still held whole, and only the shoulder starts to fall toward the dirt.
