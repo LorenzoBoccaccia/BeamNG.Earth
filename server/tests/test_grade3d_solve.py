@@ -61,10 +61,10 @@ def _measured_lift(net, sm, sol, key, cls):
 
 
 def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it():
-    # (#321: Vienna's Suedtiroler Platz primary, a city's 50 km/h street whose own curve is gentler than its drive
-    # radius: its change of grade at each 4 m sample held to the step over the drive radius, measured 0.216 g on the
-    # line between them; over the measure's 5 m chord a curve read at its samples is up to 7 x 4 / 25 = 1.12 times it)
-    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary", kmh=50)]
+    # (#321: Vienna's Suedtiroler Platz primary's crest, its change of grade at each 4 m sample held to the step over the
+    # drive radius, measured 0.216 g on the line between them; over the measure's 5 m chord a curve read at its samples
+    # is up to 7 x 4 / 25 = 1.12 times it. On a straight the class speed is the design speed the measure reads too)
+    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary")]
     crest = lambda xy: 10.0 + 0.06 * np.maximum(0.0, 60.0 - np.abs(xy[:, 0]))      # (a 6 % crest, 3.6 m high)
     net, sm, lw, pr, sol, got = _run(ms, crest)
     _held(got)
@@ -72,6 +72,50 @@ def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it()
     assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6, lift.max()
     # (the crest cut as tight as the law lets it)
     assert lift.max() > 0.5 * laws.DRIVE_LIFT_G, lift.max()
+
+
+def _arc(R, ang, n):
+    th = np.linspace(0.0, ang, n)
+    return np.stack([R * np.sin(th), R * (1.0 - np.cos(th))], axis=1)
+
+
+def test_a_primary_on_a_35_m_bend_follows_its_75_m_crest_and_a_straight_is_still_cut():
+    # (#715: Popoli's Svolte di Popoli, a 35 m plan bend over a crest of 75 m vertical radius: the drive law at the
+    # class's 25 m/s gives R 319 m and cuts the crest; at the bend's design speed sqrt(0.2 g 35) = 8.3 m/s the drive
+    # radius is 35 m and the road follows its ground within FIT_TOL_M. On a straight the same crest is cut to 319 m)
+    from grade3d import curves
+    R, ang = 35.0, 0.6
+    line = _arc(R, ang, 41)
+    L = R * ang
+
+    def crest(xy):
+        th = np.arctan2(xy[:, 0], R - xy[:, 1])
+        return 10.0 - (R * th - L / 2.0) ** 2 / (2.0 * 75.0)
+
+    net, sm, lw, pr, sol, got = _run([_m("bend", line, cls="primary")], crest)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    p = 0
+    z, t, s = sol.z[sm.of(p)], lw.t[sm.of(p)], sm.s[sm.of(p)]
+    assert np.abs(z - t).max() <= curves.FIT_TOL_M
+    core = (s > laws.DRIVE_CHORD_M + 1.0) & (s < s[-1] - laws.DRIVE_CHORD_M - 1.0)
+    assert np.allclose(lw.drive[sm.of(p)][core], R, rtol=2e-2)
+
+    straight = np.stack([np.linspace(0.0, L, 41), np.zeros(41)], axis=1)
+
+    def crest_line(xy):
+        return 10.0 - (xy[:, 0] - L / 2.0) ** 2 / (2.0 * 75.0)
+
+    net, sm, lw, pr, sol, got = _run([_m("straight", straight, cls="primary")], crest_line)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    p = 0
+    z, t = sol.z[sm.of(p)], lw.t[sm.of(p)]
+    v = laws.DRIVE_MS["primary"]
+    assert np.abs(lw.drive[sm.of(p)] - v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G)).max() < 1e-6
+    assert np.abs(z - t).max() > 10.0 * curves.FIT_TOL_M                      # (still cut)
+    lift = _measured_lift(net, sm, sol, "straight", "primary")
+    assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6 and lift.max() > 0.5 * laws.DRIVE_LIFT_G, lift.max()
 
 
 def test_a_bridge_over_a_road_clears_it_and_its_approaches_meet_the_ground():
