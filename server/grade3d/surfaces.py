@@ -29,8 +29,8 @@ EASE_GRADE = (0.0080, 0.0070, 0.0060, 0.0050, 0.0044, 0.0035)
 
 
 def order(samples, chains):
-    """(paths,) each path's place in the order of the roads: the faster first, then the wider, then the longer."""
-    key = [(-float(np.max(c["v"], initial=0.0)), -float(np.max(c["lane"], initial=0.0)), -float(c["s"][-1]), p)
+    """(paths,) each path's place in the order of the roads: the faster (posted, whatever its corners) first, then the wider, then the longer."""
+    key = [(-float(np.max(c["kmh"], initial=0.0)), -float(np.max(c["lane"], initial=0.0)), -float(c["s"][-1]), p)
            for p, c in enumerate(chains)]
     out = np.zeros(len(chains), np.int64)
     out[[k[-1] for k in sorted(key)]] = np.arange(len(chains))

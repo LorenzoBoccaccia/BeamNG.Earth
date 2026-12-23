@@ -16,6 +16,7 @@ import os
 import re
 
 import numpy as np
+import cornerspeed
 import dmath
 import dnp
 
@@ -65,8 +66,6 @@ MAX_EDGE_M = 80.0           # long straight edges are split (the AI and the spaw
 TAPER_STEP_M = 1.0
 TAPER_TOL_M = 0.1
 WINDOW_M = 1100.0           # half size of the square around the player the graph covers
-CURVE_ACCEL = 2.0           # m/s^2: comfortable lateral acceleration, a driving target rather than a posted limit
-BRAKE_ACCEL = 2.5           # m/s^2: spread a tight bend's target back along its approaches
 NARROW_M = 5.5              # narrower two-way town streets need slower encounters with oncoming traffic (parked cars,
 NARROW_MS = 30.0 / 3.6      # doors); a narrow rural road keeps its limit (the Netherlands' 60 km/h country roads, ~5 m
                             # wide: the AI held 30 km/h on all of them, GitHub #451)
@@ -381,11 +380,11 @@ def _speed_profile(xy, width, oneway, limit=math.inf, urban=True):
         radius[bend] = la[bend] * lb[bend] * chord[bend] / (2 * cross[bend])
         reversal = (~bend) & ((a * b).sum(1) < 0)
         radius[reversal] = 0.0
-        v2[1:-1] = np.minimum(v2[1:-1], np.maximum(dnp.sq(10 / 3.6), CURVE_ACCEL * radius))
+        v2[1:-1] = np.minimum(v2[1:-1], cornerspeed.corner_speed2(radius))
     for j in range(1, len(xy)):
-        v2[j] = min(v2[j], v2[j - 1] + 2 * BRAKE_ACCEL * lengths[j - 1])
+        v2[j] = min(v2[j], v2[j - 1] + 2 * cornerspeed.BRAKE_ACCEL * lengths[j - 1])
     for j in range(len(xy) - 2, -1, -1):
-        v2[j] = min(v2[j], v2[j + 1] + 2 * BRAKE_ACCEL * lengths[j])
+        v2[j] = min(v2[j], v2[j + 1] + 2 * cornerspeed.BRAKE_ACCEL * lengths[j])
     return np.sqrt(v2)
 
 

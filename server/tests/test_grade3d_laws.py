@@ -177,7 +177,7 @@ def test_a_road_on_the_ground_may_follow_its_terrain_s_own_curve_fitted_by_tau()
 def test_the_chain_is_what_the_solve_reads():
     net, sm, lw = _lay([_m("a", _line(0, 0, 200, 0))])
     ch = lw.chain(sm, 0)
-    assert set(ch) == {"s", "t", "w", "xy", "ds", "glim", "R", "drive", "lo", "tube", "land", "v", "step"}
+    assert set(ch) == {"s", "t", "w", "xy", "ds", "glim", "R", "drive", "lo", "tube", "land", "v", "kmh", "step"}
     assert len(ch["t"]) == len(ch["lo"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12
 
@@ -212,3 +212,12 @@ def test_a_car_park_entrance_ramp_holds_a_ramps_grades_and_a_landing_at_the_stre
     assert near.any() and far.any()
     assert (lw.grade[near] <= gsh.CAR_PARK_LANDING_GRADE).all() and np.allclose(lw.grade[far], 0.15)
     assert (lw.glim[:-1][near[:-1]] <= gsh.CAR_PARK_LANDING_GRADE).all()
+
+def test_a_street_ending_at_a_road_has_its_curve_at_the_speed_of_the_turn():
+    # (the map's corner is the real one, the user, 2026-12-23, #791; the road through keeps its own laws)
+    net, sm, lw = _lay([_m("st", _line(0, 0, 200, 0), cls="residential", kmh=50),
+                        _m("rd", _line(200, -200, 200, 200, 21), cls="secondary", kmh=50)])
+    st, rd = sm.of(_p(net, "st")), sm.of(_p(net, "rd"))
+    x = sm.xy[st, 0]
+    assert np.isclose(lw.R[st][np.argmax(x)], gsh.R_MIN_ROAD_M) and np.isclose(lw.R[st][np.argmin(x)], (50 / 3.6) ** 2)
+    assert np.allclose(lw.R[rd], (50 / 3.6) ** 2) and np.allclose(lw.v[rd], 50 / 3.6)

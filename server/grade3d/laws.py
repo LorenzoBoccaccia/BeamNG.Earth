@@ -4,6 +4,8 @@
 
 Per sample, the grading law of the member it lies on, which no answer goes past: the steepest grade and the tightest
 vertical curve of its class and speed (gradeshapes.max_grade, curve_radius: AASHTO's grades plus the game's, v^2 / a).
+A g is read at the lower of the speed the road is driven at and the one the map's corner there allows (cornerspeed): the
+vertical curve, the drive law and v alike.
 A major road is also driven over as the drivability measure reads it (drive): at its class's driving speed (DRIVE_MS,
 drivability's SPEED_MS) the vertical acceleration v^2 |z''| at most DRIVE_LIFT_G, a curve of radius v^2 / (DRIVE_LIFT_G g)
 (drive_radius; the solve holds it at every breakpoint of the height's curve, where z'' is largest: solve). The measure
@@ -47,6 +49,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import cornerspeed as _corner
 import grading as _grading
 import gradeshapes as _gsh
 import seatiles as _seatiles
@@ -78,8 +81,8 @@ class Laws:
     drive (the radius, m, its drive law reads a chord's change of grade at, drive_radius; 0: none), lo (the least height
     it may have, the sea's floor; -inf: none); tube (in a tunnel: its terrain is the hill over it, not its ground,
     solve._tube_line); land (on the ground and not stacked: where the road may follow its own terrain's curve); v (m/s, the
-    speed the g of a grade or a curve past its law is read at: its posted limit, its class's where none is posted, the user,
-    2026-12-23, #791)."""
+    speed the g of a grade or a curve past its law is read at: its posted limit, its class's where none is posted, no more
+    than the map's corner there allows, the user, 2026-12-23, #791)."""
     grade: np.ndarray
     R: np.ndarray
     kmh: np.ndarray
@@ -101,8 +104,31 @@ class Laws:
         tube = np.zeros(sl.stop - sl.start, bool) if self.tube is None else self.tube[sl]
         land = np.zeros(sl.stop - sl.start, bool) if self.land is None else self.land[sl]
         return dict(s=samples.s[sl], t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land, v=self.v[sl],
+                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land, v=self.v[sl], kmh=self.kmh[sl],
                     step=float(samples.h[p]))
+
+
+def corners(network, samples):
+    """(N,) m/s: what the map's corners let a road's sample be driven at (cornerspeed.caps; inf: a track, no bend near)."""
+    out = np.full(len(samples), np.inf)
+    net, ms = network.net, network.members
+    road = [i for i, m in enumerate(ms) if _network.family(m.kind) == "road" and not _network.on_foot(m) and i in network.at]
+    k = {i: n for n, i in enumerate(road)}
+    joins = [(k[a], sa, k[b], sb) for a, sa, b, sb in network.joins if a in k and b in k]
+    for path in network.paths:          # (a path's own members, end to end: network.joins has only the others)
+        pairs = list(zip(path.parts, path.parts[1:])) + ([(path.parts[-1], path.parts[0])] if path.closed else [])
+        joins += [(k[a], float(net.L[a]) if fa else 0.0, k[b], 0.0 if fb else float(net.L[b]))
+                  for (a, fa), (b, fb) in pairs if a in k and b in k]
+    cap = _corner.caps([net.lines[i] for i in road], [ms[i].half for i in road], joins)
+    for p, path in enumerate(network.paths):
+        sl = samples.of(p)
+        s, mem = samples.s[sl], samples.member[sl]
+        for (i, forward), start in zip(path.parts, path.start):
+            on = np.flatnonzero(mem == i)
+            if i in k and len(on):
+                local = s[on] - float(start)
+                out[sl.start + on] = cap(k[i], local if forward else float(net.L[i]) - local)
+    return out
 
 
 def road_length_near(network, xy, r=URBAN_R_M):
@@ -345,6 +371,11 @@ def lay(network, samples, ground, shore=None):
         # (the class's grade of a segment across a joint of two members, the joint inside it: the steeper of either; its
         # terrain's own, where the road is on land, is read off the fitted curve tau, solve._grade_limit)
         glim[sl.start:sl.stop - 1] = np.maximum(grade[sl][:-1], grade[sl][1:])
+    corner = corners(network, samples)
+    v = np.minimum(v, corner)
+    slow = np.isfinite(corner)
+    R[slow] = np.minimum(R[slow], np.maximum(_gsh.R_MIN_ROAD_M, corner[slow] ** 2 / _gsh.A_VERT))
+    drive[slow] = np.minimum(drive[slow], corner[slow] ** 2 / (DRIVE_LIFT_G * DRIVE_G))
     landings(network, samples, grade, glim)
     # (a road on the ground crossed by a deck or a railway keeps its ground; the structure takes the clearance, #487)
     keep, free = yields(network, samples, grade, R)
