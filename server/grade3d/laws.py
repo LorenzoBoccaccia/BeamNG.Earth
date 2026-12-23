@@ -77,7 +77,9 @@ class Laws:
     costs; 0: nothing), glim (the class's grade allowed from it to the next sample of its path; 0 at a path's last);
     drive (the radius, m, its drive law reads a chord's change of grade at, drive_radius; 0: none), lo (the least height
     it may have, the sea's floor; -inf: none); tube (in a tunnel: its terrain is the hill over it, not its ground,
-    solve._tube_line); land (on the ground and not stacked: where the road may follow its own terrain's curve)."""
+    solve._tube_line); land (on the ground and not stacked: where the road may follow its own terrain's curve); v (m/s, the
+    speed the g of a grade or a curve past its law is read at: its posted limit, its class's where none is posted, the user,
+    2026-12-23, #791)."""
     grade: np.ndarray
     R: np.ndarray
     kmh: np.ndarray
@@ -89,6 +91,7 @@ class Laws:
     lo: np.ndarray
     tube: np.ndarray = None
     land: np.ndarray = None
+    v: np.ndarray = None
 
     def chain(self, samples, p):
         """Path p's law as the solve reads it: s (its samples' arc lengths), t, w, xy (its samples' places), ds (m between
@@ -98,7 +101,7 @@ class Laws:
         tube = np.zeros(sl.stop - sl.start, bool) if self.tube is None else self.tube[sl]
         land = np.zeros(sl.stop - sl.start, bool) if self.land is None else self.land[sl]
         return dict(s=samples.s[sl], t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land,
+                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land, v=self.v[sl],
                     step=float(samples.h[p]))
 
 
@@ -317,7 +320,7 @@ def lay(network, samples, ground, shore=None):
     urban = np.zeros(N, bool)
     grade, R, kmh, drive = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
     t = np.asarray(ground, np.float64).copy()
-    w, wall, glim = np.zeros(N), np.zeros(N), np.zeros(N)
+    v, w, wall, glim = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
     kind = np.array([m.kind for m in network.members], dtype=object)
     half = np.array([float(m.half) for m in network.members])
     for p in cities(network):           # (a track's city: where each of its samples is)
@@ -329,6 +332,7 @@ def lay(network, samples, ground, shore=None):
         key = list(zip(samples.member[sl].tolist(), urban[sl].tolist()))
         law = {k: law_of(network.members[k[0]], k[1]) for k in set(key)}
         grade[sl], R[sl], kmh[sl], drive[sl] = (np.array([law[k][j] for k in key]) for j in range(4))
+        v[sl] = kmh[sl] / 3.6
         mem = samples.member[sl]
         ds = np.diff(samples.s[sl])
         span = np.r_[ds, 0.0] / 2 + np.r_[0.0, ds] / 2 if len(ds) else np.ones(1)   # (m of the path each sample stands for)
@@ -352,7 +356,7 @@ def lay(network, samples, ground, shore=None):
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
     dry &= np.zeros(N, bool) if shore is None else np.asarray(shore, bool)
     lo[dry] = np.minimum(t[dry], _seatiles.SEA_E + _grading.UNDER_SEA_M)
-    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel", earth)
+    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel", earth, v)
 
 
 def summary(laws):

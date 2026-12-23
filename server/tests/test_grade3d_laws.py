@@ -177,7 +177,7 @@ def test_a_road_on_the_ground_may_follow_its_terrain_s_own_curve_fitted_by_tau()
 def test_the_chain_is_what_the_solve_reads():
     net, sm, lw = _lay([_m("a", _line(0, 0, 200, 0))])
     ch = lw.chain(sm, 0)
-    assert set(ch) == {"s", "t", "w", "xy", "ds", "glim", "R", "drive", "lo", "tube", "land", "step"}
+    assert set(ch) == {"s", "t", "w", "xy", "ds", "glim", "R", "drive", "lo", "tube", "land", "v", "step"}
     assert len(ch["t"]) == len(ch["lo"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12
 
