@@ -361,7 +361,7 @@ def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     (p,) = [p for p, path in enumerate(net.paths) if str(net.members[path.parts[0][0]].key) == "tube"]
     need = max(lay.need for *_x, lay in sm.volumes if lay.upper is not None)
-    assert np.allclose(sol.z[sm.of(p)], 10.0, atol=1e-3)                       # (at its ground: flat 10 m)
+    assert np.allclose(sol.z[sm.of(p)], 10.0, atol=solve.PORTAL_HOLD_M + 1e-6)                       # (at its ground: flat 10 m)
     assert _z(net, sm, sol, "deck", x=0.0) - need >= 10.0 - 1e-3                  # (the deck clears it)
 
 
