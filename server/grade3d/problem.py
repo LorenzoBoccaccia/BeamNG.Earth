@@ -23,7 +23,8 @@ and the clearances), every coupling a constraint.
   its samples are too close for one.
 
 Each chain carries its height's curve (curves.Curve, from curves.knots_of) and tau, the curve's control heights that
-fit its terrain (curves.fit): what the solve is made of."""
+fit its terrain (curves.fit): what the solve is made of; and ref, what a height that costs no earthwork is measured from
+(reference, #941)."""
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -42,7 +43,7 @@ MERGE_DEG = 30.0          # a join whose end meets the other's line this near st
 
 @dataclass
 class Problem:
-    """chains: [dict] one per path (laws.chain, and curve, tau, ground, starts); couplings: [(chain a, sample i, chain b,
+    """chains: [dict] one per path (laws.chain, and curve, tau, ref, ground, starts); couplings: [(chain a, sample i, chain b,
     sample j, kind, value)], kind "eq" (z_a = z_b), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
     value times b's: a road going on into another); why: [(what, index)] one per coupling: ("join", k) of
     samples.joins, ("clear", k) of samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b;
@@ -183,6 +184,60 @@ def name(network, path):
     return "; ".join(out)
 
 
+def reference(samples, chains):
+    """Each chain's "ref", its curve's control heights that a height costing no earthwork is measured from (solve's
+    TIE_FREE, #941): tau where a control carries earthwork; elsewhere the curve through
+    - a road on the ground: its terrain, always (AGENTS.md 3), an approach that may rise at no cost (laws.yields) too;
+    - a deck or a tunnel: the line between its landings, the places the structures the map joins together meet the ground:
+      over all of them at once the heights of least squared grade with the ground at its terrain, so a straight line
+      between two landings and level past the last one. tau there goes on at the slope of the road's last metres on the
+      ground: 72 m up at the Nanpu Bridge;
+    - structures that land nowhere: tau, their own terrain's curve."""
+    import scipy.sparse as sp
+    from scipy.sparse.csgraph import connected_components
+    from scipy.sparse.linalg import spsolve
+    from . import curves
+    for ch in chains:
+        ch["ref"] = ch["tau"]
+    off = np.asarray(samples.off, np.int64)
+    n = int(off[-1])
+    built = ~np.concatenate([ch["ground"] for ch in chains]) if chains else np.zeros(0, bool)
+    if not built.any():
+        return
+    s = np.concatenate([np.asarray(ch["s"], np.float64) for ch in chains])
+    t = np.concatenate([np.asarray(ch["t"], np.float64) for ch in chains])
+    last = np.zeros(n, bool)
+    last[off[1:] - 1] = True
+    i = np.flatnonzero(~last)
+    ds = s[i + 1] - s[i]
+    ja, jb = (np.array([off[p] + k % (off[p + 1] - off[p]) for p, k in ends], np.int64) for ends in
+              ([(j[0], j[1]) for j in samples.joins], [(j[2], j[3]) for j in samples.joins]))
+    # (one place: a join's two samples, two samples of a path at one station)
+    same = ds <= 1e-6
+    one = np.r_[ja, i[same]], np.r_[jb, i[same] + 1]
+    m, at = connected_components(sp.coo_matrix((np.ones(len(one[0])), one), shape=(n, n)), directed=False)
+    a, b, g = at[i[~same]], at[i[~same] + 1], 1.0 / ds[~same]
+    grid = sp.coo_matrix((np.r_[g, g, -g, -g], (np.r_[a, b, a, b], np.r_[a, b, b, a])), shape=(m, m)).tocsr()
+    lands = np.bincount(at[~built], minlength=m)
+    y = np.bincount(at[~built], t[~built], minlength=m) / np.maximum(lands, 1)
+    _k, piece = connected_components(grid, directed=False)
+    landed = np.isin(piece, piece[lands > 0])
+    free = np.flatnonzero((lands == 0) & landed)
+    if len(free):
+        held = np.flatnonzero(lands > 0)
+        rows = grid[free]
+        y[free] = spsolve(rows[:, free].tocsc(), -(rows[:, held] @ y[held]))
+    y = np.where(built, y[at], t)
+    for p, ch in enumerate(chains):
+        k = slice(int(off[p]), int(off[p + 1]))
+        w = np.asarray(ch["w"], np.float64)
+        if (w > 0).all() or not landed[at[k]].all():
+            continue
+        ref = curves.fit_all([ch["curve"]], [ch["s"]], [y[k]], smooth=TAU_SMOOTH)[0]
+        costs = np.asarray(curves.basis(ch["curve"], ch["s"]).T @ w).ravel() > 0
+        ch["ref"] = np.where(costs, ch["tau"], ref)
+
+
 def pose(network, samples, laws):
     """The Problem of the network (step 1) on its samples (step 3) at its laws (step 5)."""
     import re
@@ -218,6 +273,7 @@ def pose(network, samples, laws):
                           [ch["t"][o] for ch, o in zip(chains, on)], smooth=TAU_SMOOTH)
     for ch, tau in zip(chains, taus):
         ch["tau"] = tau
+    reference(samples, chains)
     pr = Problem(chains, names=[name(network, path) for path in network.paths])
 
     def add(c, why):
