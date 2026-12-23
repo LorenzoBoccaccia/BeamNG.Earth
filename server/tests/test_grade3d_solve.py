@@ -232,7 +232,7 @@ def _chain(t, xy, R, glim, w, ground=True):
     s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
     curve = curves.Curve([0.0, float(s_[-1])]) if s_[-1] > 0 else curves.Curve([0.0, 0.0])
     t = np.asarray(t, np.float64)
-    return dict(s=s_, t=t, w=np.full(len(t), float(w)), xy=xy, R=np.full(len(t), float(R)), drive=np.zeros(len(t)),
+    return dict(s=s_, t=t, w=np.full(len(t), float(w)), xy=xy, R=np.full(len(t), float(R)), drive=np.zeros(len(t)), v=np.full(len(t), 10.0),
                 ds=np.diff(s_), glim=np.full(len(t) - 1, float(glim)), lo=np.full(len(t), -np.inf),
                 tube=np.zeros(len(t), bool), ground=np.full(len(t), ground), starts=np.zeros(0), mouths=np.zeros(0), step=10.0,
                 curve=curve, **dict.fromkeys(("tau", "ref"), curves.fit(curve, s_, t)))
