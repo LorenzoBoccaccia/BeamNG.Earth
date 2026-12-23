@@ -4,9 +4,11 @@
 
 Per sample, the grading law of the member it lies on, which no answer goes past: the steepest grade and the tightest
 vertical curve of its class and speed (gradeshapes.max_grade, curve_radius: AASHTO's grades plus the game's, v^2 / a).
-A major road is also driven over as the drivability measure reads it (drive): at its class's driving speed (DRIVE_MS,
-drivability's SPEED_MS) the vertical acceleration v^2 |z''| at most DRIVE_LIFT_G, a curve of radius v^2 / (DRIVE_LIFT_G g)
-(drive_radius; the solve holds it at every breakpoint of the height's curve, where z'' is largest: solve). The measure
+A major road is also driven over as the drivability measure reads it (drive): at its design speed, the lowest of its
+class's (DRIVE_MS, drivability's SPEED_MS), its signed limit and what its plan curve allows (design_speed, #374, #715):
+the vertical acceleration v^2 |z''| at most DRIVE_LIFT_G, a curve of radius v^2 / (DRIVE_LIFT_G g)
+(drive_radius: the straight's class speed; lay: each sample's design speed; the solve holds it at every breakpoint of
+the height's curve, where z'' is largest: solve). The measure
 reads a chord of DRIVE_CHORD_M = C (drivability's LIFT_HALF) either side of a point, so its second difference is at most
 the largest z'' of the chord. Each member keeps
 its own along a path of several: a link going on into its motorway is a link up to where it joins it (Pregerson's HOV
@@ -75,7 +77,7 @@ class Laws:
     """Per sample (N,): urban (a track's sample in a city, cities; False for roads); by the member it lies on (and its
     city): grade (its steepest), R (its vertical curve's least radius, m), kmh; t (its terrain), w (what a metre off it
     costs; 0: nothing), glim (the class's grade allowed from it to the next sample of its path; 0 at a path's last);
-    drive (the radius, m, its drive law reads a chord's change of grade at, drive_radius; 0: none), lo (the least height
+    drive (the radius, m, its drive law reads a chord's change of grade at, design_speed; 0: none), lo (the least height
     it may have, the sea's floor; -inf: none); tube (in a tunnel: its terrain is the hill over it, not its ground,
     solve._tube_line); land (on the ground and not stacked: where the road may follow its own terrain's curve)."""
     grade: np.ndarray
@@ -194,6 +196,66 @@ def drive_radius(m):
     if v is None:
         return None
     return v * v / (DRIVE_LIFT_G * DRIVE_G)
+
+
+def plan_radius(xy, s, chord=None):
+    """m: radius of the circle through the plan points at s - C, s and s + C (C = chord, DRIVE_CHORD_M: the drive
+    chord), at each arc length s along the plan line xy ((k, 2), in order); inf on a straight. Where the chord would
+    leave the line at either end, the nearest chord that fits inside it is read (the design speed of a road on a bend
+    does not jump to the class's at the line's end: the 35 m bend's end reads 35 m, not inf)."""
+    C = DRIVE_CHORD_M if chord is None else float(chord)
+    xy = np.asarray(xy, np.float64)
+    s = np.atleast_1d(np.asarray(s, np.float64))
+    if len(xy) < 2:
+        return np.full(len(s), np.inf)
+    t = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+    L = float(t[-1])
+    q = np.clip(s, min(C, L / 2.0), max(L - C, L / 2.0)) if L > 0 else np.zeros(len(s))
+
+    def at(u):
+        return np.c_[np.interp(u, t, xy[:, 0]), np.interp(u, t, xy[:, 1])]
+
+    p0, p1, p2 = at(q - C), at(q), at(q + C)
+    a = np.hypot(*(p1 - p0).T)
+    b = np.hypot(*(p2 - p1).T)
+    c = np.hypot(*(p2 - p0).T)
+    cross = np.abs((p1[:, 0] - p0[:, 0]) * (p2[:, 1] - p0[:, 1])
+                   - (p1[:, 1] - p0[:, 1]) * (p2[:, 0] - p0[:, 0]))
+    out = np.full(len(s), np.inf)
+    ok = cross > 1e-12
+    out[ok] = a[ok] * b[ok] * c[ok] / (2.0 * cross[ok])
+    return out
+
+
+def design_speed(m, xy, s):
+    """m/s member m is driven at at arc lengths s along its path's plan line xy ((k, 2)): the lowest of its class's
+    speed (DRIVE_MS, a link as its road), its signed maxspeed (m.kmh) and what its plan curve allows there,
+    sqrt(DRIVE_LIFT_G DRIVE_G R_plan) (plan_radius); None for a member with no class speed here (a street, a track).
+    The solve's drive law (lay) and the drivability measure read it alike (#374, #715)."""
+    if _network.family(m.kind) != "road":
+        return None
+    v = DRIVE_MS.get(str(m.cls or "").replace("_link", ""))
+    if v is None:
+        return None
+    s = np.atleast_1d(np.asarray(s, np.float64))
+    out = np.minimum(float(v), np.sqrt(DRIVE_LIFT_G * DRIVE_G * plan_radius(xy, s)))
+    kmh = getattr(m, "kmh", None)
+    if kmh:
+        out = np.minimum(out, float(kmh) / 3.6)
+    return out
+
+
+def path_line(network, p):
+    """(k, 2) plan points of path p in its order: its members' lines (net.lines, a backward member's reversed)."""
+    out = []
+    for i, forward in network.paths[p].parts:
+        line = np.asarray(network.net.lines[i], np.float64)[:, :2]
+        if not forward:
+            line = line[::-1]
+        if out and len(line) and np.hypot(*(line[0] - out[-1][-1])) <= 1e-9:
+            line = line[1:]
+        out.append(line)
+    return np.concatenate(out) if out else np.zeros((0, 2))
 
 
 def law_of(m, urban=False):
@@ -328,8 +390,15 @@ def lay(network, samples, ground, shore=None):
         sl = samples.of(p)
         key = list(zip(samples.member[sl].tolist(), urban[sl].tolist()))
         law = {k: law_of(network.members[k[0]], k[1]) for k in set(key)}
-        grade[sl], R[sl], kmh[sl], drive[sl] = (np.array([law[k][j] for k in key]) for j in range(4))
-        mem = samples.member[sl]
+        grade[sl], R[sl], kmh[sl] = (np.array([law[k][j] for k in key]) for j in range(3))
+        mem, ss = samples.member[sl], samples.s[sl]
+        xy = path_line(network, p)
+        dv = drive[sl]
+        for k in set(mem.tolist()):
+            v = design_speed(network.members[k], xy, ss)
+            if v is not None:
+                i = np.flatnonzero(mem == k)
+                dv[i] = v[i] * v[i] / (DRIVE_LIFT_G * DRIVE_G)
         ds = np.diff(samples.s[sl])
         span = np.r_[ds, 0.0] / 2 + np.r_[0.0, ds] / 2 if len(ds) else np.ones(1)   # (m of the path each sample stands for)
         on = earth[sl]
