@@ -14,7 +14,9 @@ def _bend(R, deg, n):
 @pytest.mark.parametrize("R,deg", [(20.0, 170.0), (100.0, 90.0), (300.0, 60.0)])
 def test_a_bend_is_the_same_however_many_vertices_draw_it(R, deg):
     for n in (12, 40):
-        assert cs.radii(_bend(R, deg, n), 3.0)[1].min() == pytest.approx(R, rel=0.1)
+        line = _bend(R, deg, n)
+        ((_at, r),) = cs.radii([line], [(0.0, float(np.hypot(*np.diff(line, axis=0).T).sum()))], [6.0])
+        assert r.min() == pytest.approx(R, rel=0.1)
 
 
 def test_a_vertex_a_few_degrees_off_straight_is_no_bend():

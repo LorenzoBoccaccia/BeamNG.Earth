@@ -21,7 +21,6 @@ CURVE_ACCEL = 2.0           # m/s^2: comfortable lateral acceleration (AASHTO's 
 BRAKE_ACCEL = 2.5           # m/s^2: a comfortable stop, a bend's speed spread back along its approaches
 MIN_MS = 10 / 3.6           # m/s: a car creeping round the tightest corner
 TOP_MS = 36.0               # m/s: the fastest a road is read at (a motorway's, drivability.SPEED_MS)
-REACH_M = TOP_MS * TOP_MS / (2 * BRAKE_ACCEL)       # m along the road a corner can slow a car from
 STEP_M = 2.0                # m between the places along a road its radius is read at
 END_M = 0.6                 # m: a join this near a line's end is at it
 HEAD_M = 8.0                # m of a line its heading at a join is read over
@@ -32,35 +31,45 @@ def corner_speed2(radius):
     return np.maximum(dnp.sq(MIN_MS), CURVE_ACCEL * np.asarray(radius, np.float64))
 
 
-def radii(xy, half):
-    """(arc (n,), radius (n,)): the stations read along the polyline xy (its vertices, and every STEP_M) and the radius (m)
-    a car drives at each on a road 2 half wide; inf where the line does not cut across it, or ends first."""
-    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-    at = np.unique(np.r_[s, np.arange(0.0, s[-1], STEP_M)])
-    w = 2.0 * half
-    r = np.full(len(at), np.inf)
-    if len(xy) < 3:
-        return at, r
+def _longest(w):
+    """m: half the chord across a road w wide of a bend taken at TOP_MS."""
+    return np.sqrt(2.0 * TOP_MS * TOP_MS / CURVE_ACCEL * w) + 1.0
 
-    def on(q):
-        return np.stack([dnp.interp(q.ravel(), s, xy[:, k]).reshape(q.shape) for k in (0, 1)], axis=-1)
-    here = on(at)
-    todo = np.arange(len(at))
-    most = np.sqrt(2.0 * TOP_MS * TOP_MS / CURVE_ACCEL * w)         # (the chord of a bend taken at the top speed)
-    for L in np.arange(1.0, most + 1.0, 1.0):
-        todo = todo[(at[todo] >= L) & (at[todo] <= s[-1] - L)]
+
+def radii(lines, spans, width):
+    """[(arc (n,), radius (n,))] of each polyline (k, 2): the stations of its span (from, to: arc lengths m), its vertices
+    there and every STEP_M, and the radius (m) a car drives at each on a road width (m) wide; inf where the line does not
+    cut across it, or ends first. Read together: one pass over the chord's lengths for them all."""
+    S = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(x, axis=0).T))] for x in lines]
+    at = [np.unique(np.r_[a, s[(s > a) & (s < b)], np.arange(a, b, STEP_M), b]) for s, (a, b) in zip(S, spans)]
+    n = [len(x) for x in at]
+    if not n:
+        return []
+    # (the lines end to end on one arc, 1 m between them: a chord stays on its own line)
+    off = np.r_[0.0, np.cumsum([s[-1] + 1.0 for s in S])]
+    s, xy = np.concatenate([a + o for a, o in zip(S, off)]), np.concatenate(lines)
+    q = np.concatenate([a + o for a, o in zip(at, off)])
+    lo, hi, w = (np.repeat(v, n) for v in (off[:-1], off[1:] - 1.0, np.asarray(width, np.float64)))
+    r, most = np.full(len(q), np.inf), np.minimum(np.minimum(q - lo, hi - q), _longest(w))
+
+    def on(v):
+        return dnp.interp(v, s, xy[:, 0]), dnp.interp(v, s, xy[:, 1])
+    x, y = on(q)
+    todo, L = np.arange(len(q)), 0.0
+    while True:
+        L += 1.0
+        todo = todo[most[todo] >= L]
         if not len(todo):
             break
-        a, b = on(at[todo] - L), on(at[todo] + L)
-        chord = b - a
-        c = dnp.hypot(chord[:, 0], chord[:, 1])
-        off = here[todo] - a
-        d = np.where(c > 1e-6, np.abs(chord[:, 0] * off[:, 1] - chord[:, 1] * off[:, 0]) / np.maximum(c, 1e-6),
-                     dnp.hypot(off[:, 0], off[:, 1]))
-        cut = d >= w
+        (ax, ay), (bx, by) = on(q[todo] - L), on(q[todo] + L)
+        cx, cy, ox, oy = bx - ax, by - ay, x[todo] - ax, y[todo] - ay
+        c = dnp.hypot(cx, cy)
+        d = np.where(c > 1e-6, np.abs(cx * oy - cy * ox) / np.maximum(c, 1e-6), dnp.hypot(ox, oy))
+        cut = d >= w[todo]
         r[todo[cut]] = (dnp.sq(c[cut] / 2.0) + dnp.sq(d[cut])) / (2.0 * d[cut])
         todo = todo[~cut]
-    return at, r
+    k = np.cumsum(n)[:-1]
+    return list(zip(at, np.split(r, k)))
 
 
 def _clean(xy):
@@ -80,70 +89,96 @@ class caps:
         for i, si, j, sj in joins:
             self.joins.setdefault(i, []).append((float(si), j, float(sj)))
             self.joins.setdefault(j, []).append((float(sj), i, float(si)))
-        self.made = {}
+        self.next = {(i, end): self._goes(i, end) for i in range(len(self.xy)) if len(self.xy[i]) > 1 for end in (0, 1)}
+        self._read()
 
     def _at(self, i, s):
         return np.array([dnp.interp(s, self.s[i], self.xy[i][:, k]) for k in (0, 1)], np.float64).reshape(2)
 
-    def _onward(self, i, end):
-        """The points a car goes on over past line i's end (0 its start, 1 its end), REACH_M of them at most."""
-        # (two roads' lines can stand a metre or two apart where they meet, each on its own lanes: the next is read along
-        # its own line, moved to go on from this one's end)
-        out, left, fwd, moved = [], REACH_M, bool(end), np.zeros(2)
-        while left > 0:
-            L = float(self.s[i][-1])
-            e = L if fwd else 0.0
-            here = self._at(i, e)
-            back = here - self._at(i, max(e - HEAD_M, 0.0) if fwd else min(e + HEAD_M, L))
-            best = None
-            for si, j, sj in self.joins.get(i, ()):
-                if abs(si - e) > END_M or len(self.xy[j]) < 2:
+    def _goes(self, i, end):
+        """(j, arc length on j, whether along j's own direction) of the road a car goes on into past line i's end (0 its
+        start, 1 its end): the way that turns least of those the map joins there; None: none. Each line's heading is read
+        along itself: two roads' lines can stand a metre or two apart where they meet, each on its own lanes."""
+        L = float(self.s[i][-1])
+        e = L if end else 0.0
+        back = self._at(i, e) - self._at(i, max(e - HEAD_M, 0.0) if end else min(e + HEAD_M, L))
+        best = None
+        for si, j, sj in self.joins.get(i, ()):
+            if abs(si - e) > END_M or len(self.xy[j]) < 2:
+                continue
+            Lj = float(self.s[j][-1])
+            for go, room in ((True, Lj - sj), (False, sj)):
+                if room <= END_M:
                     continue
-                Lj = float(self.s[j][-1])
-                for go, room in ((True, Lj - sj), (False, sj)):
-                    if room <= END_M or (j == i and go != fwd):
-                        continue
-                    d = self._at(j, min(sj + HEAD_M, Lj) if go else max(sj - HEAD_M, 0.0)) - self._at(j, sj)
-                    n = float(dnp.norm(d) * dnp.norm(back))
-                    key = (-float(dnp.dot(d, back)) / n if n > 0 else 1.0, j, not go)
-                    if best is None or key < best[0]:
-                        best = key, j, sj, go
-            if best is None:
-                break
-            _key, i, sj, fwd = best
-            moved = moved + here - self._at(i, sj)
-            s = self.s[i]
-            on = (s > sj + 1e-3) & (s - sj < left) if fwd else (s < sj - 1e-3) & (sj - s < left)
-            pts = self.xy[i][on] if fwd else self.xy[i][on][::-1]
-            room = (float(s[-1]) - sj) if fwd else sj
-            out.append(pts + moved)
+                d = self._at(j, min(sj + HEAD_M, Lj) if go else max(sj - HEAD_M, 0.0)) - self._at(j, sj)
+                n = float(dnp.norm(d) * dnp.norm(back))
+                key = (-float(dnp.dot(d, back)) / n if n > 0 else 1.0, j, not go)
+                if best is None or key < best[0]:
+                    best = key, (j, sj, go)
+        return best and best[1]
+
+    def _onward(self, i, end, left):
+        """The points a car goes on over past line i's end, left m of them at most, moved to go on from it."""
+        out, moved, at = [np.zeros((0, 2))], np.zeros(2), (i, end)
+        while left > 0 and self.next[at] is not None:
+            here = self._at(at[0], float(self.s[at[0]][-1]) if at[1] else 0.0)
+            j, sj, go = self.next[at]
+            moved = moved + here - self._at(j, sj)
+            s = self.s[j]
+            on = (s > sj + 1e-3) & (s - sj < left) if go else (s < sj - 1e-3) & (sj - s < left)
+            out.append((self.xy[j][on] if go else self.xy[j][on][::-1]) + moved)
+            room = (float(s[-1]) - sj) if go else sj
             if room >= left:
-                out.append(self._at(i, sj + left if fwd else sj - left)[None] + moved)
+                out.append(self._at(j, sj + left if go else sj - left)[None] + moved)
             left -= room
-        return np.concatenate(out) if out else np.zeros((0, 2))
+            at = (j, int(go))
+        return np.concatenate(out)
+
+    def _read(self):
+        """bends: each line's (arc, (m/s)^2 less and plus the braking along it from each bend on); past: {(line, end):
+        the (m/s)^2 the bends past that end allow at it}."""
+        ids = [i for i in range(len(self.xy)) if len(self.xy[i]) > 1]
+        lines, spans, starts = [], [], []
+        for i in ids:
+            far = float(_longest(2.0 * self.half[i])) + 1.0
+            before = self._onward(i, 0, far)[::-1]
+            lines.append(np.concatenate([before, self.xy[i], self._onward(i, 1, far)]))
+            zero = float(np.sum(dnp.hypot(*np.diff(lines[-1][:len(before) + 1], axis=0).T)))
+            # (a road's width past its ends too: the turn onto the next road is there as much as here)
+            end, w = zero + float(self.s[i][-1]), 2.0 * self.half[i]
+            starts.append(zero)
+            spans.append((max(zero - w, 0.0), min(end + w, float(np.sum(dnp.hypot(*np.diff(lines[-1], axis=0).T))))))
+        self.bends, k = {}, 2 * BRAKE_ACCEL
+        for i, zero, (arc, r) in zip(ids, starts, radii(lines, spans, [2.0 * self.half[i] for i in ids])):
+            on = np.isfinite(r)
+            arc, v2 = arc[on] - zero, corner_speed2(r[on])
+            # (the least, at each, of every bend's speed spread along the road: from those before it, from those after)
+            self.bends[i] = arc, np.r_[np.inf, np.minimum.accumulate(v2 - k * arc)], \
+                np.r_[np.minimum.accumulate((v2 + k * arc)[::-1])[::-1], np.inf]
+        # (past an end: the bends of the road it goes on into, ahead of where it joins it, and those past that one's end)
+        self.past, step = {}, {}
+        for at, to in self.next.items():
+            self.past[at] = np.inf
+            if to is not None:
+                j, sj, go = to
+                arc, up, down = self.bends[j]
+                self.past[at] = down[np.searchsorted(arc, sj - 1e-6, "left")] - k * sj if go else \
+                    up[np.searchsorted(arc, sj + 1e-6, "right")] + k * sj
+                step[at] = (j, int(go)), k * ((float(self.s[j][-1]) - sj) if go else sj)
+        more = True
+        while more:
+            more = False
+            for at, (to, rise) in step.items():
+                v2 = self.past[to] + rise
+                if v2 < self.past[at] - 1e-9:
+                    self.past[at], more = v2, True
 
     def __call__(self, i, s):
-        got = self.made.get(i)
-        if got is None:
-            line = self.xy[i]
-            if len(line) < 2:
-                return np.full(len(s), np.inf)
-            before, after = self._onward(i, 0)[::-1], self._onward(i, 1)
-            xy = np.concatenate([before, line, after])
-            zero = len(before)
-            keep = np.r_[True, dnp.hypot(*np.diff(xy, axis=0).T) > 1e-3]
-            zero = int(keep[:zero + 1].sum()) - 1
-            xy = xy[keep]
-            arc, r = radii(xy, self.half[i])
-            zero = float(np.sum(dnp.hypot(*np.diff(xy[:zero + 1], axis=0).T))) if zero else 0.0
-            bend = np.isfinite(r)
-            arc, v2 = arc[bend] - zero, corner_speed2(r[bend])
-            # (the least, at each, of every bend's speed spread along the road: from those before it, from those after)
-            up = np.minimum.accumulate(v2 - 2 * BRAKE_ACCEL * arc)
-            down = np.minimum.accumulate((v2 + 2 * BRAKE_ACCEL * arc)[::-1])[::-1]
-            got = self.made[i] = arc, np.r_[np.inf, up], np.r_[down, np.inf]
-        arc, up, down = got
         s = np.asarray(s, np.float64)
-        v2 = np.minimum(up[np.searchsorted(arc, s + 1e-6, "right")] + 2 * BRAKE_ACCEL * s,
-                        down[np.searchsorted(arc, s - 1e-6, "left")] - 2 * BRAKE_ACCEL * s)
+        if i not in self.bends:
+            return np.full(len(s), np.inf)
+        arc, up, down = self.bends[i]
+        k = 2 * BRAKE_ACCEL
+        v2 = np.minimum(up[np.searchsorted(arc, s + 1e-6, "right")] + k * s, down[np.searchsorted(arc, s - 1e-6, "left")] - k * s)
+        v2 = np.minimum(v2, np.minimum(self.past[i, 0] + k * s, self.past[i, 1] + k * (float(self.s[i][-1]) - s)))
         return np.sqrt(np.maximum(v2, 0.0))
