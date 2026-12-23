@@ -89,6 +89,7 @@ class Laws:
     lo: np.ndarray
     tube: np.ndarray = None
     land: np.ndarray = None
+    v: np.ndarray = None
 
     def chain(self, samples, p):
         """Path p's law as the solve reads it: s (its samples' arc lengths), t, w, xy (its samples' places), ds (m between
@@ -98,7 +99,7 @@ class Laws:
         tube = np.zeros(sl.stop - sl.start, bool) if self.tube is None else self.tube[sl]
         land = np.zeros(sl.stop - sl.start, bool) if self.land is None else self.land[sl]
         return dict(s=samples.s[sl], t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land,
+                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land, v=self.v[sl],
                     step=float(samples.h[p]))
 
 
@@ -194,6 +195,54 @@ def drive_radius(m):
     if v is None:
         return None
     return v * v / (DRIVE_LIFT_G * DRIVE_G)
+
+
+def plan_radius(xy, s, chord=None):
+    """m: radius of the circle through the plan points at s - C, s and s + C (C = chord, DRIVE_CHORD_M: the drive
+    chord), at each arc length s along the plan line xy ((k, 2), in order); inf on a straight. Where the chord would
+    leave the line at either end, the nearest chord that fits inside it is read."""
+    C = DRIVE_CHORD_M if chord is None else float(chord)
+    xy = np.asarray(xy, np.float64)
+    s = np.atleast_1d(np.asarray(s, np.float64))
+    if len(xy) < 2:
+        return np.full(len(s), np.inf)
+    t = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+    L = float(t[-1])
+    q = np.clip(s, min(C, L / 2.0), max(L - C, L / 2.0)) if L > 0 else np.zeros(len(s))
+
+    def at(u):
+        return np.c_[np.interp(u, t, xy[:, 0]), np.interp(u, t, xy[:, 1])]
+
+    p0, p1, p2 = at(q - C), at(q), at(q + C)
+    a = np.hypot(*(p1 - p0).T)
+    b = np.hypot(*(p2 - p1).T)
+    c = np.hypot(*(p2 - p0).T)
+    cross = np.abs((p1[:, 0] - p0[:, 0]) * (p2[:, 1] - p0[:, 1])
+                   - (p1[:, 1] - p0[:, 1]) * (p2[:, 0] - p0[:, 0]))
+    out = np.full(len(s), np.inf)
+    ok = cross > 1e-12
+    out[ok] = a[ok] * b[ok] * c[ok] / (2.0 * cross[ok])
+    return out
+
+
+def path_line(network, p):
+    """(k, 2) plan points of path p in its order: its members' lines (net.lines, a backward member's reversed)."""
+    out = []
+    for i, forward in network.paths[p].parts:
+        line = np.asarray(network.net.lines[i], np.float64)[:, :2]
+        if not forward:
+            line = line[::-1]
+        if out and len(line) and np.hypot(*(line[0] - out[-1][-1])) <= 1e-9:
+            line = line[1:]
+        out.append(line)
+    return np.concatenate(out) if out else np.zeros((0, 2))
+
+
+def driven(kmh, xy, s):
+    """(k,) m/s a road is driven at at the stations s of its plan line xy: its speed kmh (its posted limit, its class's
+    where none is posted), lowered to what its plan curve allows (DRIVE_LIFT_G across). What a metre past a law weighs
+    is read at it (solve._law_rows, #555): a fast road resists by itself."""
+    return np.minimum(np.asarray(kmh, np.float64) / 3.6, np.sqrt(DRIVE_LIFT_G * DRIVE_G * plan_radius(xy, s)))
 
 
 def law_of(m, urban=False):
@@ -317,7 +366,7 @@ def lay(network, samples, ground, shore=None):
     urban = np.zeros(N, bool)
     grade, R, kmh, drive = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
     t = np.asarray(ground, np.float64).copy()
-    w, wall, glim = np.zeros(N), np.zeros(N), np.zeros(N)
+    v, w, wall, glim = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
     kind = np.array([m.kind for m in network.members], dtype=object)
     half = np.array([float(m.half) for m in network.members])
     for p in cities(network):           # (a track's city: where each of its samples is)
@@ -329,6 +378,7 @@ def lay(network, samples, ground, shore=None):
         key = list(zip(samples.member[sl].tolist(), urban[sl].tolist()))
         law = {k: law_of(network.members[k[0]], k[1]) for k in set(key)}
         grade[sl], R[sl], kmh[sl], drive[sl] = (np.array([law[k][j] for k in key]) for j in range(4))
+        v[sl] = driven(kmh[sl], path_line(network, p), samples.s[sl])
         mem = samples.member[sl]
         ds = np.diff(samples.s[sl])
         span = np.r_[ds, 0.0] / 2 + np.r_[0.0, ds] / 2 if len(ds) else np.ones(1)   # (m of the path each sample stands for)
@@ -352,7 +402,7 @@ def lay(network, samples, ground, shore=None):
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
     dry &= np.zeros(N, bool) if shore is None else np.asarray(shore, bool)
     lo[dry] = np.minimum(t[dry], _seatiles.SEA_E + _grading.UNDER_SEA_M)
-    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel", earth)
+    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel", earth, v)
 
 
 def summary(laws):
