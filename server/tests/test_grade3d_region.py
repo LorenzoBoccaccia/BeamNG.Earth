@@ -331,13 +331,14 @@ def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_ma
     assert mapdata.MapData._planned(SimpleNamespace(plan_store_fn=None), "16/1/2", "roads", layer) is layer
 
 
-def test_a_block_with_no_answer_names_where_and_the_test_side_what():
+def test_a_block_with_no_answer_names_where_and_the_test_side_what(monkeypatch):
     # (#210: the server names the block and its place, no player waiting minutes for the search; the test and eval
     # side search what contradicts there: region.conflict, server/evals/block_conflict.py)
     import pytest
-    from grade3d import solve
+    from grade3d import problem, solve
     # (a level-2 deck, and a road under it at level 1 that turns and comes back over it at level 3 20 m on, in the
-    # middle of block (0, 0): two clearances that cannot both hold, as test_grade3d_solve's)
+    # middle of block (0, 0): its laws give way and the block says where (#555); then one of its clearances asked the
+    # other way up too, which no height holds)
     c = 750.0
     ms = [Member(("mid", "deck", "0"), _line(c - 300, c, c + 300, c, 10.0), "deck", "secondary", None, 2.0, 4.0, None,
                  None, lane=4.0),
@@ -345,6 +346,20 @@ def test_a_block_with_no_answer_names_where_and_the_test_side_what():
                  "secondary", None, 1.0, 4.0, None, None, lane=4.0),
           Member(("hi", "deck", "0"), _line(c + 10, c + 10, c + 10, c - 300, 10.0), "deck", "secondary", None, 3.0, 4.0,
                  None, None, lane=4.0)]
+    pl = _Planner(ms)
+    pl.region = (12, -3)
+    past = region.block(pl, 0, 0).diagnostics["past"]
+    assert past and all(q["g"] > 0 and "deck" in q["road"] for q in past), past
+    posed = region._posed
+
+    def contradicted(*a, **k):
+        *rest, pr = posed(*a, **k)
+        ge = next((q for q in pr.couplings if q[4] == "ge"), None)
+        if ge is None:
+            return (*rest, pr)
+        return (*rest, problem.Problem(pr.chains, list(pr.couplings) + [(*ge[2:4], *ge[:2], "ge", 5.0)],
+                                       list(pr.why) + [("clear", 10 ** 6)], pr.names))
+    monkeypatch.setattr(region, "_posed", contradicted)
     pl = _Planner(ms)
     pl.region = (12, -3)
     with pytest.raises(solve.NotSolved) as e:
@@ -355,4 +370,5 @@ def test_a_block_with_no_answer_names_where_and_the_test_side_what():
     assert "\n" not in msg
     named = "\n".join(region.conflict(pl, 0, 0))
     assert "clearance" in named and "mid" in named, named
+    monkeypatch.undo()
     assert region.conflict(_Planner(_city(-800, 800)), 0, 0) == []

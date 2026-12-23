@@ -225,7 +225,8 @@ def _solve_block(planner, bx, by):
     dk = decks.find(net, sm, pr, z, c0, c1) if used.any() else []
     mv = _moves(net, sm, pr, z, where(planner, bx, by)) if used.any() else {}
     diag = {"status": d.get("status"), "rows": d.get("rows"), "unknowns": d.get("unknowns"), "controls": d.get("controls"),
-            "members": len(ms), "samples": len(sm), "lp": d.get("lp")}
+            "members": len(ms), "samples": len(sm), "lp": d.get("lp"),
+            "past": d.get("past", [])}
     return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk, mv)
 
 
@@ -282,6 +283,11 @@ def block(planner, bx, by):
                         "%d decks; %s controls, %s unknowns; LP %s)", bx, by, planner.region, got.seconds,
                         dg.get("status"), dg.get("members"), dg.get("samples"), dg.get("rows"), len(got.decks),
                         dg.get("controls"), dg.get("unknowns"), dg.get("lp"))
+                if dg.get("past"):
+                    log.warning("grading: 3D block (%d, %d) of region %s: laws past their limit: %s", bx, by, planner.region,
+                                "; ".join("%s %.3f g, %.3f past, at (%.1f, %.1f) of [%s]" % (
+                                    q["law"], q["total"], q["g"], *q["at"], q["road"])
+                                          for q in dg["past"]))
                 if dg.get("members") and dg.get("status") != "Solved":
                     log.warning("grading: 3D block (%d, %d) of region %s: its core has no solved heights (%s)",
                                 bx, by, planner.region, dg)
@@ -404,7 +410,7 @@ def decks_at(planner, fid, pts):
     pts = np.asarray(pts, np.float64).reshape(-1, 2)
     if not len(pts):
         return []
-    need = blocks_round(pts)
+    need = sorted({b for q in pts for b in blocks_over(q, q)})
     out = []
     for bx, by in need:
         for f, a, b in block(planner, bx, by).decks:
@@ -448,14 +454,6 @@ def blocks_over(lo, hi):
     a = np.floor((np.asarray(lo) - RAMP_M) / BLOCK_M).astype(int)
     b = np.floor((np.asarray(hi) + RAMP_M) / BLOCK_M).astype(int)
     return [(x, y) for x in range(a[0], b[0] + 1) for y in range(a[1], b[1] + 1)]
-
-
-def blocks_round(pts):
-    """[(bx, by)] of the blocks whose core is within RAMP_M of any of the points pts (n, 2): every block a height or a
-    move there is blended from."""
-    pts = np.unique(np.floor(np.concatenate([np.asarray(pts, np.float64).reshape(-1, 2) + (sx * RAMP_M, sy * RAMP_M)
-                                             for sx in (-1, 1) for sy in (-1, 1)]) / BLOCK_M).astype(int), axis=0)
-    return [(int(x), int(y)) for x, y in pts]
 
 
 def cell_box(planner, home):
@@ -541,37 +539,26 @@ def deck_lines(xy, z, spans):
     return on
 
 
-def cell_prepare(planner, home):
-    """(net, pcs, need) of map cell home: its members' network, its pieces and the blocks their lines need; None where
-    it has no members or no pieces. Does not solve any block (the solve stage orders its blocks before solving)."""
-    import roads as _roads
-    lo, hi = cell_box(planner, home)
-    with _roads.map_only():
-        ms = members_in(planner, lo - CELL_PAD_M, hi + CELL_PAD_M)
-    if not ms:
-        return None
-    net = network.build(ms, _linenet.Network())
-    sm = samples.sample(net)
-    pcs = outputs.pieces_on_paths(net, sm, np.zeros(len(sm)))
-    if not pcs:
-        return None
-    allxy = np.concatenate([xy for _i, xy, _z, _p, _s in pcs])
-    return net, pcs, blocks_over(allxy.min(0), allxy.max(0))
-
-
-def cell_profiles(planner, home, prepared=None):
+def cell_profiles(planner, home):
     """{fid: [(xy, z, mode, narrow[, deck, on])]} of map cell home: its members' pieces, their heights the blocks'
     blended, and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the
     blocks make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along
     the piece), its narrow then the road's on the ground all along, and which of its points are on the deck (on (k,)
     bool, _on_decks of the blocks' decks: the one answer to where the solve made a deck of it). The members as the solve has them, the
-    map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there).
-    prepared: cell_prepare(planner, home) already made, not made again."""
-    if prepared is None:
-        prepared = cell_prepare(planner, home)
-    if prepared is None:
+    map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there)."""
+    import roads as _roads
+    lo, hi = cell_box(planner, home)
+    with _roads.map_only():
+        ms = members_in(planner, lo - CELL_PAD_M, hi + CELL_PAD_M)
+    if not ms:
         return {}
-    net, pcs, need = prepared
+    net = network.build(ms, _linenet.Network())
+    sm = samples.sample(net)
+    pcs = outputs.pieces_on_paths(net, sm, np.zeros(len(sm)))
+    if not pcs:
+        return {}
+    allxy = np.concatenate([xy for _i, xy, _z, _p, _s in pcs])
+    need = blocks_over(allxy.min(0), allxy.max(0))
     if len(need) > 1:           # (the blocks no cell has asked for yet, side by side: the kernel releases the GIL)
         from concurrent.futures import ThreadPoolExecutor
         import xproc

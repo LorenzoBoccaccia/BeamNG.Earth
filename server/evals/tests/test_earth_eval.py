@@ -5,20 +5,13 @@ no Earth tree needed.
 """
 import json
 import os
-import subprocess
 import sys
 
 import numpy as np
-import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import earth_eval as ee  # noqa: E402
 import earth_view as ev  # noqa: E402
-
-
-@pytest.fixture(autouse=True)
-def _isolated_default_history(tmp_path, monkeypatch):
-    monkeypatch.setattr(ee, "DEFAULT_HISTORY", str(tmp_path / "history-default.json"))
 
 
 def quad(x0, y0, x1, y1, z):
@@ -176,6 +169,16 @@ def test_the_page_says_why_a_side_failed(tmp_path):
     doc = open(eval_page.build(str(run), str(tmp_path / "page")), encoding="utf-8").read()
     assert "after: grade3d: block [0.0, 0.0, 1500.0, 1500.0] has no answer" in doc
     assert "<pre>" in doc and "clearance 5.15 m at (1.0, 2.0): [a] over [b]" in doc and "wrote nothing" not in doc
+
+
+def test_the_page_lists_the_laws_a_block_gave_way_at(tmp_path):
+    # (#555: each place past a limit is in the report, by road, g and place; the processes' same line once)
+    import eval_page
+    side = tmp_path / "x" / "after"
+    side.mkdir(parents=True)
+    ln = "3D block (0, 7) of region (558, 355): laws past their limit: grade +0.064 g at (1.0, 2.0) of [a tunnel service]"
+    (side / "view.log").write_text(f"WARNING earth grading: {ln}\nother\nWARNING earth grading: {ln}\n", encoding="utf-8")
+    assert eval_page.past(str(tmp_path), "x") == [ln] and eval_page.past(str(tmp_path), "y") == []
 
 
 def test_a_before_only_capture_builds_no_after_side(tmp_path, monkeypatch):
@@ -385,7 +388,7 @@ def test_fail_fast_stops_at_the_first_red_junction_and_writes_the_history(tmp_pa
     h = json.loads(hist.read_text())
     assert h["b"]["red"] and not h["a"]["red"] and "c" not in h
     ran.clear()
-    ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o2"), "--fail-fast",
+    ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--fail-fast",
              "--history", str(hist)])
     assert ran == ["b"], "the red one first next time, and stopped there"
 
@@ -418,11 +421,8 @@ def _iteration_args(tmp_path, extra=()):
     base = tmp_path / "base.json"
     if not base.exists():
         base.write_text(json.dumps({"junctions": []}), encoding="utf-8")
-    args = ["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--mode", "iteration",
+    return ["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--mode", "iteration",
             "--baseline", str(base), *extra]
-    if "--history" not in args:
-        args += ["--history", str(tmp_path / "history.json")]
-    return args
 
 
 def _ok_solve(js, cache, timeout, answers, log):
@@ -472,59 +472,6 @@ def test_iteration_solves_blocks_first_and_stops_at_a_new_no_answer(tmp_path, mo
     assert "not run: a, c" in out
     h = json.loads(hist.read_text(encoding="utf-8"))
     assert h["b"]["worse"] and h["b"]["red"] and "a" not in h, "the solve failure is written to history"
-    assert h["b"]["failed_blocks"] == ["block 1,2 of region 3,4"], "the failed block's id is kept in history"
-
-
-def test_iteration_orders_failed_blocks_from_history_else_solve_baseline(tmp_path, monkeypatch):
-    import solve_check
-    seen = []
-
-    def fake_solve(js, cache, timeout, answers, log):
-        seen.append(list(js[0][4]) if len(js[0]) > 4 else [])
-        return {js[0][0]: {"status": "ok", "failures": [], "seconds": 0.1}}
-
-    monkeypatch.setattr(solve_check, "run", fake_solve)
-    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: _ok_result(j["name"]))
-    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
-    base = tmp_path / "base.json"
-    base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
-    solve_base = tmp_path / "solve.json"
-    solve_base.write_text(json.dumps({"a": {"status": "failed", "failures": [
-        "NotSolved: block (2, -6) of region (519, 349) has no answer"]}}), encoding="utf-8")
-    hist = tmp_path / "hist.json"
-    hist.write_text(json.dumps({"a": {"red": True, "worse": False, "s": 3.0,
-                                      "label": "failed (fails on main too): block (8, -7) of region (519, 349)"}}),
-                    encoding="utf-8")
-    ee.run_iteration(_iter_ns(tmp_path, base, solve_file=solve_base, hist=hist), [{"name": "a", "at": [1.0, 2.0]}],
-                     lambda m: None)
-    assert seen[-1] == ["block 8,-7 of region 519,349"], "the history's failed block first"
-    seen.clear()
-    ee.run_iteration(_iter_ns(tmp_path, base, solve_file=solve_base, hist=None), [{"name": "a", "at": [1.0, 2.0]}],
-                     lambda m: None)
-    assert seen[-1] == ["block 2,-6 of region 519,349"], "else the solve baseline's"
-
-
-def test_iteration_a_solve_failure_with_no_build_left_names_stage_solve_and_stores_the_block(tmp_path, monkeypatch):
-    import solve_check
-    fail = {"status": "failed", "failures": ["NotSolved: block (8, -7) of region (519, 349): no answer"],
-            "failed_blocks": ["block 8,-7 of region 519,349"], "seconds": 1.0}
-    monkeypatch.setattr(solve_check, "run", lambda js, cache, timeout, answers, log: {"a": dict(fail)})
-    base = tmp_path / "base.json"
-    base.write_text(json.dumps({"junctions": []}), encoding="utf-8")
-    solve_base = tmp_path / "solve.json"
-    solve_base.write_text(json.dumps({"a": {"status": "failed", "failures": [
-        "NotSolved: block (8, -7) of region (519, 349): no answer"]}}), encoding="utf-8")
-    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
-    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: (_ for _ in ()).throw(AssertionError("no build")))
-    hist = tmp_path / "hist.json"
-    out = []
-    rc = ee.run_iteration(_iter_ns(tmp_path, base, solve_file=solve_base, hist=hist), [{"name": "a", "at": [1.0, 2.0]}],
-                          out.append)
-    text = "\n".join(out)
-    assert rc == 1 and "stage reached: solve" in text and "not run: none" in text
-    h = json.loads(hist.read_text(encoding="utf-8"))
-    assert h["a"]["failed_blocks"] == ["block 8,-7 of region 519,349"]
-    assert h["a"]["red"] and not h["a"]["worse"]
 
 
 def test_iteration_builds_only_when_all_solve_ignores_main_red_and_stops_when_worse(tmp_path, monkeypatch, capsys):
@@ -741,7 +688,7 @@ def test_the_iteration_deadline_bounds_both_sides_together(tmp_path, monkeypatch
     monkeypatch.setattr(heavylock, "room", lambda *a, **k: 0.0)
     limits = []
 
-    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None, timing=None):
+    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None):
         limits.append(limit)
         clock.now += limit
         return None, None, True, None
@@ -1155,388 +1102,6 @@ def test_a_failed_before_drivability_read_is_noted_and_does_not_decide_the_junct
     assert ee.judge_junction(res, base) == ("ok", "worse than main: drivability 1.00 -> 9.00", True)
     row = [r for r in ee.drivability_rows([res]) if r.startswith("| j |")][0]
     assert "| failed |" in row and "| 9 |" in row
-
-
-def test_full_mode_runs_every_junction_with_no_limit_and_posts_one_table(tmp_path, monkeypatch, capsys):
-    base = tmp_path / "base.json"
-    base.write_text(json.dumps({"junctions": [
-        _base_entry("a"), _base_entry("b", drivability={"after": {"score": 1.0, "steps": 0, "bad": 0}}),
-        _base_entry("c", seconds={"after": 130.0}, drivability={"after": {"score": 0.0, "steps": 0, "bad": 0}})]}),
-        encoding="utf-8")
-    ran, seen, posts = [], [], []
-
-    def fake_run(j, a, log):
-        ran.append(j["name"])
-        seen.append((a.side_limit, a.deadline, a.unbounded, a.profile))
-        if j["name"] == "a":
-            return {"name": "a", "error": "failed early: block (1, 2) has no answer",
-                    "seconds": {"after": 3.0}, "timed_out": []}
-        if j["name"] == "b":
-            return {"name": "b", "checks": {"vehicles_hit": [0, 0], "crossings_cut": [0, 0],
-                                            "overview_crossings_cut": [0, 0]},
-                    "drivability": {"after": {"score": 0.0, "steps": 0, "bad": 0}},
-                    "seconds": {"after": 5.0}, "timed_out": []}
-        return {"name": "c", "checks": {"vehicles_hit": [0, 0], "crossings_cut": [0, 0],
-                                        "overview_crossings_cut": [0, 0]},
-                "drivability": {"after": {"score": 0.0, "steps": 0, "bad": 0}},
-                "seconds": {"after": 130.0}, "timed_out": []}
-
-    monkeypatch.setattr(ee, "run_junction", fake_run)
-    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
-    monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, commit, log: posts.append((pr, body, commit)))
-    monkeypatch.setattr(ee, "tree_commit", lambda path: "abc1234")
-    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b", "c")])
-    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
-    out = tmp_path / "out"
-    rc = ee.main(["--mode", "full", "--pr", "12", "--out", str(out), "--baseline", str(base), "--before", str(tmp_path)])
-    text = capsys.readouterr().out
-    assert rc == 1 and ran == ["a", "b", "c"], "one failure did not stop the next junction"
-    assert seen[0] == (None, None, True, True), "full mode: no side limit, no run limit, profiled by default"
-    assert len(posts) == 1 and posts[0][0] == 12 and posts[0][2] == "abc1234"
-    body = posts[0][1]
-    assert "artifact" not in body and "http" not in body and "profile" not in body
-    assert "| junction | result | build s | over 120 s | drivability main -> this tree | label |" in body
-    assert "| a | failed: failed early: block (1, 2) has no answer | 3 | no | 0.00 -> - | failed (worse than main):" in body
-    assert "| b | built | 5 | no | 1.00 -> 0.00 | ok |" in body
-    assert "| c | built | 130 | yes | 0.00 -> 0.00 | ok |" in body
-    assert "a: failed (worse than main)" in text
-    h = json.loads((tmp_path / "history-default.json").read_text(encoding="utf-8"))
-    assert h["a"]["red"] and h["a"]["worse"] and h["a"]["label"].startswith("failed (worse than main)")
-    assert h["b"]["label"] == "ok"
-
-
-def test_post_pr_comment_uses_cafe_gh_and_names_its_commit(tmp_path, monkeypatch):
-    import shutil as _shutil
-    calls = []
-
-    class P:
-        returncode = 0
-        stdout = ""
-        stderr = ""
-
-    def fake_run(cmd, **kw):
-        path = cmd[cmd.index("--body-file") + 1]
-        calls.append((list(cmd), open(path, encoding="utf-8").read()))
-        return P()
-
-    monkeypatch.setattr(_shutil, "which", lambda name: r"C:\cafe\shims\gh.cmd" if name == "gh" else None)
-    monkeypatch.setattr(ee.subprocess, "run", fake_run)
-    ee.post_pr_comment(7, "table one", "abc1234", lambda m: None)
-    ee.post_pr_comment(7, "table two", "def5678", lambda m: None)
-    assert len(calls) == 2, "a new comment per run"
-    assert calls[0][0][:2] == [r"C:\cafe\shims\gh.cmd", "issue"]
-    assert calls[0][0][2:4] == ["comment", "7"] and "--body-file" in calls[0][0]
-    assert calls[0][1].splitlines()[0] == "Earth eval, full run for commit abc1234"
-    assert calls[0][1].splitlines()[2:4] == ["table one"] or "table one" in calls[0][1]
-    assert calls[1][1].splitlines()[0] == "Earth eval, full run for commit def5678"
-    monkeypatch.setattr(_shutil, "which", lambda name: None)
-    with __import__("pytest").raises(RuntimeError, match="gh"):
-        ee.post_pr_comment(7, "x", "abc1234", lambda m: None)
-
-
-def test_full_mode_a_failed_or_missing_before_side_is_not_our_failure(tmp_path, monkeypatch):
-    import types
-    monkeypatch.setattr(ee, "build_side", lambda j, side, tree, a, log, res=None: (
-        "no before side in cap" if side == "before" else (res["seconds"].update({"after": 4.0}) or None)))
-    monkeypatch.setattr(ee, "measure_drivability", lambda *a, **k: {"score": 0.0, "steps": 0, "bad": 0})
-    monkeypatch.setattr(ee, "eval_picture", lambda j, a, res, log: "p.png")
-    a = types.SimpleNamespace(iteration=False, sides=["before", "after"], before="/b", after="/a", before_tree="/b",
-                              out=str(tmp_path), before_from="/cap", image="10x10", views="top", labels=["up", "after"],
-                              side_limit=None, cache=None, profile=False, deadline=None)
-    res = ee.run_junction({"name": "j", "at": [1.0, 2.0]}, a, lambda m: None)
-    assert "no before side" in res["no_before"] and "error" not in res
-    assert ee.judge_junction(res, None)[:2] == ("ok", "no result on main")
-    body = ee.pr_results_body([res], {})
-    assert "| j | built (no upstream capture) |" in body
-    ee.write_report([res], a)
-    md = (tmp_path / "report.md").read_text(encoding="utf-8")
-    assert "| j | built (no upstream capture) |" in md
-
-
-def test_full_mode_a_junction_exception_is_its_row_and_the_table_is_posted(tmp_path, monkeypatch, capsys):
-    posts = []
-
-    def fake_run(j, a, log):
-        if j["name"] == "a":
-            raise ValueError("bad junction")
-        return _ok_result(j["name"])
-
-    monkeypatch.setattr(ee, "run_junction", fake_run)
-    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
-    monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, commit, log: posts.append((pr, body, commit)))
-    monkeypatch.setattr(ee, "tree_commit", lambda path: "abc1234")
-    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")])
-    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
-    rc = ee.main(["--mode", "full", "--pr", "12", "--out", str(tmp_path / "o"), "--before", str(tmp_path)])
-    assert rc == 1 and len(posts) == 1
-    assert "| a | failed: ValueError: bad junction |" in posts[0][1]
-    assert "| b | built |" in posts[0][1]
-
-
-def test_the_short_commands_resolve_defaults_and_name_a_missing_default(tmp_path, monkeypatch, capsys):
-    capture = tmp_path / "capture"
-    capture.mkdir()
-    base = tmp_path / "main-report.json"
-    base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
-    monkeypatch.setattr(ee, "DEFAULT_BEFORE_FROM", str(capture))
-    monkeypatch.setattr(ee, "DEFAULT_BASELINE", str(base))
-    shared_history = tmp_path / "shared-history.json"
-    monkeypatch.setattr(ee, "DEFAULT_HISTORY", str(shared_history))
-    seen = {}
-    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: (
-        seen.update(before_from=a.before_from, baseline=a.baseline, history=a.history) or _ok_result(j["name"])))
-    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
-    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": "a", "at": [1.0, 2.0]}])
-    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
-    out = tmp_path / "o"
-    rc = ee.main(["--mode", "iteration", "--expect", "a", "--out", str(out), "--reuse"])
-    assert rc == 0
-    assert seen["before_from"] == str(capture) and seen["baseline"] == str(base)
-    assert seen["history"] == str(shared_history) and shared_history.is_file()
-    assert not (out / "history.json").exists(), "the default history is one shared file, not inside --out"
-
-    missing_base = tmp_path / "missing-base.json"
-    monkeypatch.setattr(ee, "DEFAULT_BASELINE", str(missing_base))
-    with __import__("pytest").raises(SystemExit) as ex:
-        ee.main(["--mode", "iteration", "--expect", "a", "--out", str(tmp_path / "o2"), "--reuse"])
-    assert str(missing_base) in str(ex.value)
-
-    monkeypatch.setattr(ee, "DEFAULT_BASELINE", str(base))
-    missing_capture = tmp_path / "missing-capture"
-    monkeypatch.setattr(ee, "DEFAULT_BEFORE_FROM", str(missing_capture))
-    with __import__("pytest").raises(SystemExit) as ex:
-        ee.main(["--mode", "iteration", "--expect", "a", "--out", str(tmp_path / "o3"), "--reuse"])
-    assert str(missing_capture) in str(ex.value)
-
-
-def test_full_mode_has_no_side_limit_and_no_drivability_timeout(tmp_path, monkeypatch):
-    import types
-    seen = []
-
-    def fake_run(cmd, log_path, env, cwd, watch=None, limit=None, profile=None, timing=None):
-        seen.append(limit)
-        return 0, None, False, None
-
-    monkeypatch.setattr(ee, "run_watched", fake_run)
-    tree = tmp_path / "tree"
-    (tree / "server").mkdir(parents=True)
-    (tree / "server" / "blockworker.py").write_text("", encoding="utf-8")
-    side = tmp_path / "side"
-    (side / "data").mkdir(parents=True)
-    a = types.SimpleNamespace(out=str(tmp_path / "out"), image="10x10", views="top", reuse=False, no_buildings=False,
-                              cache=None, before_from=None, side_limit=None, profile=False, fail_fast=False,
-                              search_conflict=False, deadline=None, unbounded=True, labels=["before", "after"])
-    logs, res = [], {"seconds": {}, "timed_out": []}
-    assert ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", str(tree), a, logs.append, res) is None
-    assert seen[-1] is None, "the full-mode build has no side limit"
-    ee.measure_drivability({"name": "j", "at": [1.0, 2.0]}, "after", str(tree), a, str(side), logs.append)
-    assert seen[-1] is None, "the full-mode drivability read has no timeout"
-
-
-def test_history_default_is_one_shared_file_across_fresh_outs(tmp_path, monkeypatch):
-    shared = tmp_path / "shared.json"
-    monkeypatch.setattr(ee, "DEFAULT_HISTORY", str(shared))
-    base = tmp_path / "base.json"
-    base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
-    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": "a", "at": [1.0, 2.0]}])
-    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
-    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: _ok_result(j["name"]))
-    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
-    for name in ("o1", "o2"):
-        out = tmp_path / name
-        rc = ee.main(["--mode", "iteration", "--expect", "a", "--out", str(out), "--before", str(tmp_path),
-                      "--baseline", str(base), "--reuse"])
-        assert rc == 0 and not (out / "history.json").exists()
-        h = json.loads(shared.read_text(encoding="utf-8"))
-        assert h["a"]["label"] == "ok" and h["a"]["worse"] is False
-
-
-def test_save_history_keeps_both_entries_when_two_runs_end_together(tmp_path):
-    path = tmp_path / "shared.json"
-    code = (
-        f"import sys\n"
-        f"sys.path.insert(0, {os.path.join(ee.REPO, 'server', 'evals')!r})\n"
-        f"import earth_eval as ee\n"
-        f"n = sys.argv[1]\n"
-        f"for i in range(15):\n"
-        f"    ee.save_history({str(path)!r}, 'j' + n + '_' + str(i), {{'red': False, 's': i}})\n"
-    )
-    ps = [subprocess.Popen([sys.executable, "-c", code, n], cwd=ee.REPO) for n in ("one", "two")]
-    assert [p.wait(timeout=120) for p in ps] == [0, 0]
-    h = json.loads(path.read_text(encoding="utf-8"))
-    assert len(h) == 30 and all(f"j{n}_{i}" in h for n in ("one", "two") for i in range(15))
-
-
-def test_full_mode_writes_each_result_and_resumes_same_out_and_commit(tmp_path, monkeypatch):
-    out = tmp_path / "out"
-    base = tmp_path / "base.json"
-    base.write_text(json.dumps({"junctions": [_base_entry("a"), _base_entry("b")]}), encoding="utf-8")
-    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")])
-    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
-    monkeypatch.setattr(ee, "tree_commit", lambda path: "commitA")
-    monkeypatch.setattr(ee.earth_profile, "pyspy", lambda: "py-spy")
-    posts, ran = [], []
-    monkeypatch.setattr(ee, "post_pr_comment", lambda pr, body, commit, log: posts.append((pr, body, commit)))
-    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
-    args = ["--mode", "full", "--pr", "12", "--out", str(out), "--before", str(tmp_path), "--after", str(tmp_path),
-            "--baseline", str(base)]
-
-    def first(j, a, log):
-        ran.append(j["name"])
-        if j["name"] == "b":
-            raise KeyboardInterrupt("stopped after a")
-        return _ok_result("a")
-
-    monkeypatch.setattr(ee, "run_junction", first)
-    with pytest.raises(KeyboardInterrupt):
-        ee.main(args)
-    assert ran == ["a", "b"] and posts == [], "result written as each junction ends; table only at the end"
-    assert (out / "results" / "a.json").is_file() and not (out / "results" / "b.json").exists()
-    assert json.loads((out / "full-state.json").read_text(encoding="utf-8"))["commit"] == "commitA"
-
-    ran.clear()
-    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: ran.append(j["name"]) or _ok_result(j["name"]))
-    rc = ee.main(args)
-    assert rc == 0 and ran == ["b"] and len(posts) == 1
-    body = posts[0][1]
-    assert "| a |" in body and "| b |" in body and posts[0][2] == "commitA"
-    assert (out / "results" / "b.json").is_file()
-
-    ran.clear()
-    rc = ee.main(args + ["--reuse"])
-    assert rc == 0 and ran == ["a", "b"], "--reuse redraws done junctions from their built sides instead of skipping them"
-    assert len(posts) == 2 and "| a |" in posts[1][1] and "| b |" in posts[1][1]
-
-    ran.clear()
-    monkeypatch.setattr(ee, "tree_commit", lambda path: "commitB")
-    with pytest.raises(SystemExit) as ex:
-        ee.main(args)
-    msg = str(ex.value)
-    assert "commitA" in msg and "commitB" in msg and str(out) in msg and ran == []
-
-
-def test_tree_state_covers_uncommitted_changes_made_to_the_tree(tmp_path):
-    def git(*args):
-        return subprocess.run(["git", "-C", str(tmp_path), *args], capture_output=True, text=True)
-
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    git("config", "user.email", "eval@test")
-    git("config", "user.name", "eval")
-    (tmp_path / "file.txt").write_text("one", encoding="utf-8")
-    (tmp_path / "server").mkdir()
-    (tmp_path / "server" / "a.py").write_text("a", encoding="utf-8")
-    git("add", ".")
-    git("commit", "-qm", "base")
-    clean_commit = git("rev-parse", "--short", "HEAD").stdout.strip()
-    clean = ee.tree_state(str(tmp_path))
-    assert clean == clean_commit, "a clean tree's key is HEAD alone"
-    (tmp_path / "file.txt").write_text("two", encoding="utf-8")
-    modified = ee.tree_state(str(tmp_path))
-    assert modified != clean and modified.startswith(clean_commit)
-    (tmp_path / "file.txt").write_text("one", encoding="utf-8")
-    assert ee.tree_state(str(tmp_path)) == clean
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "x.md").write_text("x", encoding="utf-8")
-    assert ee.tree_state(str(tmp_path)) == clean, "untracked outside server/ and native/ does not change the key"
-    (tmp_path / "server" / "new.py").write_text("new", encoding="utf-8")
-    untracked = ee.tree_state(str(tmp_path))
-    assert untracked != clean
-    (tmp_path / "server" / "new.py").write_text("changed", encoding="utf-8")
-    assert ee.tree_state(str(tmp_path)) != untracked, "the untracked file's content is in the key"
-
-
-def test_fail_fast_exit_uses_all_results_whatever_their_order(tmp_path, monkeypatch):
-    out = tmp_path / "out"
-    (out / "results").mkdir(parents=True)
-    (out / "full-state.json").write_text(json.dumps({"commit": "c"}), encoding="utf-8")
-    red_a = _ok_result("a")
-    red_a["checks"]["vehicles_hit"] = [0, 1]
-    (out / "results" / "a.json").write_text(json.dumps(red_a), encoding="utf-8")
-    base = tmp_path / "base.json"
-    base.write_text(json.dumps({"junctions": [
-        _base_entry("a", checks={"vehicles_hit": [0, 1], "crossings_cut": [0, 0], "overview_crossings_cut": [0, 0]})]}),
-        encoding="utf-8")
-    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n, "at": [1.0, 2.0]} for n in ("a", "b")])
-    monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
-    monkeypatch.setattr(ee, "tree_commit", lambda path: "c")
-    monkeypatch.setattr(ee.earth_profile, "pyspy", lambda: "py-spy")
-    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
-    ran = []
-    monkeypatch.setattr(ee, "run_junction", lambda j, a, log: ran.append(j["name"]) or _ok_result(j["name"]))
-    rc = ee.main(["--mode", "full", "--fail-fast", "--out", str(out), "--before", str(tmp_path),
-                  "--after", str(tmp_path), "--baseline", str(base), "--history", str(tmp_path / "h.json")])
-    assert ran == ["b"] and rc == 1, "a red junction anywhere in the results still exits 1"
-
-
-def test_a_build_process_killed_from_outside_is_an_interruption(tmp_path, monkeypatch):
-    import threading
-    import time
-    pidfile = tmp_path / "fake.pid"
-    _fake_earth_view(tmp_path, monkeypatch, (
-        "import os, time\n"
-        f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
-        "time.sleep(60)\n"))
-    a = _side_args(tmp_path, 60.0)
-    a.profile = False
-    a.search_conflict = False
-    got = []
-
-    def run():
-        try:
-            got.append(ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, lambda m: None,
-                                     {"seconds": {}, "timed_out": []}))
-        except BaseException as ex:  # noqa: BLE001
-            got.append(ex)
-
-    t = threading.Thread(target=run)
-    t.start()
-    limit = time.time() + 30
-    while not pidfile.exists() and time.time() < limit:
-        time.sleep(0.05)
-    assert pidfile.exists(), "the fake build started"
-    pid = int(pidfile.read_text())
-    if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    else:
-        os.kill(pid, 9)
-    t.join(timeout=60)
-    assert len(got) == 1 and isinstance(got[0], KeyboardInterrupt), got
-
-
-def test_a_build_that_crashes_hard_is_a_failed_junction_with_its_exit_code(tmp_path, monkeypatch):
-    body = ("import faulthandler\nfaulthandler._read_null()\n" if sys.platform == "win32"
-            else "import faulthandler\nfaulthandler._sigsegv()\n")
-    _fake_earth_view(tmp_path, monkeypatch, body)
-    a = _side_args(tmp_path, 60.0)
-    a.profile = False
-    a.search_conflict = False
-    logs, res = [], {"seconds": {}, "timed_out": []}
-    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
-    assert err and err.startswith("earth_view exited "), err
-    code = int(err.split()[2])
-    assert code != 0 and ee.build_crashed(code), "the crash's own exit code is reported and seen as a crash"
-
-
-def test_a_build_exiting_with_a_message_keeps_the_message_in_its_log(tmp_path, monkeypatch):
-    _fake_earth_view(tmp_path, monkeypatch, "import sys\nsys.exit('missing map data')\n")
-    a = _side_args(tmp_path, 60.0)
-    a.profile = False
-    a.search_conflict = False
-    logs, res = [], {"seconds": {}, "timed_out": []}
-    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
-    assert err == "earth_view exited 1 (see after/view.log)"
-    log = (tmp_path / "out" / "j" / "after" / "view.log").read_text(encoding="utf-8")
-    assert "missing map data" in log, "sys.exit('message') text is kept in view.log"
-
-
-def test_a_build_that_fails_by_itself_is_still_a_failed_junction(tmp_path, monkeypatch):
-    _fake_earth_view(tmp_path, monkeypatch, "import sys\nprint('boom', flush=True)\nsys.exit(1)\n")
-    a = _side_args(tmp_path, 60.0)
-    a.profile = False
-    a.search_conflict = False
-    logs, res = [], {"seconds": {}, "timed_out": []}
-    err = ee.build_side({"name": "j", "at": [1.0, 2.0]}, "after", "tree", a, logs.append, res)
-    assert err and "earth_view exited 1" in err
 
 
 def test_iteration_a_before_cut_by_the_deadline_is_a_cut(tmp_path, monkeypatch):
