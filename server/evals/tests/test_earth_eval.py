@@ -171,6 +171,16 @@ def test_the_page_says_why_a_side_failed(tmp_path):
     assert "<pre>" in doc and "clearance 5.15 m at (1.0, 2.0): [a] over [b]" in doc and "wrote nothing" not in doc
 
 
+def test_the_page_lists_the_laws_a_block_gave_way_at(tmp_path):
+    # (#555: each place past a limit is in the report, by road, g and place; the processes' same line once)
+    import eval_page
+    side = tmp_path / "x" / "after"
+    side.mkdir(parents=True)
+    ln = "3D block (0, 7) of region (558, 355): laws past their limit: grade +0.064 g at (1.0, 2.0) of [a tunnel service]"
+    (side / "view.log").write_text(f"WARNING earth grading: {ln}\nother\nWARNING earth grading: {ln}\n", encoding="utf-8")
+    assert eval_page.past(str(tmp_path), "x") == [ln] and eval_page.past(str(tmp_path), "y") == []
+
+
 def test_a_before_only_capture_builds_no_after_side(tmp_path, monkeypatch):
     import types
     built = []

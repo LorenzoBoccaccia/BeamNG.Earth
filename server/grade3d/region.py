@@ -225,7 +225,8 @@ def _solve_block(planner, bx, by):
     dk = decks.find(net, sm, pr, z, c0, c1) if used.any() else []
     mv = _moves(net, sm, pr, z, where(planner, bx, by)) if used.any() else {}
     diag = {"status": d.get("status"), "rows": d.get("rows"), "unknowns": d.get("unknowns"), "controls": d.get("controls"),
-            "members": len(ms), "samples": len(sm), "lp": d.get("lp")}
+            "members": len(ms), "samples": len(sm), "lp": d.get("lp"),
+            "past": d.get("past", [])}
     return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk, mv)
 
 
@@ -282,6 +283,11 @@ def block(planner, bx, by):
                         "%d decks; %s controls, %s unknowns; LP %s)", bx, by, planner.region, got.seconds,
                         dg.get("status"), dg.get("members"), dg.get("samples"), dg.get("rows"), len(got.decks),
                         dg.get("controls"), dg.get("unknowns"), dg.get("lp"))
+                if dg.get("past"):
+                    log.warning("grading: 3D block (%d, %d) of region %s: laws past their limit: %s", bx, by, planner.region,
+                                "; ".join("%s %.3f g, %.3f past, at (%.1f, %.1f) of [%s]" % (
+                                    q["law"], q["total"], q["g"], *q["at"], q["road"])
+                                          for q in dg["past"]))
                 if dg.get("members") and dg.get("status") != "Solved":
                     log.warning("grading: 3D block (%d, %d) of region %s: its core has no solved heights (%s)",
                                 bx, by, planner.region, dg)
