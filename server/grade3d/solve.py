@@ -481,9 +481,10 @@ def _under(chains, couplings):
 def _portals(chains, wm):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
     on the ground whose earthwork costs something: the station of the member boundary between the two samples, the
-    approach's terrain at its sample."""
+    approach's terrain at its sample; and each end of a tunnel joined to nothing (chain "mouths"), at the ground there."""
     out = []
     for p, c in enumerate(chains):
+        out += [(p, float(e), float(np.interp(e, c["s"], c["t"]))) for e in c["mouths"]]
         tube, on, s = np.asarray(c["tube"], bool), np.asarray(c["ground"], bool), np.asarray(c["s"], np.float64)
         for i in np.flatnonzero(tube[:-1] != tube[1:]).tolist():
             a, b = (i, i + 1) if not tube[i] else (i + 1, i)           # (the approach's sample, the tube's)
@@ -510,10 +511,11 @@ def _profile(chains, joined, off, coff, N, Z):
     height, the grade of the segment out of the tube there (linear in the controls); the curve's height off it at every
     PROFILE_EVERY-th sample of the tube, each costing the metres it stands for:
     - an end with a road outside it in its chain is a junction: its height and the grade there;
-    - an end the map joins to another road (joined: flat sample indices of the couplings "eq") its height, the grade free:
+    - an end the map joins to another road (joined: flat sample indices of the couplings "eq"), and the mouths of a
+      tunnel joined to nothing (chain "mouths"), its height, the grade free:
       the cubic straightens into it (zero curvature);
     - an end with neither is free: with a junction at the other end the tube runs level from it; with none the profile
-      is the free piece's (_free)."""
+      is its reference's (problem.reference)."""
     out = []
     for p, c in enumerate(chains):
         tube = np.asarray(c["tube"], bool)
@@ -525,8 +527,9 @@ def _profile(chains, joined, off, coff, N, Z):
         edges = np.flatnonzero(np.diff(np.r_[0, tube.astype(np.int8), 0]))
         for i0, i1 in zip(edges[::2].tolist(), (edges[1::2] - 1).tolist()):
             s0, s1 = float(s[i0]), float(s[i1])
-            k0 = "A" if i0 > 0 else "B" if off[p] + i0 in joined else None
-            k1 = "A" if i1 < n - 1 else "B" if off[p] + i1 in joined else None
+            mouth = len(c["mouths"]) > 0
+            k0 = "A" if i0 > 0 else "B" if mouth or off[p] + i0 in joined else None
+            k1 = "A" if i1 < n - 1 else "B" if mouth or off[p] + i1 in joined else None
             L = s1 - s0
             if L <= 0 or (k0 is None and k1 is None):
                 continue

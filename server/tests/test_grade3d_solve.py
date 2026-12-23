@@ -174,7 +174,7 @@ def _chain(t, xy, R, glim, w, ground=True):
     t = np.asarray(t, np.float64)
     return dict(s=s_, t=t, w=np.full(len(t), float(w)), xy=xy, R=np.full(len(t), float(R)), drive=np.zeros(len(t)),
                 ds=np.diff(s_), glim=np.full(len(t) - 1, float(glim)), lo=np.full(len(t), -np.inf),
-                tube=np.zeros(len(t), bool), ground=np.full(len(t), ground), starts=np.zeros(0), step=10.0,
+                tube=np.zeros(len(t), bool), ground=np.full(len(t), ground), starts=np.zeros(0), mouths=np.zeros(0), step=10.0,
                 curve=curve, **dict.fromkeys(("tau", "ref"), curves.fit(curve, s_, t)))
 
 

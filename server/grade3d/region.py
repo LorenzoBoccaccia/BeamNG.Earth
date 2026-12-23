@@ -25,7 +25,7 @@ import numpy as np
 
 import gradeshapes as _gsh
 import linenet as _linenet
-from . import decks, ground, laws, layers, network, outputs, plan, problem, samples, shoulders, solve
+from . import decks, ground, landings, laws, layers, network, outputs, plan, problem, samples, shoulders, solve
 
 log = logging.getLogger("earthd.grading")
 
@@ -141,7 +141,7 @@ def _posed(planner, bx, by):
                     bx, by, planner.region, len(ms), time.perf_counter() - t1)
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
-    pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)), landings.of_planner(planner))
     plan.laws(net, sm, pr)                  # (the room's one program: moves in plan, one level where none gives room, #764)
     return c0, c1, ms, net, sm, pr
 
