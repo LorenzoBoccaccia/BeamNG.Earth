@@ -312,22 +312,24 @@ def _on(st, x):
 def knots_all(network, sm, paths, ground_t):
     """[knots_of(network, sm, p, ground_t[k]) for k, p in enumerate(paths)]: the paths of a solve unit refined together, each
     round's fits of the paths still off their ground one banded solve."""
-    out = [None] * len(paths)
+    kinds = np.array([m.kind in ("ground", "rail") for m in network.members], bool)
+    return knots_many([_events(network, sm, p) for p in paths], [np.asarray(sm.s[sm.of(p)], np.float64) for p in paths],
+                      [kinds[sm.member[sm.of(p)]] for p in paths], ground_t)
+
+
+def knots_many(events, stations, on_ground, ground_t):
+    """knots_all by the lines alone: each one's events (their stations), its samples' stations (ascending from 0 to its
+    length), which of them are on the ground, and their ground."""
+    out = [None] * len(stations)
     live = []                                                   # (index, knots, stations of the ground, their ground)
-    stations = []
-    for k, p in enumerate(paths):
-        sl = sm.of(p)
-        st = np.asarray(sm.s[sl], np.float64)
-        stations.append(st)
+    for k, (ev, st, on) in enumerate(zip(events, stations, on_ground)):
         length = float(st[-1])
         if length < MIN_KNOT_M:
             out[k] = np.array([0.0, length])
             continue
-        out[k] = np.unique(_on(st, _fill(_merge(_events(network, sm, p), length))))
-        mem, inv = np.unique(sm.member[sl], return_inverse=True)
-        kinds = np.array([network.members[int(i)].kind in ("ground", "rail") for i in mem])[inv.ravel()]
-        if kinds.any():
-            live.append((k, sm.s[sl][kinds], np.asarray(ground_t[k], np.float64)[kinds]))
+        out[k] = np.unique(_on(st, _fill(_merge(np.asarray(ev, np.float64), length))))
+        if on.any():
+            live.append((k, st[on], np.asarray(ground_t[k], np.float64)[on]))
     while live:
         _c, at = _fit_many([out[k] for k, _s, _t in live], [s for _k, s, _t in live], [t for _k, _s, t in live], 0.0)
         again = []

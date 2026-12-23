@@ -584,8 +584,12 @@ def program(problem):
         sl[off[p] + 1:off[p + 1]] += ds / 2.0
     cost = w > 0
     per_m = np.where(sl > 0, w / np.maximum(sl, 1e-9), 0.0)
-    unit = float(np.median(per_m[cost])) if cost.any() else 1.0
-    wc = np.asarray(Z.T @ w).ravel() + TIE_FREE * unit * np.asarray(Z.T @ (sl * ~cost)).ravel()
+    # (the median earthwork weight per m, of each piece solved on its own: chain "piece", intersections)
+    piece = np.array([c.get("piece", 0) for c in chains], np.int64)
+    of = piece[pid]
+    unit = np.array([float(np.median(per_m[cost & (of == g)])) if (cost & (of == g)).any() else 1.0
+                     for g in range(int(piece.max(initial=0)) + 1)])[piece]              # (per chain)
+    wc = np.asarray(Z.T @ w).ravel() + TIE_FREE * np.asarray(Z.T @ (sl * ~cost * unit[pid])).ravel()
     tau, ref = (np.concatenate([np.asarray(c[k], np.float64) for c in chains]) for k in ("tau", "ref"))
     mw = np.flatnonzero(wc > 0)
     m = len(mw)
@@ -681,10 +685,10 @@ def program(problem):
     if kt:  # (z at the tube's stations - its profile = TP - TQ)
         rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt)],
                           format="csr"), 0.0, None)
-    lam = LAMBDA * unit * span
-    wt = TUBE_W * unit * (np.concatenate([w_ for _p, _r, w_ in tubes]) if tubes else np.zeros(0))
+    lam = LAMBDA * span * (np.repeat(unit[[p for p, _u in bp_at]], [len(u) for _p, u in bp_at]) if bp_at else 1.0)
+    wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
     cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt]
-    lay = dict(Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, ncol=ncol, unit=unit)
+    lay = dict(Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, ncol=ncol)
     lp = rows.lp(cvec, np.r_[np.full(N, -np.inf), np.zeros(ncol - N)], np.full(ncol, np.inf), lay)
     if kp:  # (invariant 1, an order of solves: the entrances' least offset first, then the costs with it held)
         lp.first = np.r_[np.zeros(N + 2 * m + 2 * K), np.ones(2 * kp), np.zeros(2 * kt)]

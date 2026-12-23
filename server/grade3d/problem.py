@@ -186,26 +186,57 @@ def name(network, path):
     return "; ".join(out)
 
 
-def reference(network, samples, chains, lines):
-    """Each chain's "ref", its curve's control heights that a height costing no earthwork is measured from (solve's
-    TIE_FREE, #941): tau where a control carries earthwork; elsewhere the curve through
-    - a road on the ground: its terrain, always (AGENTS.md 3), an approach that may rise at no cost (laws.yields) too;
-    - a deck or a tunnel: its landing line (lines: landings.Map). tau there goes on at the slope of the road's last metres
-      on the ground: 72 m up at the Nanpu Bridge;
-    - a structure that lands nowhere: tau, its own terrain's curve."""
-    for p, ch in enumerate(chains):
-        ch["ref"] = ch["tau"]
-        w, y = np.asarray(ch["w"], np.float64), np.array(ch["t"], np.float64)
-        if (w > 0).all():
-            continue
-        member, xy = samples.member[samples.of(p)], samples.xy[samples.of(p)]
-        got = {k: lines.heights(network.members[k], xy[member == k]) for k in np.unique(member[~ch["ground"]]).tolist()}
-        if any(z is None for z in got.values()):
-            continue
-        for k, z in got.items():
-            y[member == k] = z
-        costs = np.asarray(_curves.basis(ch["curve"], ch["s"]).T @ w).ravel() > 0
-        ch["ref"] = np.where(costs, ch["tau"], _curves.fit_all([ch["curve"]], [ch["s"]], [y], smooth=TAU_SMOOTH)[0])
+def reference(network, samples, p, ch, lines):
+    """(k,) per sample of path p (its chain ch), the heights a height costing no earthwork is measured from (solve's
+    TIE_FREE, #941): a road on the ground's its terrain, always (AGENTS.md 3), an approach that may rise at no cost
+    (laws.yields) too; a deck's or a tunnel's its landing line (lines: landings.Map). None where all of it costs earthwork,
+    and where a structure of it lands nowhere: then the curve of its own terrain."""
+    if (np.asarray(ch["w"], np.float64) > 0).all():
+        return None
+    y = np.array(ch["t"], np.float64)
+    member, xy = samples.member[samples.of(p)], samples.xy[samples.of(p)]
+    for k in np.unique(member[~ch["ground"]]).tolist():
+        z = lines.heights(network.members[k], xy[member == k])
+        if z is None:
+            return None
+        y[member == k] = z
+    return y
+
+
+def shape(chains):
+    """Each chain's "curve" (curves.Curve on curves.knots_many's breakpoints), "tau" and "ref", in place. tau: the terrain's
+    own curve, fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's stretch between is the
+    line between, and a path with no such ground is fitted to its terrain whole. ref: tau where a control carries earthwork,
+    elsewhere the curve through the chain's "line" (reference): tau goes on over a deck at the slope of the road's last
+    metres on the ground, 72 m up at the Nanpu Bridge."""
+    knots = _curves.knots_many([ch["events"] for ch in chains], [np.asarray(ch["s"], np.float64) for ch in chains],
+                               [ch["ground"] for ch in chains], [ch["t"] for ch in chains])
+    for ch, k in zip(chains, knots):
+        ch["curve"] = _curves.Curve(k)
+    on = [np.asarray(ch["w"]) > 0 for ch in chains]
+    on = [o if o.any() else np.ones(len(o), bool) for o in on]
+    taus = _curves.fit_all([ch["curve"] for ch in chains], [ch["s"][o] for ch, o in zip(chains, on)],
+                           [ch["t"][o] for ch, o in zip(chains, on)], smooth=TAU_SMOOTH)
+    for ch, tau in zip(chains, taus):
+        ch["tau"] = ch["ref"] = tau
+    free = [ch for ch in chains if ch["line"] is not None and (np.asarray(ch["w"]) <= 0).any()]
+    refs = _curves.fit_all([ch["curve"] for ch in free], [ch["s"] for ch in free], [ch["line"] for ch in free], smooth=TAU_SMOOTH)
+    for ch, ref in zip(free, refs):
+        costs = np.asarray(_curves.basis(ch["curve"], ch["s"]).T @ np.asarray(ch["w"], np.float64)).ravel() > 0
+        ch["ref"] = np.where(costs, ch["tau"], ref)
+
+
+def part(ch, i0, i1):
+    """The chain of samples i0..i1 of chain ch alone, its arc lengths from its own first sample (shape makes its curve)."""
+    s = np.asarray(ch["s"], np.float64)
+    out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "lo", "tube", "land", "way", "ground",
+                                                           "road", "beside") and v is not None}
+    out.update(s=s[i0:i1 + 1] - s[i0], ds=ch["ds"][i0:i1], glim=ch["glim"][i0:i1], step=ch["step"],
+               line=None if ch["line"] is None else ch["line"][i0:i1 + 1])
+    for k in ("starts", "mouths", "events"):
+        v = np.asarray(ch[k], np.float64)
+        out[k] = v[(v >= s[i0]) & (v <= s[i1])] - s[i0]
+    return out
 
 
 def pose(network, samples, laws, lines=None):
@@ -216,7 +247,6 @@ def pose(network, samples, laws, lines=None):
     for m in network.members:           # (a member's OSM way: its key up to a section's or lane run's suffix)
         way.setdefault(re.split(r"[.#~]", str(m.key), maxsplit=1)[0], len(way))
     of_way = np.array([way[re.split(r"[.#~]", str(m.key), maxsplit=1)[0]] for m in network.members], np.int64)
-    from . import curves
     chains = []
     ground = np.array([m.kind in ("ground", "rail") for m in network.members])
     road = np.array([m.kind == "ground" for m in network.members])
@@ -238,20 +268,13 @@ def pose(network, samples, laws, lines=None):
         ends = network.open_ends.get(p, ())
         ch["mouths"] = np.asarray(ends if len(ends) == 2 and p not in tied and np.asarray(ch["tube"]).all() else (), np.float64)
         chains.append(ch)
-    for ch, knots in zip(chains, curves.knots_all(network, samples, range(len(chains)), [ch["t"] for ch in chains])):
-        ch["curve"] = curves.Curve(knots)
-    # (the terrain's own curve: fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's
-    # stretch between is the line between, and a path with no such ground is fitted to its terrain whole)
-    on = [np.asarray(ch["w"]) > 0 for ch in chains]
-    on = [o if o.any() else np.ones(len(o), bool) for o in on]
-    taus = curves.fit_all([ch["curve"] for ch in chains], [ch["s"][o] for ch, o in zip(chains, on)],
-                          [ch["t"][o] for ch, o in zip(chains, on)], smooth=TAU_SMOOTH)
-    for ch, tau in zip(chains, taus):
-        ch["tau"] = tau
     if lines is None:
         lines = _landings.Map(lambda _line: (0,), lambda _cell: network.members,
                               lambda xy: laws.t[np.argmin(np.hypot(*(samples.xy - xy).T))])
-    reference(network, samples, chains, lines)
+    for p, ch in enumerate(chains):
+        ch["events"] = _curves._events(network, samples, p)
+        ch["line"] = reference(network, samples, p, ch, lines)
+    shape(chains)
     pr = Problem(chains, names=[name(network, path) for path in network.paths])
 
     def add(c, why):
