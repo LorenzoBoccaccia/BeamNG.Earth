@@ -2,8 +2,10 @@
 
     Junctions(network, samples, problem, given)     the area's junctions and the roads between them (no solve yet); given
                                                     (N,): the heights already solved, NaN at the others
-    Junctions.shape(want (N,) bool) -> ask (N,) bool    step 1 of the junctions with a sample wanted and of those a link
-                                                    joins to them, ended where they end: the samples it rests on
+    Junctions.shape(want (N,) bool, inside)         step 1 of the junctions with a sample wanted and of those a link joins to
+                                                    them, ended where they end; whether inside(extent) held all along (not
+                                                    held: they reach past the roads read, and nothing can be placed)
+    Junctions.extent(want) -> (N,) bool             the samples of those junctions, as they are now
     Junctions.place() -> z                          step 2 of the wanted ones: their heights; NaN elsewhere, and at one
                                                     with no answer (self.failed)
 
@@ -493,17 +495,14 @@ class Junctions:
 
     # ---- the solve ----
 
-    def shape(self, want):
+    def shape(self, want, inside):
         """The module's docstring."""
         self.want = np.asarray(want, bool) & ~np.isfinite(self.given)
-        while True:
-            keys = self._keys()
-            mine = self._wanted()
-            near = mine | ({int(self.of[q]) for _ids, lns in self.of_path.values() for ln in lns
-                            for q, r in ((ln.a, ln.b), (ln.b, ln.a)) if int(self.of[r]) in mine} - self.had)
+        while inside(self.extent(want)):
+            keys, near = self._keys(), self._near()
             new = [r for r in sorted(near) if keys[r] not in self.shaped]
             if not new:
-                break
+                return True
             b, shut = _Batch(self, new), set()
             for n, (r, (_x, links, _d)) in enumerate(zip(new, b.shapes)):
                 self.shaped[keys[r]] = (b, n)
@@ -513,15 +512,26 @@ class Junctions:
                 self.runs[p][k:k + 2] = [[self.runs[p][k][0], self.runs[p][k + 1][1]]]
             if shut:
                 self._group()
-        ask = np.zeros(len(self.sm), bool)
+        return False
+
+    def extent(self, want):
+        """The module's docstring."""
+        self.want = np.asarray(want, bool) & ~np.isfinite(self.given)
+        near, out = self._near(), np.zeros(len(self.sm), bool)
         for p in self.of_path:
             o = int(self.off[p])
             for i0, i1, q, _a, _b in self.stretches(p):
                 if int(self.of[q]) in near:
-                    ask[o + i0:o + i1 + 1] = True
+                    out[o + i0:o + i1 + 1] = True
         for p in self._lone_paths():
-            ask[self.sm.of(p)] = True
-        return ask
+            out[self.sm.of(p)] = True
+        return out
+
+    def _near(self):
+        """{junction} with a sample wanted, and those a link joins to one."""
+        mine = self._wanted()
+        return mine | ({int(self.of[q]) for _ids, lns in self.of_path.values() for ln in lns
+                        for q, r in ((ln.a, ln.b), (ln.b, ln.a)) if int(self.of[r]) in mine} - self.had)
 
     def _wanted(self):
         """{junction} with a sample wanted."""

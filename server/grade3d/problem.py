@@ -326,11 +326,11 @@ def pose(network, samples, laws, lines=None):
 
 
 def pavement(network, samples, clears, add, chains):
-    """The roads on the ground that are one pavement (samples.shared, #230): each sample of one with the other's line where
+    """The roads that are one pavement (samples.shared, #230): each sample of one with the other's line where
     it is nearest (between that path's samples j and j + 1, at t of the way) a "lean" coupling (pa, ia, pb, j, "lean",
-    value, t): |z_a - z_b there| <= value: where their carriageways overlap, one surface that may bank: SHARED_EPS_M plus
-    grading.BANK_E_MAX (the camber limit of invariant 1) times the distance between their lines; side by side, their lanes
-    apart, the larger of SHARED_EPS_M plus JUNCTION_GRADE times the ground between their lanes (how far a pavement between
+    value, t): |z_a - z_b there| <= value: where their carriageways overlap, one surface, on the ground or on a deck:
+    SHARED_EPS_M (each road is built level across: what the two differ by is a ledge in the lanes, #791); side by side, their
+    lanes apart, the larger of SHARED_EPS_M plus JUNCTION_GRADE times the ground between their lanes (how far a pavement between
     two roads leans) and the terrain's own difference between the two lines at the foot (the coordinator, #690, #707: the
     rule keeps roads that share asphalt from parting, it does not flatten a hillside). The two roads' heights
     are the pair's own alone: a pair a clearance holds (one passes over the other there: the clearance is its law), or
@@ -364,11 +364,8 @@ def pavement(network, samples, clears, add, chains):
 
 def lean(d, la, lb):
     """m: how far apart in height two roads of one pavement (samples.shared) stand, their lines d m apart, their lanes'
-    half widths la and lb, before their terrain: where their carriageways overlap one surface, banked within the grading
-    limit (SHARED_EPS_M plus grading.BANK_E_MAX across the lines' distance); side by side, their lanes apart, the strip
+    half widths la and lb, before their terrain: where their carriageways overlap one surface (SHARED_EPS_M); side by side, their lanes apart, the strip
     between them leaning JUNCTION_GRADE at most. The pavement's rows add the terrain's own difference to the second
     (pavement); layers.Reach reads it as the tie's climb (samples.ties)."""
-    if d <= la + lb:
-        return SHARED_EPS_M + _grading.BANK_E_MAX * d
-    return SHARED_EPS_M + JUNCTION_GRADE * (d - la - lb)
+    return SHARED_EPS_M + JUNCTION_GRADE * max(0.0, d - la - lb)
 

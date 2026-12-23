@@ -57,6 +57,7 @@ class _Parts:
 
     def __init__(self):
         self.lock, self.parts, self.asked = threading.RLock(), [], {}
+        self.area = None                    # (_posed's last: the next asking is mostly round the same roads)
 
     def add(self, part):
         self.parts.append(part)
@@ -158,34 +159,51 @@ def _along(line, step):
     return np.c_[np.interp(at, s, line[:, 0]), np.interp(at, s, line[:, 1])]
 
 
-def _solve(planner, key, pts, parts):
-    """The Part of the roads at the points pts (k, 2), of those that parts do not hold, each junction whole; key: what is
-    asked, pts' name."""
+def _posed(planner, read):
+    """(read, network, samples, problem): the roads of the map cells read (_cells' numbers), posed (without the room's
+    program, plan.laws)."""
+    area = np.array(sorted(read), np.int64)
+    net = network.build(_members(planner, read), _linenet.Network(), lambda q: np.isin(_cells(planner, q), area))
+    sm = samples.sample(net, layers.order(net))
+    g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)), landings.of_planner(planner))
+    return read, net, sm, pr
+
+
+def _solve(planner, key, pts, got):
+    """The Part of the roads at the points pts (k, 2), of those that got's parts do not hold, each junction whole; key: what
+    is asked, pts' name."""
     from scipy.spatial import cKDTree
     t0 = time.perf_counter()
-    if not len(pts):
-        return Part({key: None}, {}, time.perf_counter() - t0, {"members": 0})
     tree = cKDTree(pts)
     corners = np.array([(sx, sy) for sx in (-REACH_M, REACH_M) for sy in (-REACH_M, REACH_M)])
-    read = {int(c) for c in _cells(planner, (pts[:, None] + corners).reshape(-1, 2))}
+
+    def round_(xy):
+        return set(_cells(planner, (xy[:, None] + corners).reshape(-1, 2)).tolist())
+    read = round_(pts)
+    if got.area is not None and read <= got.area[0]:
+        read = got.area[0]
     reads = 0
     while True:
-        reads += 1
-        area = np.array(sorted(read), np.int64)
-        ms = _members(planner, read)
-        net = network.build(ms, _linenet.Network(), lambda q: np.isin(_cells(planner, q), area))
-        sm = samples.sample(net, layers.order(net))
+        posed, more = got.area, set()
+        if posed is None or posed[0] != read:
+            reads += 1
+            got.area, posed = None, _posed(planner, read)
+        _read, net, sm, pr = posed
         want = np.isfinite(tree.query(sm.xy, distance_upper_bound=NEAR_M)[0])
-        g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
-        pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)), landings.of_planner(planner))
-        plan.laws(net, sm, pr)              # (the room's one program: moves in plan, one level where none gives room, #764)
-        given = _given(net, sm, parts)
-        js = junctions.Junctions(net, sm, pr, given)
-        ask = js.shape(want)
-        more = {int(c) for c in _cells(planner, (sm.xy[ask][:, None] + corners).reshape(-1, 2))} - read if ask.any() else set()
+        given = _given(net, sm, got.parts)
+
+        def inside(ask):
+            more.update(round_(sm.xy[ask]) - read)
+            return not more
+        if got.area is None and inside(junctions.Junctions(net, sm, pr, given).extent(want)):
+            plan.laws(net, sm, pr)          # (after the junctions as the map ties them are inside what is read: it is dear)
+            got.area = posed
         if not more:
-            break
-        read |= more
+            js = junctions.Junctions(net, sm, pr, given)
+            if js.shape(want, inside):
+                break
+        read = read | more
     z = js.place()
     new = np.isfinite(z)
     asked = {key: None}
@@ -199,10 +217,24 @@ def _solve(planner, key, pts, parts):
             prof.setdefault(fid, []).extend(lst)
         dk = decks.find(net, sm, pr, z)
         mv = _moves(net, sm, pr, z, where(planner, pts))
-    diag = {"members": len(ms), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(given).sum()),
+    diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(given).sum()),
             "cells": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
             "entrances": [e for d in js.log for e in d["entrance"]], "cuts": len(js.cuts), "gap": max(js.cuts, default=0.0), "past": js.past, "parted": js.parted}
     return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, mv)
+
+
+def _known(planner, pts, parts):
+    """Whether the parts have the heights of every road within NEAR_M of the points pts."""
+    from scipy.spatial import cKDTree
+    if not len(pts):
+        return True
+    tree = cKDTree(pts)
+    for m in network.solved(_members(planner, set(_cells(planner, pts).tolist()))):
+        q = _along(m.line, NEAR_M)
+        q = q[np.isfinite(tree.query(q, distance_upper_bound=NEAR_M)[0])]
+        if len(q) and np.isnan(heights(parts, outputs.fid_of(m), outputs.MODE[m.kind], q)[0]).any():
+            return False
+    return True
 
 
 def _given(net, sm, parts):
@@ -278,10 +310,13 @@ def _claimed(planner, key, points, got):
     try:
         with _roads.map_only():         # (the decks it finds are the build's, never its own input)
             pts = points()
+            if _known(planner, pts, got.parts):
+                got.asked[key] = None
+                return
             at = where(planner, pts) if len(pts) else "no roads"
             watch = stackdump.watch(SLOW_S, "3D solve of %s (%s) still running after %.0f s" % (at, key, SLOW_S))
             try:
-                part = _solve(planner, key, pts, got.parts)
+                part = _solve(planner, key, pts, got)
             except Exception as e:
                 log.error("grading: 3D solve of %s (%s): %s: %s", at, key, type(e).__name__, e)
                 raise
