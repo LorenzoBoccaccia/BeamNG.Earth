@@ -384,8 +384,8 @@ def chain(net, rel, no_chain=(), box=None):
     """[Path] of the members of net chained where exactly two ends of one family meet and nothing else touches, and
     through a fork or merge where two of its ends go on straight (through): rel is relations(net). A ring of such
     meetings is one closed path, walked from its member of the least key. no_chain: the member pairs (i, j) whose join is
-    not chained (the two pieces of a cut at a cell's edge, cut_at_edges): each ends its path there. box (lo, hi): the
-    area the members were read over; an end outside it is chained to nothing. What meets there was read only where it
+    not chained (the two pieces of a cut at a cell's edge, cut_at_edges): each ends its path there. box (points (k, 2) ->
+    (k,) bool): the area the members were read over; an end outside it is chained to nothing. What meets there was read only where it
     reaches into the box, so the ends seen there are not the node's in the map (invariant 12: ways chain only through
     nodes where no other road joins): Birmingham's A38(M) and the A5127 fork at a node 110 m past block (2, -6)'s read,
     the A5127 coming into it not read, and the two diverging ways were one path turning back on itself, its two
@@ -400,13 +400,10 @@ def chain(net, rel, no_chain=(), box=None):
         return a
     busy = set()                        # (ends something touches on its middle, or another family meets, or past the box)
     if box is not None:
-        lo, hi = np.asarray(box[0], np.float64), np.asarray(box[1], np.float64)
-        for i in range(n):
-            line = np.asarray(net.lines[i], np.float64)[:, :2]
-            if len(line):
-                for e, xy in ((0, line[0]), (1, line[-1])):
-                    if not (np.all(xy >= lo) and np.all(xy <= hi)):
-                        busy.add(2 * i + e)
+        some = [i for i in range(n) if len(net.lines[i])]
+        if some:
+            at = box(np.array([np.asarray(net.lines[i][e][:2], np.float64) for i in some for e in (0, -1)]))
+            busy |= {2 * i + e for k, i in enumerate(some) for e in (0, 1) if not at[2 * k + e]}
     for i, j, kind, si, sj, _q in rel:
         if kind != "join":
             continue
@@ -484,8 +481,8 @@ def open_ends(network, box=None):
     track) ends that the map joins to nothing of its family that is driven (a road's to no road but a footpath, a
     track's to no track), through its joins or its own path's chain: where the road ends in the map, a car park's ramp
     whose park is not mapped (La Defense's spiral, rising from a node only a footway touches, the two one path). box
-    (lo, hi): the area the members were read over (every member touching it read): an end outside it may go on to what
-    was not read, and is not one; None: every end is the map's."""
+    (points (k, 2) -> (k,) bool): the area the members were read over (every member touching it read): an end outside it
+    may go on to what was not read, and is not one; None: every end is the map's."""
     m, lines, L = network.members, network.net.lines, network.net.L
 
     def driven(i, j):
@@ -510,7 +507,7 @@ def open_ends(network, box=None):
             continue
         for e in (0, 1):
             xy = np.asarray(lines[i][-1 if e else 0][:2], np.float64)
-            if (i, e) in joined or (box is not None and not (np.all(xy >= box[0]) and np.all(xy <= box[1]))):
+            if (i, e) in joined or (box is not None and not box(xy[None])[0]):
                 continue
             p, s = network.path_s(i, float(L[i]) if e else 0.0)
             out.setdefault(p, []).append(s)

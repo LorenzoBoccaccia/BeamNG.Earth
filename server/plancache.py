@@ -842,106 +842,69 @@ class PlanCache:
         return plans, keeps, (tuple(bool(v) for v in marks) if marks else bool(meta.get("short"))), meta.get("decks")
 
 
-    # ---- the 3D solve's blocks (grade3d.region.block): solved once a run, read by every process ----
-    # A block is a pure function of its planning frame's grid square, the map data and the elevation: every process
-    # that plans a cell, builds a road tile's meshes or reads a road's ranges (its solved decks) needs the same blocks,
-    # and each solved them itself: Popoli's blocks 20 times each, a road tile 12 min in one block's solve and no road
-    # in the game (2026-11-27).
+    # ---- the 3D solve's parts (grade3d.region.Part): solved once a run, read by every process ----
+    # Every process that plans a cell, builds a road tile's meshes or reads a road's ranges (its solved decks) needs the same
+    # roads solved. The parts of a planning frame are numbered as they were solved; one process solves at a time, over what
+    # the ones before it hold.
 
-    def _block_path(self, tag, bx, by):
-        return os.path.join(self.dir, "g3d", tag, f"{int(bx)}_{int(by)}.npz")
+    def _part_path(self, tag, n):
+        return os.path.join(self.dir, "g3d", tag, f"{int(n)}.npz")
 
-    def _block_none_path(self, tag, bx, by):
-        return self._block_path(tag, bx, by)[:-4] + ".none.json"
-
-    def block_load(self, tag, bx, by):
-        """The grade3d.region.Block (bx, by) of planning frame tag; the grade3d.solve.NotSolved it has (block_none);
-        or None."""
-        from grade3d.region import Block
-        p = self._block_path(tag, bx, by)
+    def part_load(self, tag, n):
+        """The grade3d.region.Part n of planning frame tag; None where it is not there."""
+        from grade3d.region import Part
+        p = self._part_path(tag, n)
         if not os.path.exists(p):
-            q = self._block_none_path(tag, bx, by)
-            if not os.path.exists(q):
-                return None
-            try:
-                with open(q, encoding="utf-8") as fh:
-                    msg = json.load(fh)["message"]
-            except (OSError, ValueError, KeyError, TypeError) as e:
-                log.warning("3D block (%s, %s) of %s: its shared file %s is damaged (%s: %s): solved again", bx, by,
-                            tag, q, type(e).__name__, e)
-                return None
-            from grade3d.solve import NotSolved
-            return NotSolved(msg)
+            return None
         try:
             with np.load(p, allow_pickle=False) as f:
                 meta = json.loads(bytes(f["meta"]).decode("utf-8"))
                 cols = [_split(f, g) for g in ("a", "b", "za", "zb")]
                 mcols = [_split(f, "m" + g) for g in ("a", "b", "va", "vb")]
-                core = (np.asarray(f["core"][0], np.float64), np.asarray(f["core"][1], np.float64))
         except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as e:
-            log.warning("3D block (%s, %s) of %s: its shared file %s is damaged (%s: %s): solved again", bx, by, tag,
-                        p, type(e).__name__, e)
+            log.warning("3D part %s of %s: its shared file %s is damaged (%s: %s): solved again", n, tag, p,
+                        type(e).__name__, e)
             return None
         prof = {(k[0], k[1]): tuple(c[j] for c in cols) for j, k in enumerate(meta["prof"])}
         dk = [(d[0], np.array(d[1:3], np.float64), np.array(d[3:5], np.float64)) for d in meta["decks"]]
-        # (its pushes in plan, Block.moves: the build reads them, grading.planned_roads; a block read back without
-        # them built its roads where the map has them, unlike the same block solved, #552)
-        moves = {(k[0], k[1]): tuple(c[j] for c in mcols) for j, k in enumerate(meta.get("moves", ()))}
-        return Block(core, prof, float(meta["seconds"]), meta["diagnostics"], dk, moves)
+        moves = {(k[0], k[1]): tuple(c[j] for c in mcols) for j, k in enumerate(meta["moves"])}
+        return Part(meta["asked"], prof, float(meta["seconds"]), meta["diagnostics"], dk, moves)
 
-    def block_store(self, tag, bx, by, blk):
-        keys = sorted(blk.prof, key=str)
-        mkeys = sorted(blk.moves, key=str)
-        meta = {"prof": [list(k) for k in keys], "seconds": float(blk.seconds), "diagnostics": dict(blk.diagnostics),
-                "decks": [[f] + [float(v) for v in a] + [float(v) for v in b] for f, a, b in blk.decks],
-                "moves": [list(k) for k in mkeys]}
-        arrays = {"meta": np.frombuffer(json.dumps(meta).encode("utf-8"), np.uint8),
-                  "core": np.stack([np.asarray(blk.core[0], np.float64), np.asarray(blk.core[1], np.float64)])}
+    def part_store(self, tag, n, part):
+        """Whether part is written as the frame's part n (part_claim held)."""
+        keys, mkeys = sorted(part.prof, key=str), sorted(part.moves, key=str)
+        meta = {"asked": part.asked, "prof": [list(k) for k in keys], "seconds": float(part.seconds),
+                "diagnostics": part.diagnostics, "moves": [list(k) for k in mkeys],
+                "decks": [[f] + [float(v) for v in a] + [float(v) for v in b] for f, a, b in part.decks]}
         try:
+            arrays = {"meta": np.frombuffer(json.dumps(meta, default=float).encode("utf-8"), np.uint8)}
             for j, g in enumerate(("a", "b", "za", "zb")):
-                _pack(arrays, g, [np.asarray(blk.prof[k][j], np.float64) for k in keys])
+                _pack(arrays, g, [np.asarray(part.prof[k][j], np.float64) for k in keys])
             for j, g in enumerate(("a", "b", "va", "vb")):
-                _pack(arrays, "m" + g, [np.asarray(blk.moves[k][j], np.float64) for k in mkeys])
-            p = self._block_path(tag, bx, by)
+                _pack(arrays, "m" + g, [np.asarray(part.moves[k][j], np.float64) for k in mkeys])
+            p = self._part_path(tag, n)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:
                 np.savez(fh, **arrays)
             os.replace(tmp, p)
         except (OSError, ValueError, TypeError) as e:
-            log.warning("3D block (%s, %s) of %s: not written (%s: %s)", bx, by, tag, type(e).__name__, e)
+            log.warning("3D part %s of %s: not written (%s: %s)", n, tag, type(e).__name__, e)
             return False
         return True
 
-    def block_none(self, tag, bx, by, e):
-        """Keeps block (bx, by)'s grade3d.solve.NotSolved e: its answer, that it has none, read as a solved block is
-        (block_load) and never solved again in the run. Pregerson's block, 6-10 min a solve, was solved again by each
-        cell asking for it: 6 times in one eval's junction, 1.5 h of its 3 h (#135)."""
-        try:
-            p = self._block_none_path(tag, bx, by)
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"message": str(e)}, fh)
-            os.replace(tmp, p)
-        except (OSError, ValueError, TypeError) as ex:
-            log.warning("3D block (%s, %s) of %s: its having no answer not written (%s: %s)", bx, by, tag,
-                        type(ex).__name__, ex)
-            return False
-        return True
+    def _part_lock(self, tag):
+        return os.path.join(self.dir, "g3d", tag, "parts.lock")
 
-    def block_claim(self, tag, bx, by):
-        """As claim, for a 3D block, which has one owner: the first process to claim it solves it, every other waits
-        for its answer as long as the owner lives (xproc.once: never a budget, whatever the owner's urgency, as an
-        interchange's solution). A dead owner's lock is taken over (break_dead), a hung one's when it goes stale
-        (STALE_S). The owner waits for nothing a block's waiter holds (a block's solve reads map cells and elevation),
-        so no circle of waits closes. A waiter that gave up after WAIT_S, or would not wait for a less urgent holder,
-        solved the block again beside it: 14 of 233 solves at Compiègne, 17 % of the solving (#206, #210)."""
-        return xproc.once(self._block_path(tag, bx, by) + ".lock", lambda: self.block_load(tag, bx, by), math.inf,
-                          patient=True, live_note=f"3D block ({bx}, {by}) of {tag}")
+    def part_claim(self, tag, ready):
+        """(True, False): ready() found what is asked in another process's part; (None, True): this process solves it
+        (part_release after). Waited for as long as the owner lives (xproc.once: never a budget, whatever the owner's
+        urgency); a dead owner's lock is taken over (break_dead), a hung one's when it goes stale (STALE_S). The owner waits
+        for nothing a waiter holds (a solve reads map cells and elevation), so no circle of waits closes."""
+        return xproc.once(self._part_lock(tag), ready, math.inf, patient=True, live_note=f"3D solve in {tag}")
 
-    def block_release(self, tag, bx, by):
-        xproc.release(self._block_path(tag, bx, by) + ".lock")
+    def part_release(self, tag):
+        xproc.release(self._part_lock(tag))
 
     # ---- interchanges (grading._Planner._interchange): solved once a run by the process that takes the interchange's
     # lock, read by every other process, which waits for it ----

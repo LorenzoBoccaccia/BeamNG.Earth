@@ -197,31 +197,14 @@ def measure(name, threads=1, approach=None, plans_format=None):
         tunnels.ends = lambda la, lo, base=None: grader.apply(la, lo, site.sample(la, lo) if base is None else base,
                                                                grading.ROAD_LIFT, roads_only=True)
         report = Report()
-        with _conflict_named(store):
-            _measure_ground(report, cells, site.frame, ground, roads)
-            structures = [s for fid, spec, xy, z, _lon in bridges.parts(cells, box)
-                          for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
-                          if s is not None] + _tunnel_chains(tunnels, cells, box, ground)
-            nodes = map_nodes(cells, site.frame)
-            for st in structures:
-                _measure_structure(report, st, structures, ground, nodes)
+        _measure_ground(report, cells, site.frame, ground, roads)
+        structures = [s for fid, spec, xy, z, _lon in bridges.parts(cells, box)
+                      for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
+                      if s is not None] + _tunnel_chains(tunnels, cells, box, ground)
+        nodes = map_nodes(cells, site.frame)
+        for st in structures:
+            _measure_structure(report, st, structures, ground, nodes)
     return {"site": name, **report.result()}
-
-
-@contextlib.contextmanager
-def _conflict_named(store):
-    """A site stopped at a 3D block with no answer: its NotSolved raised again with what contradicts there, searched here
-    (grade3d.region.conflict). Earth's own names only where the block is, no player waiting for the search (#210)."""
-    from grade3d import region, solve
-    try:
-        yield
-    except solve.NotSolved as e:
-        named = []
-        for rg, (bx, by), _at in region.where_of(str(e)):
-            named += region.conflict(store.planner(rg), bx, by)
-        if not named:
-            raise
-        raise solve.NotSolved("%s\n  %s" % (e, "\n  ".join(named))) from e
 
 
 def _hook_cells(site, md, name):

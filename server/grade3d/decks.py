@@ -1,6 +1,6 @@
 """Step 8 of the 3D solve: a road on the ground over a tube, a tunnel or a deck (#119, the user 2026-11-27).
 
-    find(network, samples, problem, z, lo, hi) -> [(fid, xy_a (2,), xy_b (2,))]
+    find(network, samples, problem, z) -> [(fid, xy_a (2,), xy_b (2,))]
 
 Where a road the map has on the ground crosses over a road or track the map puts in a tunnel, the tube is a tunnel by
 default: the ground over it is the upper road's lid, the tube's hole cut through it. Where the terrain has no room to
@@ -24,7 +24,7 @@ at its level begins (_alone; the user, #187, "Stop at other roads": the junction
 of the lower road's half and pad. Lengthened 12 m on, the S1's deck at Rautenweg ran into the 19 m wide road beside it
 and stood 0.4-0.5 m under that road's surface, a 2.5 g crest at its end. One road's decks within
 MOUTH_M of each other are one (a strip of ground that short between two decks is no more modelled than the opening). A
-crossing belongs to the block whose core holds it (lo..hi), as its heights do.
+crossing without heights in z (another solve's) has none.
 
 A crossing's approach (#319): where a road on the ground crosses over another at a shallow angle, the two run beside
 each other on the way in, the upper climbing to its clearance, with less room between their travel lanes than the
@@ -111,16 +111,16 @@ def _at(sm, p, s0):
     return np.array([np.interp(s0, s, xy[:, 0]), np.interp(s0, s, xy[:, 1])])
 
 
-def find(net, sm, pr, z, lo=None, hi=None):
+def find(net, sm, pr, z):
     """[(fid, xy_a, xy_b)] of the decks: the upper road's span over each tube it has no room to be a tunnel over."""
     out = []
-    for (p, fid), merged in sorted(spans(net, sm, pr, z, lo, hi).items(), key=lambda kv: (kv[0][0], kv[0][1])):
+    for (p, fid), merged in sorted(spans(net, sm, pr, z).items(), key=lambda kv: (kv[0][0], kv[0][1])):
         for a, b in merged:
             out.append((fid, _at(sm, p, a), _at(sm, p, b)))
     return out
 
 
-def spans(net, sm, pr, z, lo=None, hi=None):
+def spans(net, sm, pr, z):
     """{(path, fid): [(s_a, s_b)]} of find's decks, as arcs along the upper road's path (merged, in order)."""
     from . import outputs
     spans = {}                  # (path, fid) -> [(s_a, s_b)]
@@ -133,8 +133,7 @@ def spans(net, sm, pr, z, lo=None, hi=None):
         mU, mL = net.members[mu], net.members[ml]
         if mU.kind not in UPPER or not _in_tube(mL):
             continue
-        q = sm.xy[sm.of(pu)][iu]
-        if lo is not None and (np.any(q < lo) or np.any(q >= hi)):
+        if not np.isfinite(z[[sm.off[pu] + iu, sm.off[pl] + il]]).all():
             continue
         t1, t2 = _problem.tangent(sm, pu, iu), _problem.tangent(sm, pl, il)
         sin = max(_problem.MIN_SIN, abs(float(t1[0] * t2[1] - t1[1] * t2[0])))
@@ -169,8 +168,7 @@ def spans(net, sm, pr, z, lo=None, hi=None):
         spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - r[0], s0 + r[1]))
     from . import plan
     for pu, _pl, sa, sb, iu in plan.approaches(net, sm, pr, z):     # (each crossing's approach: the module's doc)
-        q = sm.xy[sm.of(pu)][iu]
-        if lo is not None and (np.any(q < lo) or np.any(q >= hi)):
+        if not np.isfinite(z[sm.off[pu] + iu]):
             continue
         path = net.paths[pu]
         for k, (i, _fw) in enumerate(path.parts):     # (each road of the path the stretch runs on: its own deck)

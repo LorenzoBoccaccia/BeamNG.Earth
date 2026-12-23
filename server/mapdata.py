@@ -2315,7 +2315,7 @@ class MapData:
     def roads_at(self, key, feats, at):
         """Cell key's roads layer as cell() hands it to the build, for a reader of a few places on its roads: feats, the
         map's own layer (read under roads.map_only), with the roads where the 3D solve put them at the points at (lon /
-        lat (n, 2)) alone (grading.planned_roads' at: only the blocks round them are solved)."""
+        lat (n, 2)) alone (grading.planned_roads' at: only the junctions there are solved)."""
         fn = self.plan_store_fn
         if fn is None or not len(at):
             return feats

@@ -1,7 +1,11 @@
 """Step 7 of the 3D solve: each junction shaped by itself, then fitted in between the middles of the roads that feed it (#791).
 
-    Junctions(network, samples, problem)        the area's junctions and the roads between them (no solve yet)
-    Junctions.solve() -> z                      the area's heights; NaN at a junction with no answer
+    Junctions(network, samples, problem, given)     the area's junctions and the roads between them (no solve yet); given
+                                                    (N,): the heights already solved, NaN at the others
+    Junctions.shape(want (N,) bool) -> ask (N,) bool    step 1 of the junctions with a sample wanted and of those a link
+                                                    joins to them, ended where they end: the samples it rests on
+    Junctions.place() -> z                          step 2 of the wanted ones: their heights; NaN elsewhere, and at one
+                                                    with no answer (self.failed)
 
 The user, 2026-12-23: "road of a junction are grouped all the way until they touch the ground, converted to bezier, solved as
 bezier curves with vertical distance hard constraint, and g force ad earth moved based weighted soft constraints, then the road
@@ -16,7 +20,8 @@ the conneting road midpoint and tangent allow to have a hard contour where effec
 - A link is the road between two cores, always on the ground. It is cut at its middle, where its height and its tangent are
   its own terrain's (its terrain's curve, fitted to the link alone): nothing on one side of it reaches the other. One too
   short for two halves of two curve pieces each (HALF_M) is inside its junction, and so is one whose road is not back on
-  its ground before the middle: the junctions at its ends are one.
+  its ground before the middle: the junctions at its ends are one. A junction already solved is not solved again: the
+  link to it is held where its heights begin, at them.
 - Step 1, the shape: the junction's roads and its half links, their middles free, one linear program (solve.program): its
   clearances and joins hold, the g past a law and the earth moved are weighed.
 - Step 2, the fit: one program of the junction as one rigid piece (its height and two tilts) and the curves of all its half
@@ -25,7 +30,6 @@ the conneting road midpoint and tangent allow to have a hard contour where effec
   height than step 1 left it (invariant 1); where a middle forces one, it is said (self.log "entrance")."""
 from concurrent.futures import ThreadPoolExecutor
 import heapq
-import threading
 import time
 
 import numpy as np
@@ -105,15 +109,17 @@ def _csr(rows, n):
 
 
 class Junctions:
-    def __init__(self, network, samples, problem):
+    def __init__(self, network, samples, problem, given=None):
         self.net, self.sm, self.pr = network, samples, problem
+        self.given = np.full(len(samples), np.nan) if given is None else np.asarray(given, np.float64)
         self.off = np.asarray(samples.off, np.int64)
         self.z = np.full(len(samples), np.nan)
-        self.lock = threading.RLock()
         self.log = []                       # ([dict] one per junction solved)
         self.past, self.parted = [], []     # (solve.past, solve.parted of the junctions solved)
-        self.failed = {}                    # {junction: why it has no answer}
-        self._done = False
+        self.failed = []                    # ((samples (k,), why) of each junction and lone road with no answer)
+        self.cuts = []                      # (m between the two sides' heights at each cut both have)
+        self.shaped = {}                    # ({junction (_keys): (its batch, its place in it)})
+        self.want = np.zeros(len(samples), bool)
         self._cores()
 
     # ---- the junctions and the links ----
@@ -239,12 +245,28 @@ class Junctions:
                 self.cores.append((p, a, b))
             links = []
             for (q, (_a, i)), (r, (j, _b)) in zip(zip(ids, mine), zip(ids[1:], mine[1:])):
-                links.append(Link(p, i, j, _middle(s, i, j), q, r))
+                links.append(self._link(p, s, i, j, q, r))
             self.of_path[p] = (ids, links)
         m = len(self.cores)
+        had = np.isfinite(self.given)
         ea, eb = (core_of[[x[k] for x in ties]] if ties else np.zeros(0, np.int64) for k in (0, 1))
         self.of = connected_components(sp.coo_matrix((np.ones(len(ea)), (ea, eb)), shape=(m, m)), directed=False)[1] if m \
             else np.zeros(0, np.int64)
+        self.had = {int(self.of[q]) for q, (p, a, b) in enumerate(self.cores) if had[off[p] + a:off[p] + b + 1].any()}
+
+    def _link(self, p, s, i, j, a, b):
+        """The Link between samples i and j of path p (s): cut at its middle, or where the heights given on it begin."""
+        z = self.given[self.sm.of(p)][i:j + 1]
+        on = np.flatnonzero(np.isfinite(z))
+        if not len(on) or len(on) == len(z):
+            return Link(p, i, j, _middle(s, i, j), a, b)
+        ahead = not np.isfinite(z[0])       # (the solved junction is the one at j)
+        k = int(on[0] if ahead else on[-1])
+        n = int(np.clip(k + (1 if ahead else -1), on[0], on[-1]))
+        ln = Link(p, i, j, i + k, a, b)
+        if n != k:
+            ln.at = float(z[k]), float((z[n] - z[k]) / (s[i + n] - s[i + k]))
+        return ln
 
     def stretches(self, p):
         """[(first sample, last sample, core, the link before it, the link after it)] of path p: each core with its half
@@ -471,37 +493,53 @@ class Junctions:
 
     # ---- the solve ----
 
-    def solve(self):
-        """The module's docstring. A junction with no answer is in self.failed, its heights NaN."""
-        with self.lock:
-            if self._done:
-                return self.z
-            self._lone()
-            shaped = {}                     # {junction (_key): (its batch, its place in it)}
-            while True:
-                keys = self._keys()
-                new = [r for r in sorted(keys) if keys[r] not in shaped]
-                if not new:
-                    break
-                b = _Batch(self, new)
-                shut = set()
-                for n, (r, (_x, links, _d)) in enumerate(zip(new, b.shapes)):
-                    shaped[keys[r]] = (b, n)
-                    shut |= {(ln.path, ln.i) for ln in links}
-                for p, i in sorted(shut, reverse=True):         # (the two junctions at the link are one)
-                    k = next(k for k, run in enumerate(self.runs[p]) if run[1] == i)
-                    self.runs[p][k:k + 2] = [[self.runs[p][k][0], self.runs[p][k + 1][1]]]
+    def shape(self, want):
+        """The module's docstring."""
+        self.want = np.asarray(want, bool) & ~np.isfinite(self.given)
+        while True:
+            keys = self._keys()
+            mine = self._wanted()
+            near = mine | ({int(self.of[q]) for _ids, lns in self.of_path.values() for ln in lns
+                            for q, r in ((ln.a, ln.b), (ln.b, ln.a)) if int(self.of[r]) in mine} - self.had)
+            new = [r for r in sorted(near) if keys[r] not in self.shaped]
+            if not new:
+                break
+            b, shut = _Batch(self, new), set()
+            for n, (r, (_x, links, _d)) in enumerate(zip(new, b.shapes)):
+                self.shaped[keys[r]] = (b, n)
+                shut |= {(ln.path, ln.i) for ln in links if not {int(self.of[ln.a]), int(self.of[ln.b])} & self.had}
+            for p, i in sorted(shut, reverse=True):         # (the two junctions at the link are one)
+                k = next(k for k, run in enumerate(self.runs[p]) if run[1] == i)
+                self.runs[p][k:k + 2] = [[self.runs[p][k][0], self.runs[p][k + 1][1]]]
+            if shut:
                 self._group()
-            self._middles([ln for b, n in (shaped[k] for k in keys.values()) for c in b.progs[n].chains
-                           for ln in b.chains[c]["ends"] if ln is not None])
-            todo = {}
-            for r, k in keys.items():
-                b, n = shaped[k]
-                todo.setdefault(id(b), (b, []))[1].append((r, n))
-            for b, of in todo.values():
-                self._heights(b, of)
-            self._done = True
-            return self.z
+        ask = np.zeros(len(self.sm), bool)
+        for p in self.of_path:
+            o = int(self.off[p])
+            for i0, i1, q, _a, _b in self.stretches(p):
+                if int(self.of[q]) in near:
+                    ask[o + i0:o + i1 + 1] = True
+        for p in self._lone_paths():
+            ask[self.sm.of(p)] = True
+        return ask
+
+    def _wanted(self):
+        """{junction} with a sample wanted."""
+        return {int(self.of[q]) for p in self.of_path for i0, i1, q, _a, _b in self.stretches(p)
+                if self.want[int(self.off[p]) + i0:int(self.off[p]) + i1 + 1].any()} - self.had
+
+    def place(self):
+        """The module's docstring."""
+        self._lone()
+        keys, todo = self._keys(), {}
+        for r in sorted(self._wanted()):
+            b, n = self.shaped[keys[r]]
+            todo.setdefault(id(b), (b, []))[1].append(n)
+        self._middles([ln for b, ns in todo.values() for n in ns for c in b.progs[n].chains for ln in b.chains[c]["ends"]
+                       if ln is not None])
+        for b, ns in todo.values():
+            self._heights(b, ns)
+        return self.z
 
     def _keys(self):
         """{junction: what it is: its stretches of road}."""
@@ -512,11 +550,11 @@ class Junctions:
         return {r: tuple(v) for r, v in out.items()}
 
     def _heights(self, b, of):
-        """Step 2 of the junctions of [(junction, its place in the batch b)], and their heights."""
+        """Step 2 of the junctions at the places of in the batch b, and their heights."""
         chains, whole = b.chains, np.zeros(b.lp.A.shape[1])
         got = _map(lambda n: (None, b.shapes[n][2]) if b.shapes[n][0] is None else
-                   self._place(b.progs[n], chains, b.coffs[n], b.joins[n], b.shapes[n][0], b.shapes[n][2]), [n for _r, n in of])
-        for (root, n), (x, d) in zip(of, got):
+                   self._place(b.progs[n], chains, b.coffs[n], b.joins[n], b.shapes[n][0], b.shapes[n][2]), of)
+        for n, (x, d) in zip(of, got):
             prog, coff = b.progs[n], b.coffs[n]
             d["at"] = [round(float(v), 1) for v in np.concatenate([chains[c]["xy"] for c in prog.chains]).mean(0)]
             held = list(dict.fromkeys(d.pop("why", [])))[:_solve.NAMED_MOST]
@@ -524,16 +562,22 @@ class Junctions:
                              for col, u, v in d.pop("gone", [])]
             self.log.append(d)
             if x is None:
-                self.failed[root] = "the junction of %d roads round (%.1f, %.1f) has no answer (step 1 %s, step 2 %s): %s" % (
+                at = np.concatenate([int(self.off[chains[c]["path"]]) + chains[c]["first"] + np.arange(len(chains[c]["s"]))
+                                     for c in prog.chains])
+                self.failed.append((at, "the junction of %d roads round (%.1f, %.1f) has no answer (step 1 %s, step 2 %s): %s" % (
                     len(prog.chains), *d["at"], d["shape"], d.get("fit"),
-                    "; ".join(_solve._named(chains, b.problem.couplings, b.problem.why, b.problem.names, held)))
+                    "; ".join(_solve._named(chains, b.problem.couplings, b.problem.why, b.problem.names, held)))))
                 continue
             whole[prog.cols] = x
             for q in prog.chains:
                 ch = chains[q]
                 o = int(self.off[ch["path"]]) + ch["first"]
-                self.z[o:o + len(ch["s"])] = np.asarray(
-                    _curves.basis(ch["curve"], ch["s"]) @ x[coff[q]:coff[q] + ch["curve"].n_control]).ravel()
+                at = slice(o, o + len(ch["s"]))
+                z = np.asarray(_curves.basis(ch["curve"], ch["s"]) @ x[coff[q]:coff[q] + ch["curve"].n_control]).ravel()
+                for there in (self.z[at], self.given[at]):      # (the cuts' samples: both sides have a height)
+                    gap = np.abs(z - there)
+                    self.cuts += gap[np.isfinite(gap)].tolist()
+                self.z[at] = z
         self.past += _solve.past(b.problem, b.lp, whole)
         self.parted += _solve.parted(b.problem, b.lp, whole)
 
@@ -559,9 +603,12 @@ class Junctions:
             rows[g].append(tuple(np.concatenate(v) for v in zip(*r)))
         return [_csr(rs, prog.n) for rs, prog in zip(rows, progs)]
 
+    def _lone_paths(self):
+        return [p for p, (ids, _l) in self.of_path.items() if not ids and self.want[self.sm.of(p)].any()]
+
     def _lone(self):
         """The paths no road meets: each alone, step 1's program."""
-        lone = [p for p, (ids, _l) in self.of_path.items() if not ids]
+        lone = self._lone_paths()
         if not lone:
             return
         chains = [dict(_problem.part(self.pr.chains[p], 0, int(self.off[p + 1] - self.off[p]) - 1), piece=n)
@@ -573,7 +620,8 @@ class Junctions:
             if r.status == "Optimal":
                 self.z[self.sm.of(p)] = np.asarray(_curves.basis(ch["curve"], ch["s"]) @ r.x[:prog.n]).ravel()
             else:
-                self.failed[("path", p)] = "the road %s alone has no answer (HiGHS %s)" % (self.pr.names[p], r.status)
+                self.failed.append((np.arange(self.off[p], self.off[p + 1]),
+                                    "the road %s alone has no answer (HiGHS %s)" % (self.pr.names[p], r.status)))
 
 
 def _map(f, items):

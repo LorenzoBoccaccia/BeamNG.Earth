@@ -185,7 +185,7 @@ def _ranges(hit):
 
 def _roads_near(frame, md, home, x, y, mapped):
     """[roads layer] of map cell home and the 8 round it as the build has them near the line vertex (x, y) (frame m):
-    the 3D solve asked only for the roads in reach, never for whole cells (which solved every block kilometres round a
+    the 3D solve asked only for the roads in reach, never for whole cells (which solved every road kilometres round a
     vertex: half of a5_underpass's build, #938). In reach: a public road with its carriageway mapped within LOOK_M +
     grade3d.plan.REACH_M of the vertex. A road is mapped in one place and the solve may push it to another; REACH_M is
     the margin for that, not a proven bound: the solve has none on how far a road moves (nor were the nine whole cells
