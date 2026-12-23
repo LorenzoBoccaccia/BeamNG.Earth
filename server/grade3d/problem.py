@@ -13,9 +13,9 @@ and the clearances), every coupling a constraint.
   structure; the upper's approaches rise from their landings instead, AGENTS.md 5; the coordinator, #716).
 - Where the volumes of two paths at two levels intersect (samples.volumes, #155): the upper over the lower by its need
   at every pair of the intersection ("clear", ("volume", a, b) of members a and b: one group, named as a clearance).
-- Two roads on the ground that overlap, or that run side by side into a join with no room for a wall between their lanes,
-  are one pavement (pavement, from samples.shared): their heights differ by the lean at most, kind "lean". A pair a
-  clearance holds is none.
+- Where one road's lanes are inside another's pavement they are one surface, kind "on" (surfaces). Side by side into a join
+  with no room for a wall between their lanes, their heights differ by the lean at most, kind "lean" (pavement). A pair a
+  clearance holds is neither.
 - A road going on into another at a join (an end of one meets the other's line within MERGE_DEG of straight on: a ramp
   leaving or entering a road) has one grade there too: the first's grade is the cosine of their angle times the
   other's (kind "grade").
@@ -31,7 +31,7 @@ import numpy as np
 
 import grading as _grading
 
-from . import curves as _curves, landings as _landings
+from . import curves as _curves, landings as _landings, surfaces as _surfaces
 
 CLEAR_PAD_M = 1.5           # m past the upper's half width the lower is held under it (a shoulder, a parapet)
 MIN_STEP_M = 0.5            # m: a path whose step is shorter has no vertical curve
@@ -210,7 +210,7 @@ def shape(chains):
     elsewhere the curve through the chain's "line" (reference): tau goes on over a deck at the slope of the road's last
     metres on the ground, 72 m up at the Nanpu Bridge."""
     knots = _curves.knots_many([ch["events"] for ch in chains], [np.asarray(ch["s"], np.float64) for ch in chains],
-                               [ch["ground"] for ch in chains], [ch["t"] for ch in chains])
+                               [ch["ground"] for ch in chains], [ch["t"] for ch in chains], [ch["must"] for ch in chains])
     for ch, k in zip(chains, knots):
         ch["curve"] = _curves.Curve(k)
     on = [np.asarray(ch["w"]) > 0 for ch in chains]
@@ -230,10 +230,11 @@ def part(ch, i0, i1):
     """The chain of samples i0..i1 of chain ch alone, its arc lengths from its own first sample (shape makes its curve)."""
     s = np.asarray(ch["s"], np.float64)
     out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "v", "lo", "tube", "land", "way", "ground",
-                                                           "road", "beside") and v is not None}
+                                                           "road", "beside", "lane", "tilt", "bank0", "leans", "ease")
+           and v is not None}
     out.update(s=s[i0:i1 + 1] - s[i0], ds=ch["ds"][i0:i1], glim=ch["glim"][i0:i1], step=ch["step"],
                line=None if ch["line"] is None else ch["line"][i0:i1 + 1])
-    for k in ("starts", "mouths", "events"):
+    for k in ("starts", "mouths", "events", "must"):
         v = np.asarray(ch[k], np.float64)
         out[k] = v[(v >= s[i0]) & (v <= s[i1])] - s[i0]
     return out
@@ -268,13 +269,6 @@ def pose(network, samples, laws, lines=None):
         ends = network.open_ends.get(p, ())
         ch["mouths"] = np.asarray(ends if len(ends) == 2 and p not in tied and np.asarray(ch["tube"]).all() else (), np.float64)
         chains.append(ch)
-    if lines is None:
-        lines = _landings.Map(lambda _line: (0,), lambda _cell: network.members,
-                              lambda xy: laws.t[np.argmin(np.hypot(*(samples.xy - xy).T))])
-    for p, ch in enumerate(chains):
-        ch["events"] = _curves._events(network, samples, p)
-        ch["line"] = reference(network, samples, p, ch, lines)
-    shape(chains)
     pr = Problem(chains, names=[name(network, path) for path in network.paths])
 
     def add(c, why):
@@ -321,31 +315,34 @@ def pose(network, samples, laws, lines=None):
         clear(pu, iu, pl, il, float(lay.need), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     for (pu, iu, pl, il), (need, why) in clears.items():
         add((pu, iu, pl, il, "ge", need), why)
-    pavement(network, samples, set(clears) | beside, add, chains)
+    held = set()
+    for pu, iu, pl, il in set(clears) | beside:
+        held.update(((pu, iu, pl), (pl, il, pu)))
+    for c in _surfaces.lay(network, samples, chains, held):
+        add(c, ("on", (c[0], c[2])))
+    pavement(network, samples, held, add, chains)
+    if lines is None:
+        lines = _landings.Map(lambda _line: (0,), lambda _cell: network.members,
+                              lambda xy: laws.t[np.argmin(np.hypot(*(samples.xy - xy).T))])
+    for p, ch in enumerate(chains):
+        ch["events"] = _curves._events(network, samples, p)
+        ch["line"] = reference(network, samples, p, ch, lines)
+    shape(chains)
     return pr
 
 
-def pavement(network, samples, clears, add, chains):
-    """The roads that are one pavement (samples.shared, #230): each sample of one with the other's line where
-    it is nearest (between that path's samples j and j + 1, at t of the way) a "lean" coupling (pa, ia, pb, j, "lean",
-    value, t): |z_a - z_b there| <= value: where their carriageways overlap, one surface, on the ground or on a deck:
-    SHARED_EPS_M plus what the one climbs as it leaves the other's line (lean); side by side, their lanes apart, the larger of SHARED_EPS_M plus JUNCTION_GRADE times the ground between their lanes (how far a pavement between
-    two roads leans) and the terrain's own difference between the two lines at the foot (the coordinator, #690, #707: the
-    rule keeps roads that share asphalt from parting, it does not flatten a hillside). The two roads' heights
-    are the pair's own alone: a pair a clearance holds (one passes over the other there: the clearance is its law), or
-    a crossing's beside it (over: a wall between), is no pavement (clears: those pairs, (upper path, sample, lower path,
-    sample))."""
-    held = set()
-    for pu, iu, pl, il in clears:
-        held.add((pu, iu, pl))
-        held.add((pl, il, pu))
+def pavement(network, samples, held, add, chains):
+    """The roads side by side into a join with no room for a wall between their lanes (samples.shared, #230): each sample of one
+    with the other's line where it is nearest (between that path's samples j and j + 1, at t of the way) a "lean" coupling
+    (pa, ia, pb, j, "lean", value, t): |z_a - z_b there| <= value: the larger of lean and the terrain's own difference between
+    the two lines at the foot (the coordinator, #690, #707: the rule keeps roads that share asphalt from parting, it does not
+    flatten a hillside). Where their lanes overlap they are one surface (surfaces). A pair a clearance holds or a wall
+    parts (held: (path, sample, other path)) is none."""
     posed = set()
     for pa, ia, pb, jb, t, d, c in samples.shared:
-        if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
+        la, lb = float(chains[pa]["lane"][ia]), float(chains[pb]["lane"][jb])
+        if d <= la + lb or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
             continue
-        sa, sb = samples.of(pa), samples.of(pb)
-        la = float(network.members[samples.member[sa][ia]].lane)
-        lb = float(network.members[samples.member[sb][jb]].lane)
         # (a lean whose foot is the other path's sample is a law of two samples, the same from either: posed once)
         foot = jb if t == 0.0 else jb + 1 if t == 1.0 else None
         if foot is not None:
@@ -354,27 +351,14 @@ def pavement(network, samples, clears, add, chains):
                 continue
             posed.add(key)
         ta, tb = np.asarray(chains[pa]["t"], np.float64), np.asarray(chains[pb]["t"], np.float64)
-        v = lean(d, la, lb, leaving(samples, pa, ia, pb, jb))
-        if d > la + lb:         # (side by side, their lanes apart: the strip between them lies as the terrain does)
-            hill = abs(float(ta[ia % len(ta)]) - float(tb[jb % len(tb)] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb % len(tb)])))
-            v = max(v, hill)
-        add((pa, ia, pb, jb, "lean", v, float(t)), ("ground", c))
+        hill = abs(float(ta[ia]) - float(tb[jb] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb])))
+        add((pa, ia, pb, jb, "lean", max(lean(d, la, lb), hill), float(t)), ("ground", c))
 
 
-def leaving(samples, pa, ia, pb, jb):
-    """The sine of the angle path pa runs at to path pb's line, at its sample ia and pb's jb: 0 alongside, 1 square to it."""
-    a, b = tangent(samples, pa, ia), tangent(samples, pb, jb)
-    return abs(float(a[0] * b[1] - a[1] * b[0]))
-
-
-def lean(d, la, lb, sin):
-    """m: how far apart in height two roads of one pavement (samples.shared) stand, their lines d m apart, their lanes'
-    half widths la and lb, before their terrain: the one at the angle of sine sin to the other (leaving): where their carriageways overlap one
-    surface: alongside, one height (SHARED_EPS_M: each road is built level across, so what they differ by is a ledge along the
-    lanes, #791); at an angle, grading.BANK_E_MAX of what it has gone from the other's line besides; side by side, their lanes apart, the strip
-    between them leaning JUNCTION_GRADE at most. The pavement's rows add the terrain's own difference to the second
-    (pavement); layers.Reach reads it as the tie's climb (samples.ties)."""
+def lean(d, la, lb):
+    """m: how far apart in height two roads of one pavement (samples.shared) stand at most, their lines d m apart, their lanes'
+    half widths la and lb, before their terrain: where their lanes overlap, what the one surface leans across them; side by
+    side, the strip between their lanes leaning JUNCTION_GRADE. layers.Reach reads it as the tie's climb (samples.ties)."""
     if d <= la + lb:
-        return SHARED_EPS_M + _grading.BANK_E_MAX * d * sin
+        return SHARED_EPS_M + _grading.BANK_E_MAX * d
     return SHARED_EPS_M + JUNCTION_GRADE * (d - la - lb)
-

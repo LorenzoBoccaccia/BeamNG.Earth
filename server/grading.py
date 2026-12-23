@@ -4036,10 +4036,14 @@ class _Planner:
             # apply adds back under the road (_tunnel_sections' too). Taken as the datum, the road on the ground stood
             # ROAD_LIFT over the deck it runs onto: a 4 cm step at each of Otto's I-80 abutments, #778)
             z = solved_line(xy, zs, "road %s" % fid) - ROAD_LIFT
-            if np.abs(z - np.asarray(p.z, np.float64)).max() < 1e-6:
+            from grade3d import region as _g3r
+            own = np.zeros(len(xy)) if getattr(p, "bank", None) is None else np.asarray(p.bank, np.float64)
+            lean = _g3r.lean_at(self, _Planner._homes_of(self, xy) if key is None else [key], str(fid).split(":")[0], xy)
+            lean = np.where(np.isfinite(lean), lean, own)
+            if np.abs(z - np.asarray(p.z, np.float64)).max() < 1e-6 and np.abs(lean - own).max() < 1e-9:
                 continue
             np_ = Plan(p.xy, z, p.half, p.abut, p.cut, p.road_half)
-            np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
+            np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, lean if lean.any() else None
             np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
             np_.steep = getattr(p, "steep", False)
             for a_ in ("tunnel_section", "open_tunnel"):

@@ -49,6 +49,7 @@ class Part:
     diagnostics: dict
     decks: list = ()
     moves: dict = field(default_factory=dict)
+    leans: dict = field(default_factory=dict)       # as moves: the cross slope of the roads on the ground, m per m up along (x, y)
     index: dict = field(default_factory=dict, repr=False, compare=False)     # (fid, mode): _Segments, made once (z_at)
 
 
@@ -109,6 +110,31 @@ def _moves(net, sm, pr, z, where_):
             m = net.members[i]
             got.setdefault(outputs.fid_of(m), []).append((xy, v, outputs.MODE[m.kind]))
     return _segments(got)
+
+
+def _leans(net, sm, z, lean):
+    """Part.leans of the cross slopes lean (N,) (toward each path's left) where z has a height."""
+    tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))])
+    x, y = (np.where(np.isfinite(z), v, np.nan) for v in (-tan[:, 1] * lean, tan[:, 0] * lean))
+    got = {}
+    for (i, xy, vx), (_i, _xy, vy) in zip(outputs.pieces(net, sm, x), outputs.pieces(net, sm, y)):
+        m = net.members[i]
+        if m.kind == "ground":
+            got.setdefault(outputs.fid_of(m), []).append((xy, np.c_[vx, vy], outputs.MODE[m.kind]))
+    return _segments(got)
+
+
+def lean_at(planner, homes, fid, xy):
+    """(k,) the cross slope (m per m toward its left) of road fid's line xy (k, 2) as solved in the map cells homes; NaN where
+    no part has it."""
+    xy = np.asarray(xy, np.float64)[:, :2]
+    tan, out = _tangents(xy), np.full((len(xy), 2), np.nan)
+    for part in solved(planner, homes):
+        on = np.flatnonzero(np.isnan(out[:, 0]))
+        if not len(on):
+            break
+        out[on] = _value_at(part, "leans", fid, outputs.MODE["ground"], xy[on], tan[on], np.full((len(on), 2), np.nan))
+    return -tan[:, 1] * out[:, 0] + tan[:, 0] * out[:, 1]
 
 
 def shore(planner, net, sm, g):
@@ -219,8 +245,9 @@ def _solve(planner, key, pts, got):
         mv = _moves(net, sm, pr, z, where(planner, pts))
     diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(given).sum()),
             "cells": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
-            "entrances": [e for d in js.log for e in d["entrance"]], "cuts": len(js.cuts), "gap": max(js.cuts, default=0.0), "past": js.past, "parted": js.parted}
-    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, mv)
+            "entrances": [e for d in js.log for e in d["entrance"]], "cuts": len(js.cuts), "gap": max(js.cuts, default=0.0), "past": js.past, "parted": js.parted,
+            "joined": max(js.joined, default=0.0), "joins": len(js.joined)}
+    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, mv, _leans(net, sm, z, js.lean))
 
 
 def _known(planner, pts, parts):

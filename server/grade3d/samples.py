@@ -194,7 +194,7 @@ def ties(network, sm):
         if _layers._key(ma) != _layers._key(mb):
             continue
         out.append((pa, float(sm.s[a]), pb, float(sm.s[j] + t * (sm.s[j1] - sm.s[j])),
-                    _problem.lean(d, float(ma.lane), float(mb.lane), _problem.leaving(sm, pa, ia, pb, jb))))
+                    _problem.lean(d, float(ma.lane), float(mb.lane))))
     return out
 
 

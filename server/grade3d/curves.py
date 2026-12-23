@@ -317,17 +317,21 @@ def knots_all(network, sm, paths, ground_t):
                       [kinds[sm.member[sm.of(p)]] for p in paths], ground_t)
 
 
-def knots_many(events, stations, on_ground, ground_t):
+def _within(must, k, length):
+    return np.zeros(0) if must is None else np.clip(np.asarray(must[k], np.float64), 0.0, length)
+
+
+def knots_many(events, stations, on_ground, ground_t, must=None):
     """knots_all by the lines alone: each one's events (their stations), its samples' stations (ascending from 0 to its
-    length), which of them are on the ground, and their ground."""
+    length), which of them are on the ground, and their ground; must: the stations each has a breakpoint at whatever else."""
     out = [None] * len(stations)
     live = []                                                   # (index, knots, stations of the ground, their ground)
     for k, (ev, st, on) in enumerate(zip(events, stations, on_ground)):
         length = float(st[-1])
         if length < MIN_KNOT_M:
-            out[k] = np.array([0.0, length])
+            out[k] = np.unique(np.r_[0.0, length, _within(must, k, length)])
             continue
-        out[k] = np.unique(_on(st, _fill(_merge(np.asarray(ev, np.float64), length))))
+        out[k] = np.unique(np.r_[_on(st, _fill(_merge(np.asarray(ev, np.float64), length))), _within(must, k, length)])
         if on.any():
             live.append((k, st[on], np.asarray(ground_t[k], np.float64)[on]))
     while live:

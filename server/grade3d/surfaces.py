@@ -1,0 +1,159 @@
+"""One surface where roads meet (the user, 2026-12-23, #791: "join tangents and positions, hence bezier").
+
+    lay(network, samples, chains, held) -> [coupling]     the joining roads' rows; each chain's cross slope unknowns set on it
+
+A sample of a road inside another's pavement is on that road's surface: a plane across the road that goes along its line,
+leaning by its cross slope (m per m toward its left). Each sample is on one road's surface at most, the first in one fixed
+order of the roads (order), so the roads round a node never contradict each other. A coupling
+(path a, sample i, path b, sample j, "on", d, t, (cos, sin), height, tangent) says of a's sample i, with its foot on b's line
+between its samples j and j + 1 at t of the way, d m to b's left of it, the angle from a's direction to b's (cos, sin):
+- height: z_a = z_b + d x b's cross slope;
+- tangent: a's grade is the surface's slope along a. At the first sample past the pavement, where a's own curve starts;
+- always: a's cross slope is the surface's slope across a (roads on the ground alone).
+
+The chains get, one value a sample: tilt (whether the cross slope is an unknown there), bank0 (what it is measured from: the
+road's own superelevation, grading.bank), leans (the most it may be, inf where the surface it is on decides), ease (the most
+it changes a metre to the next sample), lane (its lanes' half width); and must, the stations its curve has breakpoints at."""
+from types import SimpleNamespace
+
+import numpy as np
+
+import grading as _grading
+
+FREE_KNOTS = 2              # breakpoints in the link after a join: its height and tangent there and its bend are its own
+STEEPEST = 0.20             # the steepest cross slope a road can be asked for by a surface it joins (its road's grade)
+# The edge of a carriageway climbs this much more than its line at most as the road leans over (AASHTO's Green Book, table
+# 3-15, maximum relative gradients), by the speed it is driven at (km/h).
+EASE_KMH = (20.0, 40.0, 60.0, 80.0, 100.0, 130.0)
+EASE_GRADE = (0.0080, 0.0070, 0.0060, 0.0050, 0.0044, 0.0035)
+
+
+def order(samples, chains):
+    """(paths,) each path's place in the order of the roads: the faster first, then the wider, then the longer."""
+    key = [(-float(np.max(c["v"], initial=0.0)), -float(np.max(c["lane"], initial=0.0)), -float(c["s"][-1]), p)
+           for p, c in enumerate(chains)]
+    out = np.zeros(len(chains), np.int64)
+    out[[k[-1] for k in sorted(key)]] = np.arange(len(chains))
+    return out
+
+
+def _unit(xy, i, j):
+    d = xy[min(j, len(xy) - 1)] - xy[max(i, 0)]
+    n = float(np.hypot(*d))
+    return d / n if n > 0 else np.zeros(2)
+
+
+def _foot(xy, q):
+    """(j, t) of the point q's foot on the line xy; None past either end."""
+    a, ab = xy[:-1], np.diff(xy, axis=0)
+    L2 = np.maximum((ab * ab).sum(1), 1e-12)
+    t = ((q - a) * ab).sum(1) / L2
+    tc = np.clip(t, 0.0, 1.0)
+    j = int(np.argmin(np.hypot(*(a + tc[:, None] * ab - q).T)))
+    if (j == 0 and t[j] < 0.0) or (j == len(ab) - 1 and t[j] > 1.0):
+        return None
+    return j, float(tc[j])
+
+
+def _own_bank(network, samples, p, ground):
+    """(k,) the superelevation of path p's bends (grading.bank), 0 off the ground."""
+    member, xy = samples.member[samples.of(p)], samples.xy[samples.of(p)]
+    out = np.zeros(len(xy))
+    if len(xy) < 3 or np.hypot(*(xy[0] - xy[-1])) < 1.0:      # (a ring is level across: grading.RING_LEVEL_ON)
+        return out
+    cut = np.flatnonzero(np.diff(np.where(ground, member, -1))) + 1
+    for k in np.split(np.arange(len(xy)), cut):
+        cls = str(network.members[member[k[0]]].cls)
+        if not ground[k[0]] or len(k) < 3 or cls.partition("_")[0] not in _grading.BANK_DESIGN:
+            continue
+        spec = SimpleNamespace(kind="paved", cls=cls.partition("_")[0], link=cls.endswith("_link"))
+        on = (k[0] > 0 and ground[k[0] - 1], k[-1] + 1 < len(xy) and ground[k[-1] + 1])
+        b = _grading.bank(xy[k], spec, (k[0] > 0 and not on[0], k[-1] + 1 < len(xy) and not on[1]), (int(on[0]), int(on[1])))
+        if b is not None:
+            out[k] = b
+    return out
+
+
+def lay(network, samples, chains, held):
+    """The module's docstring. held: the pairs a clearance holds or a wall parts, (path, sample, other path)."""
+    road = np.array([m.kind == "ground" for m in network.members])
+    lane = np.array([float(m.lane) for m in network.members])
+    for p, c in enumerate(chains):
+        m = samples.member[samples.of(p)]
+        c.update(lane=lane[m], must=np.zeros(0))
+        n = len(m)
+        c.update(tilt=np.zeros(n, bool), leans=np.full(n, _grading.BANK_E_MAX), ease=np.zeros(n), bank0=_own_bank(network, samples, p, road[m]))
+    rank = order(samples, chains)
+    joined = {}
+    for pa, ia, pb, ib in samples.joins:
+        joined.setdefault((pa, ia % len(chains[pa]["s"])), set()).add(pb)
+        joined.setdefault((pb, ib % len(chains[pb]["s"])), set()).add(pa)
+    on = {}                                 # {path: {its sample: (the road whose surface it is on, j, t)}}
+    for pa, ia, pb, jb, t, d, _c in samples.shared:
+        if rank[pb] > rank[pa] or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
+            continue
+        xa, xb = samples.xy[samples.of(pa)], samples.xy[samples.of(pb)]
+        cos = float(_unit(xa, ia - 1, ia + 1) @ _unit(xb, jb, jb + 1))
+        if d >= chains[pb]["lane"][jb] + chains[pa]["lane"][ia] * abs(cos):
+            continue                        # (no part of a's width there is on b)
+        got = on.setdefault(pa, {}).get(ia)
+        if got is None or rank[pb] < rank[got[0]]:
+            on[pa][ia] = (pb, jb, t)
+    out = []
+    for pa in sorted(on):
+        at, xa = on[pa], samples.xy[samples.of(pa)]
+        n = len(xa)
+        for i in sorted(at):                # (the first sample past the pavement: a's own curve starts there)
+            for k in (i - 1, i + 1):
+                if 0 <= k < n and k not in at:
+                    pb = at[i][0]
+                    foot = _foot(samples.xy[samples.of(pb)], xa[k]) if len(samples.xy[samples.of(pb)]) > 1 else None
+                    if foot is not None and (pa, k, pb) not in held:
+                        at[k] = (pb, *foot)
+        own = sorted(at)
+        tangent, must = set(), set(own)
+        for i, k in zip([-1] + own, own + [n]):
+            free = k - i - 1
+            if free < 1:
+                continue
+            ends = [q for q in (i, k) if 0 <= q < n]
+            if free >= FREE_KNOTS or len(ends) < 2:
+                tangent.update(ends)
+            for q, step in ((i, 1), (k, -1)):
+                if 0 <= q < n:
+                    must.update(q + step * m for m in range(1, FREE_KNOTS + 1) if i < q + step * m < k)
+        chains[pa]["must"] = np.asarray(chains[pa]["s"], np.float64)[sorted(must)]
+        for i in own:
+            pb, j, t = at[i]
+            xb = samples.xy[samples.of(pb)]
+            u, v = _unit(xa, i - 1, i + 1), _unit(xb, j, j + 1)
+            foot = xb[j] + t * (xb[min(j + 1, len(xb) - 1)] - xb[j])
+            d = float((xa[i] - foot) @ np.array([-v[1], v[0]]))
+            level = pb in joined.get((pa, i), ()) and abs(d) < 0.01       # (the map's own join holds the two at one height)
+            out.append((pa, i, pb, j, "on", d, float(t), (float(u @ v), float(u[0] * v[1] - u[1] * v[0])), not level,
+                        i in tangent))
+    _slopes(samples, chains, road, on, out)
+    return out
+
+
+def _slopes(samples, chains, road, on, rows):
+    """Where the cross slopes are unknowns: at the feet of the roads joining and at a joining road's own samples on a surface,
+    and as far either way as the lean takes to go."""
+    seeds = [set() for _ in chains]
+    for pa, i, pb, j, _k, _d, t, *_r in rows:
+        seeds[pa].add(i)
+        seeds[pb].update((j, min(j + 1, len(chains[pb]["s"]) - 1)) if t > 0 else (j,))
+    for p, c in enumerate(chains):
+        if not seeds[p]:
+            continue
+        s, ground = np.asarray(c["s"], np.float64), road[samples.member[samples.of(p)]]
+        kmh = 3.6 * np.asarray(c["v"], np.float64)
+        ease = np.interp(np.where(np.isfinite(kmh), kmh, 50.0), EASE_KMH, EASE_GRADE) / np.maximum(c["lane"], 1.0)
+        at = np.array(sorted(seeds[p]))
+        off = np.abs(s[:, None] - s[at]).min(1)
+        c["ease"] = ease
+        c["tilt"] = ground & (off <= STEEPEST / ease)
+        mine = np.array(sorted(on.get(p, ())), np.int64)
+        if len(mine):                       # (the surface it is on decides its slope there, and it eases from it)
+            c["leans"] = np.maximum(_grading.BANK_E_MAX, STEEPEST - ease * np.abs(s[:, None] - s[mine]).min(1))
+            c["leans"][mine] = np.inf

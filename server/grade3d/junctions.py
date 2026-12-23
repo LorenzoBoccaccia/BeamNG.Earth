@@ -116,6 +116,8 @@ class Junctions:
         self.given = np.full(len(samples), np.nan) if given is None else np.asarray(given, np.float64)
         self.off = np.asarray(samples.off, np.int64)
         self.z = np.full(len(samples), np.nan)
+        self.lean = np.concatenate([np.asarray(c["bank0"], np.float64) for c in problem.chains] or [np.zeros(0)])   # (the cross slopes)
+        self.joined = []                    # ((m, m/m): how far each joining road is off the surface it joins)
         self.log = []                       # ([dict] one per junction solved)
         self.past, self.parted = [], []     # (solve.past, solve.parted of the junctions solved)
         self.failed = []                    # ((samples (k,), why) of each junction and lone road with no answer)
@@ -344,7 +346,7 @@ class Junctions:
                 ev = np.asarray(ch["events"], np.float64)
                 if more:
                     ev = ev[np.abs(ev[:, None] - np.array(more)).min(axis=1) >= KNOT_M]
-                ch.update(piece=n, path=p, first=i0, core=core, ends=(a, b), name=self.pr.names[p],
+                ch.update(cut=(a is not None, b is not None), piece=n, path=p, first=i0, core=core, ends=(a, b), name=self.pr.names[p],
                           events=np.sort(np.r_[ev, more]))
                 where.setdefault(p, []).append((*self.cores[q][1:], i0, len(chains)))
                 chains.append(ch)
@@ -363,21 +365,38 @@ class Junctions:
 
     def _rigid(self, prog, chains, coff, joins, core):
         """(n, 2): the plan place of each control height of the cores (0 at the others), about their middle, in units of their
-        reach: what a tilt moves each by. Two roads at a join are at one place."""
+        reach: what a tilt moves each by. Two roads at a join are at one place. A cross slope's is its road's left: the surfaces
+        lean with the junction."""
         X = np.zeros((prog.n, 2))
+        heights = core & ~self._sloped(prog, chains, coff)
         for c in prog.chains:
             X[coff[c]:coff[c] + len(chains[c]["plan"])] = chains[c]["plan"]
-        X -= X[core].mean(0)
+        X -= X[heights].mean(0)
         J = joins[np.asarray(abs(joins) @ (~core).astype(np.float64)).ravel() == 0]
         if J.shape[0]:
             for d in (0, 1):
                 X[:, d] -= lsmr(J, J @ X[:, d], atol=1e-14, btol=1e-14, maxiter=4 * J.shape[0] + 100)[0]
-        X[~core] = 0.0
-        return X / max(1.0, float(np.abs(X).max()))
+        X[~heights] = 0.0
+        reach = max(1.0, float(np.abs(X).max()))
+        for c in prog.chains:
+            ch = chains[c]
+            on = np.flatnonzero(ch["tilt"])
+            if len(on):
+                d = np.gradient(ch["xy"], axis=0)[on]
+                X[coff[c] + ch["curve"].n_control + np.arange(len(on))] = np.c_[-d[:, 1], d[:, 0]] / np.hypot(*d.T)[:, None]
+        return X / reach
+
+    @staticmethod
+    def _sloped(prog, chains, coff):
+        """(prog.n,) bool: the columns that are cross slopes, not heights."""
+        out = np.zeros(prog.n, bool)
+        for c in prog.chains:
+            out[coff[c] + chains[c]["curve"].n_control:coff[c] + _solve.width(chains[c])] = True
+        return out
 
     def _core(self, prog, chains, coff):
-        """(prog.n,) bool: the control heights the cores are drawn by."""
-        core = np.zeros(prog.n, bool)
+        """(prog.n,) bool: the control heights the cores are drawn by, and the cross slopes."""
+        core = self._sloped(prog, chains, coff)
         for c in prog.chains:
             ch = chains[c]
             s = np.asarray(ch["s"][ch["core"][0]:ch["core"][1] + 1])
@@ -417,7 +436,7 @@ class Junctions:
         """(Result, x, [entrance columns let go]): step 2, from the shape x1. move: the junction may move (False: what its
         move gains is measured against)."""
         n, ncol = prog.n, len(prog.cols)
-        T = np.c_[core.astype(np.float64), self._rigid(prog, chains, coff, joins, core)] if move else np.zeros((n, 0))
+        T = np.c_[(core & ~self._sloped(prog, chains, coff)).astype(np.float64), self._rigid(prog, chains, coff, joins, core)] if move else np.zeros((n, 0))
         k = T.shape[1]
         rest = np.r_[np.flatnonzero(~core), np.arange(n, ncol)]
         base = np.zeros(ncol)
@@ -564,9 +583,9 @@ class Junctions:
     def _heights(self, b, of):
         """Step 2 of the junctions at the places of in the batch b, and their heights."""
         chains, whole = b.chains, np.zeros(b.lp.A.shape[1])
-        got = _map(lambda n: (None, b.shapes[n][2]) if b.shapes[n][0] is None else
+        got_ = _map(lambda n: (None, b.shapes[n][2]) if b.shapes[n][0] is None else
                    self._place(b.progs[n], chains, b.coffs[n], b.joins[n], b.shapes[n][0], b.shapes[n][2]), of)
-        for n, (x, d) in zip(of, got):
+        for n, (x, d) in zip(of, got_):
             prog, coff = b.progs[n], b.coffs[n]
             d["at"] = [round(float(v), 1) for v in np.concatenate([chains[c]["xy"] for c in prog.chains]).mean(0)]
             held = list(dict.fromkeys(d.pop("why", [])))[:_solve.NAMED_MOST]
@@ -590,6 +609,14 @@ class Junctions:
                     gap = np.abs(z - there)
                     self.cuts += gap[np.isfinite(gap)].tolist()
                 self.z[at] = z
+                on = np.flatnonzero(ch["tilt"])
+                self.lean[at][on] = np.asarray(ch["bank0"], np.float64)[on] + x[coff[q] + ch["curve"].n_control:coff[q] + _solve.width(ch)]
+        got = _solve._surface_rows(b.problem, b.lp.lay["off"], b.lp.lay["coff"], b.lp.lay["N"], b.lp.lay["Z"], b.lp.lay["E"],
+                                   b.lp.lay["bank0"])
+        if got:
+            done = np.isin(b.lp.lay["piece"][[b.problem.couplings[k][0] for k in got[2]]],
+                           [n for n, (x, _d) in zip(of, got_) if x is not None])
+            self.joined += np.abs(got[0] @ whole[:b.lp.lay["N"]] - got[1])[done].tolist()
         self.past += _solve.past(b.problem, b.lp, whole)
         self.parted += _solve.parted(b.problem, b.lp, whole)
 
@@ -657,7 +684,7 @@ class _Batch:
             ch["plan"] = np.c_[x, y]
         self.chains, self.problem = chains, _problem.Problem(chains, cps, why, [ch["name"] for ch in chains])
         self.lp, self.progs = js._split(self.problem, len(roots))
-        self.coffs = [dict(zip(g.chains, np.cumsum([0] + [chains[c]["curve"].n_control for c in g.chains]).tolist()))
+        self.coffs = [dict(zip(g.chains, np.cumsum([0] + [_solve.width(chains[c]) for c in g.chains]).tolist()))
                       for g in self.progs]
         self.joins = js._joins(chains, cps, self.progs, self.coffs)
         self.shapes = _map(lambda a: js._shape(a[0], chains, a[1]), list(zip(self.progs, self.coffs)))

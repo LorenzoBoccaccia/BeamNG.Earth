@@ -142,7 +142,7 @@ def _approaches(network, samples, problem, z):
             if end(pb, ib):
                 tied.setdefault(pb, set()).add(pa)
     for cp, (what, _k) in zip(problem.couplings, problem.why):     # (one pavement, #691: the two one surface there)
-        if cp[4] == "lean" and cp[0] != cp[2]:
+        if cp[4] in ("lean", "on") and cp[0] != cp[2]:
             tied.setdefault(cp[0], set()).add(cp[2])
             tied.setdefault(cp[2], set()).add(cp[0])
     uppers = {pu for pu, _pl in clear}
