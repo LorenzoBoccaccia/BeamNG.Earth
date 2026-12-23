@@ -933,3 +933,32 @@ def test_two_roads_no_move_can_give_a_wall_s_room_stand_at_one_level():
     _held(got)
     assert got["room_excess_max"] < 1e-6, got
     assert abs(_z(net, sm, sol, "high", x=0.0) - _z(net, sm, sol, "low", x=0.0)) <= grading.WALL_CUT_M + 1e-6
+
+
+def test_a_tie_no_map_makes_gives_way_to_a_clearance_the_map_makes():
+    # (#555, Yan'an Road: a ramp leaves the primary at their join, 160 m on the ground beside it, then a deck across it.
+    # No room for a wall between them holds the ramp within 2 m of the primary up to where the deck starts, 10 m from the
+    # clearance over it)
+    prim = _m("prim", _line(-200, 0, 400, 0, 121))
+    ramp = _m("ramp", np.array([[-160.0, 0.0], [-150.0, 6.0], [-140.0, 12.0]] + [[float(x), 12.0] for x in range(-135, 1, 5)]))
+    deck = _m("deck", np.array([[0.0, 12.0], [10.0, 0.0], [60.0, -60.0], [160.0, -180.0]]), "deck", level=1.0)
+    net = network.build([prim, ramp, deck])
+    sm = samples.sample(net, layers.order(net))
+    pr = problem.pose(net, sm, laws.lay(net, sm, np.full(len(sm), 10.0)))
+    assert any(w[0] == "clear" for w in pr.why), pr.summary()
+    p, q = (next(k for k, n in enumerate(pr.names) if key in n) for key in ("ramp", "prim"))
+    xp, xq = np.asarray(pr.chains[p]["xy"]), np.asarray(pr.chains[q]["xy"])
+    for i in np.flatnonzero((xp[:, 0] > -140.0) & (xp[:, 0] <= 0.0) & (xp[:, 1] > 0.0)).tolist():
+        pr.couplings.append((p, i, q, int(np.hypot(*(xq - xp[i]).T).argmin()), "within", 2.0))
+        pr.why.append(("room", 0))
+    sol = solve.solve(pr)
+    got, parted = solve.measure(pr, sol), sol.diagnostics["parted"]
+    assert got["clear_short_max"] < 0.05 and got["join_gap_max"] < 1e-6, got
+    assert len(parted) == 1 and parted[0]["tie"] == "room" and abs(parted[0]["total"] - parted[0]["m"] - 2.0) < 1e-3, parted
+    assert parted[0]["m"] > 1.0 and abs(parted[0]["at"][0]) < 10.0, parted      # (the most where the deck starts)
+    assert abs(got["room_excess_max"] - parted[0]["m"]) < 1e-2, (got, parted)
+    # (nothing asks the two apart without the clearance: the tie holds)
+    keep = [k for k, w in enumerate(pr.why) if w[0] != "clear"]
+    pr.couplings, pr.why = [pr.couplings[k] for k in keep], [pr.why[k] for k in keep]
+    sol = solve.solve(pr)
+    assert not sol.diagnostics["parted"] and solve.measure(pr, sol)["room_excess_max"] < 1e-6
