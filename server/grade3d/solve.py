@@ -60,7 +60,9 @@ TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's con
 LAW_W = 1000.0              # of the median earthwork weight per m: a metre of road past a law by 1 g (_law_rows), and ...
 LAW_RISE = 10.0             # ... this many times it past LAW_KNEE_G, so an excess spreads along the road
 LAW_KNEE_G = 0.05           # g
-LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first)
+LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first), ...
+DRIVE_FIRST_M = 1000.0      # ... and a g m of a major road's drive law's, LAW_RISE times that past LAW_KNEE_G
+DRIVE_HOLD_GM = 1.0e-3      # g m: the drive law's least excess (the first solve's) is held to within this after it
 TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a free piece's height off its ground's curve
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
                             # dipped 11 cm short between two stations at Popoli's A25)
@@ -114,7 +116,7 @@ def _run(lp, options):
     m.a_matrix_.num_col_, m.a_matrix_.num_row_ = m.num_col_, m.num_row_
     first_s, nit0 = None, 0
     if lp.first is not None:
-        # (the first of an order of solves: its own costs; then the LP's, with what it reached held by one more row,
+        # (the first of an order of solves: its own costs; then the LP's, with what it reached held by a row more each,
         # from its basis)
         m.col_cost_ = np.asarray(lp.first, np.float64)
     h.passModel(m)
@@ -125,10 +127,10 @@ def _run(lp, options):
         first_s = time.perf_counter() - t0
         info = h.getInfo()
         nit0 = int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
-        held = np.asarray(lp.first if lp.held is None else lp.held, np.float64)
-        idx = np.flatnonzero(held).astype(np.int32)
-        reached = float(held @ np.asarray(h.getSolution().col_value, np.float64))
-        h.addRow(-inf, reached + lp.hold, len(idx), idx, held[idx])
+        x = np.asarray(h.getSolution().col_value, np.float64)
+        for held, slack in lp.held:
+            idx = np.flatnonzero(held).astype(np.int32)
+            h.addRow(-inf, float(held @ x) + slack, len(idx), idx, np.asarray(held, np.float64)[idx])
         n = int(A.shape[1])
         h.changeColsCost(n, np.arange(n, dtype=np.int32), np.asarray(lp.cost, np.float64))
         h.run()
@@ -232,7 +234,7 @@ class LP:
     define the costs' parts, never relaxed); lay the layout (Z, off, coff, N, ...).
 
     first (costs, or None): an order of solves. The least of first x under the rows comes first; then the least of cost x
-    with held x (first's own costs where None) kept at what it was there plus hold (one more row, from the first solve's
+    with each of held [(costs, slack)] kept at what it was there plus its slack (a row more each, from the first solve's
     basis)."""
     cost: np.ndarray
     A: sp.csr_matrix
@@ -243,8 +245,7 @@ class LP:
     groups: list
     lay: dict = field(default_factory=dict)
     first: np.ndarray = None
-    hold: float = 0.0
-    held: np.ndarray = None
+    held: list = ()
 
 
 def lp_of(cost, A_ub=None, b_ub=None, A_eq=None, b_eq=None, bounds=None):
@@ -790,12 +791,21 @@ def program(problem):
     hi = np.full(ncol, np.inf)
     hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G
     lp = rows.lp(cvec, np.r_[np.full(N, -np.inf), np.zeros(ncol - N)], hi, lay)
-    if kp:  # (invariant 1, an order of solves: the entrances' least offset first, then the costs with it held)
-        lp.first = np.r_[np.zeros(N + 2 * m + 2 * K), np.ones(2 * kp), np.zeros(2 * kt), np.tile(LAW_FIRST_M * laws["m"], 4)]
-        # (the offset alone is held: what the laws gave way there is priced beside the earthwork again. Held too, it was
-        # bought at any earthwork: Barcelona's street 20 m up to bring a car park's lane in 0.17 steep, #555)
-        lp.held = np.r_[np.zeros(N + 2 * m + 2 * K), np.ones(2 * kp), np.zeros(2 * kt + 4 * kl)]
-        lp.hold = PORTAL_HOLD_M
+    drive = np.array([g[0] == "drive" for g in laws["group"]], bool)
+    if kp or drive.any():
+        # (an order of solves: invariant 3's 0.20 g for a major road, the only roads with a drive law, gives way only
+        # where no answer holds it, the coordinator on #555: at a price beside the earthwork Paris' trunk gave it up for
+        # 1500 m2; then invariant 1's entrances' least offset. Then the costs, with both held. What the grade and curve
+        # laws gave way there is priced beside the earthwork again: held too, it was bought at any earthwork, Barcelona's
+        # street 20 m up to bring a car park's lane in 0.17 steep)
+        dw = np.where(drive, laws["m"], 0.0)
+        excess = np.tile(np.r_[dw, LAW_RISE * dw], 2)
+        zero = np.zeros(N + 2 * m + 2 * K)
+        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt),
+                         np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST_M * excess]
+        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt), excess], DRIVE_HOLD_GM)] if drive.any() else []
+        if kp:
+            lp.held.append((np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + 4 * kl)], PORTAL_HOLD_M))
     return lp
 
 

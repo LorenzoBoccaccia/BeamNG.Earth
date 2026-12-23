@@ -191,7 +191,7 @@ def test_the_drive_law_gives_way_by_the_g_of_the_speed_it_is_written_at():
     slow = _chain(np.full(3, 10.0), [[0.0, 9.0], [10.0, 9.0], [20.0, 9.0]], 1000.0, 0.5, 0.0, ground=False)
     R = 25.0 ** 2 / (laws.DRIVE_LIFT_G * laws.DRIVE_G)
     deck["drive"] = np.full(3, R)
-    end = _chain(np.full(2, 10.0), [[0.0, 5.0], [0.0, 105.0]], 0.0, 0.0, 1e6)
+    end = _chain(np.full(2, 10.0), [[0.0, 5.0], [0.0, 105.0]], 0.0, 0.0, 1e3)
     pr = problem.Problem([deck, slow, end], [(0, 0, 2, 0, "eq", 0.0), (0, 2, 2, 0, "eq", 0.0), (1, 0, 2, 0, "eq", 0.0),
                                              (1, 2, 2, 0, "eq", 0.0), (0, 1, 1, 1, "ge", 5.0)],
                          [("join", 0), ("join", 1), ("join", 2), ("join", 3), ("clear", 0)], ["deck", "slow", "end"])
@@ -787,7 +787,8 @@ def test_an_order_of_solves_holds_the_first_s_least_whatever_the_second_costs():
     lp = solve.LP(np.array([0.0, 1.0]), sp.csr_matrix(np.array([[1.0, 1.0]])), np.array([1.0]), np.array([np.inf]),
                   np.zeros(2), np.full(2, np.inf), [None])
     assert solve.highs(lp).x[1] < 1e-9                  # (one cost: the earthwork's least moves the entrance by 1 m)
-    lp.first, lp.hold = np.array([1.0, 0.0]), solve.PORTAL_HOLD_M
+    lp.first = np.array([1.0, 0.0])
+    lp.held = [(lp.first, solve.PORTAL_HOLD_M)]
     res = solve.highs(lp)
     assert res.status == "Optimal" and res.first_s is not None
     assert res.x[0] <= solve.PORTAL_HOLD_M + 1e-9 and abs(res.x[0] + res.x[1] - 1.0) < 1e-9
