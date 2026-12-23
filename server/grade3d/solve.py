@@ -695,7 +695,7 @@ def parted(problem, lp, x):
     k = len(ties["lim"])
     e = np.asarray(x[len(x) - 2 * k:], np.float64).reshape(2, k).sum(axis=0) if k else np.zeros(0)
     most = {}
-    for i in np.flatnonzero(e > PAST_M).tolist():
+    for i in np.flatnonzero((e > PAST_M) & (np.asarray(ties["k"], np.int64) >= 0)).tolist():
         c = problem.couplings[ties["k"][i]]
         g = tuple(sorted((c[0], c[2])))
         if g not in most or e[i] > e[most[g]]:
@@ -766,31 +766,23 @@ def _surface_rows(problem, off, coff, N, Z, E, bank0):
 
 
 def _ease_rows(chains, off, E):
-    """(csr (k, N), most (k,), [chain]): |a cross slope's change to the next sample| <= what it may ease there, to 0 where the
-    unknowns stop. Between two surfaces nearer each other than that takes, it eases over what there is."""
-    M, most, who = [], [], []
+    """({as _tie_rows'}, its "k" the chain p as -1 - p; csr (r, N) the cross slopes that are 0): the height of a carriageway's
+    edge over its line changes by what it may ease to the next sample (surfaces), to a road level across where the unknowns
+    stop. It gives way where two surfaces the road joins are nearer each other than that takes."""
+    M, lim, m, k, zero = [], [], [], [], []
     for p, c in enumerate(chains):
         on = np.asarray(c.get("tilt", ()), bool)
         if not on.any():
             continue
-        s, given = np.asarray(c["s"], np.float64), ~np.isfinite(np.asarray(c["leans"], np.float64))
-        n = len(s)
-        fixed = np.flatnonzero(given | ~on)
-        for i in np.flatnonzero(on[:-1] | on[1:]).tolist():
-            if (given[i] or not on[i]) and (given[i + 1] or not on[i + 1]):
-                continue                    # (both on a surface: it says what they are)
-            q = int(np.searchsorted(fixed, i, "right"))
-            lo, hi = (int(fixed[q - 1]) if q else 0), (int(fixed[q]) if q < len(fixed) else n - 1)
-            rate = max(float(c["ease"][i]), 0.4 / max(float(s[hi] - s[lo]), 1e-6))
-            M.append(E[int(off[p]) + i + 1] - E[int(off[p]) + i])
-            most.append(rate * float(s[i + 1] - s[i]))
-            who.append(p)
-        for i, cut in ((0, c.get("cut", (False, False))[0]), (n - 1, c.get("cut", (False, False))[1])):
-            if cut and on[i]:               # (cut in a link's middle: both halves are 0 there)
-                M.append(E[int(off[p]) + i])
-                most.append(0.0)
-                who.append(p)
-    return (sp.vstack(M, format="csr"), np.asarray(most), who) if M else None
+        s, given, o = np.asarray(c["s"], np.float64), on & ~np.isfinite(np.asarray(c["leans"], np.float64)), int(off[p])
+        for i in np.flatnonzero((on[:-1] | on[1:]) & ~(given[:-1] & given[1:])).tolist():      # (both on a surface: it decides)
+            edge, ds = float(c["lane"][i]), float(s[i + 1] - s[i])
+            M.append(edge * (E[o + i + 1] - E[o + i]))
+            lim.append(edge * float(c["ease"][i]) * ds)
+            m.append(ds)
+            k.append(-1 - p)
+        zero += [E[o + i] for i, cut in zip((0, len(s) - 1), c.get("cut", (False, False))) if cut and on[i]]
+    return dict(M=M, lim=lim, m=m, k=k), sp.vstack(zero, format="csr") if zero else None
 
 
 def program(problem):
@@ -848,6 +840,10 @@ def program(problem):
     kl = len(laws["lim"])
     base = N + 2 * m + 2 * K + 2 * kp + 2 * kt
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
+    ease, level = _ease_rows(chains, off, E)
+    if ease["M"]:
+        ties = dict(M=sp.vstack([ties["M"]] + ease["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"]],
+                    m=np.r_[ties["m"], ease["m"]], k=ties["k"] + ease["k"])
     kq = len(ties["lim"])
     past_ = 4 * kl + 2 * kq             # (the excesses' columns: the laws', then the ties')
     ncol = base + past_
@@ -872,9 +868,8 @@ def program(problem):
     got = _surface_rows(problem, off, coff, N, Z, E, bank0)
     if got:
         rows.eq(_shift(got[0], 0, ncol), got[1], [("on", k) for k in got[2]])
-    got = _ease_rows(chains, off, E)
-    if got:
-        rows.two(_shift(got[0], 0, ncol), got[1], [("ease", p) for p in got[2]])
+    if level is not None:
+        rows.eq(_shift(level, 0, ncol), 0.0, None)
     ge = _clears(couplings, why, ab, s_flat, pid)
     if ge:
         g = np.asarray(ge)
@@ -892,7 +887,7 @@ def program(problem):
                            format="csr"), laws["lim"], laws["group"])
     if kq:      # (|z_a - z_b| <= the tie's limit + its excess: one above, one below, in m)
         rows.two(sp.hstack([ties["M"], sp.csr_matrix((kq, base - N + 4 * kl)), -sp.identity(kq), sp.identity(kq)],
-                           format="csr"), ties["lim"], [why[k] for k in ties["k"]])
+                           format="csr"), ties["lim"], [why[k] if k >= 0 else ("ease", -1 - k) for k in ties["k"]])
     # (the costs' parts, never relaxed)
     if m:   # (c - P + Q = ref: tau where it costs earthwork)
         rows.eq(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
