@@ -194,7 +194,7 @@ def ties(network, sm):
         if _layers._key(ma) != _layers._key(mb):
             continue
         out.append((pa, float(sm.s[a]), pb, float(sm.s[j] + t * (sm.s[j1] - sm.s[j])),
-                    _problem.lean(d, float(ma.lane), float(mb.lane))))
+                    _problem.lean(d, float(ma.lane), float(mb.lane), _problem.leaving(sm, pa, ia, pb, jb))))
     return out
 
 
@@ -260,6 +260,16 @@ def shared_ground(network, sm):
     # share falls a micrometre off the other's, and its row would read the next sample's by that sliver, #755)
     seg = sm.s[np.minimum(j + 1, sm.off[pid[b] + 1] - 1)] - sm.s[j]
     t = np.where(t * seg <= EVENT_MERGE_M, 0.0, np.where((1.0 - t) * seg <= EVENT_MERGE_M, 1.0, t))
+    # (past the other path's end a sample is not beside it: two streets going on into each other at a node are each other's
+    # way on, and what they climb along it is no lean)
+    lo, hi = sm.off[pid[b]], sm.off[pid[b] + 1] - 1
+    first, last = (j == lo) & (t == 0.0), np.minimum(j + 1, hi) == hi
+    last &= (t == 1.0) | (j == hi)
+    n0, n1 = np.where(first, lo, hi - 1), np.where(first, lo + 1, hi)
+    u = (sm.xy[np.minimum(n1, hi)] - sm.xy[np.maximum(n0, lo)]) * np.where(first, -1.0, 1.0)[:, None]
+    past = np.einsum("ij,ij->i", sm.xy[a] - sm.xy[np.where(first, lo, hi)], u) / np.maximum(np.hypot(*u.T), 1e-9)
+    ok = ~((first | last) & (past > EVENT_MERGE_M))
+    a, b, j, t, d, stretch = a[ok], b[ok], j[ok], t[ok], d[ok], stretch[ok]
     # (one row per sample and other path: its nearest place on that path's line)
     o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
     a, b, j, t, d, stretch = a[o], b[o], j[o], t[o], d[o], stretch[o]

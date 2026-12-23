@@ -387,8 +387,9 @@ class Junctions:
 
     @staticmethod
     def _touch(ch, c):
-        """[link] whose half the road ch, its control heights c, is not back on its ground in before the last two pieces (its
-        middle's height and tangent take two control heights); at the others its core is taken to where it is back."""
+        """[link] whose half the road ch, its control heights c, is not back on its ground in by the middle; at the others its
+        core is taken to where it is back, or as near it as leaves the half two control heights of its own (its middle's
+        height and tangent take two)."""
         off = c - ch["tau"]
         up = np.abs(np.asarray(_curves.basis(ch["curve"], ch["s"]) @ off).ravel()) <= _curves.FIT_TOL_M
         up &= np.abs(np.asarray(_curves.basis(ch["curve"], ch["s"], 1) @ off).ravel()) * KNOT_M <= _curves.FIT_TOL_M
@@ -400,14 +401,15 @@ class Junctions:
             step = 1 if end else -1
             while 0 <= i < len(up) and not up[i]:
                 i += step
-            free = 0
-            if 0 <= i < len(up):
-                at = sp.csr_matrix(_curves.basis(ch["curve"], [ch["s"][i]])).indices
-                free = len(c) - 1 - int(at.max()) if end else int(at.min())
-            if free < 2:
+            if not 0 <= i < len(up):
                 shut.append(ln)
-            else:
-                core[end] = i
+                continue
+            while i != core[end]:
+                at = sp.csr_matrix(_curves.basis(ch["curve"], [ch["s"][i]])).indices
+                if (len(c) - 1 - int(at.max()) if end else int(at.min())) >= 2:
+                    break
+                i -= step
+            core[end] = i
         ch["core"] = tuple(core)
         return shut
 
