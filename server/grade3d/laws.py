@@ -196,6 +196,53 @@ def drive_radius(m):
     return v * v / (DRIVE_LIFT_G * DRIVE_G)
 
 
+def plan_radius(xy, s, chord=None):
+    """m: radius of the circle through the plan points at s - C, s and s + C (C = chord, DRIVE_CHORD_M: the drive
+    chord), at each arc length s along the plan line xy ((k, 2), in order); inf on a straight. Where the chord would
+    leave the line at either end, the nearest chord that fits inside it is read (the design speed of a road on a bend
+    does not jump to the class's at the line's end: the 35 m bend's end reads 35 m, not inf)."""
+    C = DRIVE_CHORD_M if chord is None else float(chord)
+    xy = np.asarray(xy, np.float64)
+    s = np.atleast_1d(np.asarray(s, np.float64))
+    if len(xy) < 2:
+        return np.full(len(s), np.inf)
+    t = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+    L = float(t[-1])
+    q = np.clip(s, min(C, L / 2.0), max(L - C, L / 2.0)) if L > 0 else np.zeros(len(s))
+
+    def at(u):
+        return np.c_[np.interp(u, t, xy[:, 0]), np.interp(u, t, xy[:, 1])]
+
+    p0, p1, p2 = at(q - C), at(q), at(q + C)
+    a = np.hypot(*(p1 - p0).T)
+    b = np.hypot(*(p2 - p1).T)
+    c = np.hypot(*(p2 - p0).T)
+    cross = np.abs((p1[:, 0] - p0[:, 0]) * (p2[:, 1] - p0[:, 1])
+                   - (p1[:, 1] - p0[:, 1]) * (p2[:, 0] - p0[:, 0]))
+    out = np.full(len(s), np.inf)
+    ok = cross > 1e-12
+    out[ok] = a[ok] * b[ok] * c[ok] / (2.0 * cross[ok])
+    return out
+
+
+def design_speed(m, xy, s):
+    """m/s member m is driven at at arc lengths s along its path's plan line xy ((k, 2)): the lowest of its class's
+    speed (DRIVE_MS, a link as its road), its signed maxspeed (m.kmh) and what its plan curve allows there,
+    sqrt(DRIVE_LIFT_G DRIVE_G R_plan) (plan_radius); None for a member with no class speed here (a street, a track).
+    The solve's drive law (lay) and the drivability measure read it alike (#374, #715)."""
+    if _network.family(m.kind) != "road":
+        return None
+    v = DRIVE_MS.get(str(m.cls or "").replace("_link", ""))
+    if v is None:
+        return None
+    s = np.atleast_1d(np.asarray(s, np.float64))
+    out = np.minimum(float(v), np.sqrt(DRIVE_LIFT_G * DRIVE_G * plan_radius(xy, s)))
+    kmh = getattr(m, "kmh", None)
+    if kmh:
+        out = np.minimum(out, float(kmh) / 3.6)
+    return out
+
+
 def law_of(m, urban=False):
     """(grade, vertical curve radius m, km/h, drive radius m or 0) member m is held to: member_law's and drive_radius."""
     grade, rad, kmh = member_law(m, urban)
