@@ -60,8 +60,12 @@ TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's con
 LAW_W = 1000.0              # of the median earthwork weight per m: a metre of road past a law by 1 g (_law_rows), and ...
 LAW_RISE = 10.0             # ... this many times it past LAW_KNEE_G, so an excess spreads along the road
 LAW_KNEE_G = 0.05           # g
-LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first), ...
-DRIVE_FIRST_M = 1000.0      # ... and a g m of a major road's drive law's, LAW_RISE times that past LAW_KNEE_G
+LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first)
+DRIVE_FIRST = 10.0          # ... and a g m of a major road's drive law's, this many times that (LAW_RISE times more past LAW_KNEE_G):
+                            # there a road gives up to 10 g m of grade or curve to save 1 g m of drive, no more. At 100
+                            # Yan'an's (-2, 1) and (-3, 1) halved an excess they cannot remove for 28 and 42 % more
+                            # earthwork, a primary 5.5 m further up and a grade 0.139 past; the other blocks measured
+                            # answer alike at 10 and 100 (the coordinator on #555)
 DRIVE_HOLD_GM = 1.0e-3      # g m: the drive law's least excess (the first solve's) is held to within this after it
 TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a free piece's height off its ground's curve
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
@@ -802,7 +806,7 @@ def program(problem):
         excess = np.tile(np.r_[dw, LAW_RISE * dw], 2)
         zero = np.zeros(N + 2 * m + 2 * K)
         lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt),
-                         np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST_M * excess]
+                         np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess]
         lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt), excess], DRIVE_HOLD_GM)] if drive.any() else []
         if kp:
             lp.held.append((np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + 4 * kl)], PORTAL_HOLD_M))
