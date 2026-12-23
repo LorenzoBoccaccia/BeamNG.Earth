@@ -53,6 +53,10 @@ LAMBDA = 1.0e-3             # of the median earthwork weight per m: the smoothne
 PORTAL_HOLD_M = 0.01        # m: the entrances' least total offset (the first solve's) is held to within this after it
 PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
 TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
+LAW_W = 100.0               # of the median earthwork weight per m: a metre of road past a law by 1 g (_laws_rows), and ...
+LAW_RISE = 10.0             # ... this many times it past LAW_KNEE_G, so an excess spreads along the road
+LAW_KNEE_G = 0.05           # g
+LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first)
 TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a free piece's height off its ground's curve
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
                             # dipped 11 cm short between two stations at Popoli's A25)
@@ -575,6 +579,59 @@ def _profile(chains, joined, off, coff, N, Z):
     return out
 
 
+def _law_rows(chains, coff, N, bp_at, Dd, span):
+    """The rows of the laws that may give way (the user, 2026-12-23, #555), |row x controls| <= lim + excess, the excess
+    in g: {M csr (k, N), lim (k,), g (k,): the g a unit of the row is, m (k,): the metres of road it stands for, times how
+    its speed weighs a grade, group [("grade" | "curve" | "drive", path)]}.
+    - z'' at each breakpoint, its limit the stricter of its vertical curve's and its drive law's: v^2 |z''| / g, the
+      road's own speed there (the chain's "v", laws.design_speed), so a fast road resists by itself;
+    - the grade's coefficients and the segments of _grade_span: the grade is the g along the road, times (v / REF)^2."""
+    from . import laws as _laws
+    M, lim, g, m, group = [], [], [], [], []
+    for p, c in enumerate(chains):
+        curve = c["curve"]
+        D, den = _curves.grade_rows(curve)
+        if not D.shape[0]:
+            continue
+        glim, mid, glm = _grade_span(c)
+        on = np.flatnonzero(np.isfinite(glim))
+        u = curve.full
+        at = np.r_[(u[1:curve.n_control] + u[4:curve.n_control + 3])[on] / 2.0, mid]
+        R = sp.vstack([D[on], _curves.basis(curve, mid, 1)], format="csr") if len(mid) else D[on]
+        M.append(_shift(R, int(coff[p]), N))
+        lim.append(np.r_[glim[on], glm])
+        g.append(np.ones(len(at)))
+        s = np.asarray(c["s"], np.float64)
+        ds = np.r_[np.diff(s), 0.0]
+        seg = ds[np.clip(np.searchsorted(s, mid, "right") - 1, 0, len(s) - 1)]
+        m.append(np.r_[den[on] / 3.0, seg] * (_speed(c, at) * 3.6 / _laws.REF_KMH) ** 2)
+        group += [("grade", p)] * len(at)
+    k0 = 0
+    for p, u in bp_at:
+        c = chains[p]
+        rows = np.arange(k0, k0 + len(u))
+        k0 += len(u)
+        b = _bounds(c, u)
+        cv, dr = np.where(b["curve"] > 0, b["curve"], np.inf), np.where(b["drive"] > 0, b["drive"], np.inf)
+        least = np.minimum(cv, dr)
+        on = np.flatnonzero(np.isfinite(least))
+        if len(on):
+            M.append(Dd[rows[on]])
+            lim.append(least[on])
+            g.append(_speed(c, u[on]) ** 2 / _laws.DRIVE_G)
+            m.append(span[rows[on]])
+            group += [("drive" if dr[j] < cv[j] else "curve", p) for j in on]
+    if not M:
+        return dict(M=sp.csr_matrix((0, N)), lim=np.zeros(0), g=np.zeros(0), m=np.zeros(0), group=[])
+    return dict(M=sp.vstack(M, format="csr"), lim=np.concatenate(lim), g=np.concatenate(g), m=np.concatenate(m), group=group)
+
+
+def _speed(c, u):
+    """(k,) m/s: the fastest a road is driven (the chain's "v") within a sample step of each station u of its path."""
+    v = _limit(c, u, "v", most=True)
+    return np.where(np.isfinite(v), v, float(np.max(c["v"])))
+
+
 def program(problem):
     """The LP of the problem, x = [c (N control heights), P, Q (z's controls that cost: c - tau = P - Q, the earthwork's
     P + Q), VP, VQ (z'' at each breakpoint VP - VQ, its |.| VP + VQ), PP, PQ (a tunnel entrance's height off its
@@ -619,7 +676,10 @@ def program(problem):
     tubes = _profile(chains, joined, off, coff, N, Z)
     Rt = _curves.exact(sp.vstack([r for _p, r, _w in tubes], format="csr")) if tubes else sp.csr_matrix((0, N))
     kt = Rt.shape[0]
-    ncol = N + 2 * m + 2 * K + 2 * kp + 2 * kt
+    laws = _law_rows(chains, coff, N, bp_at, Dd, span)
+    kl = len(laws["lim"])
+    base = N + 2 * m + 2 * K + 2 * kp + 2 * kt
+    ncol = base + 4 * kl
     rows = _Rows(ncol)
     Zc = _shift(Z, 0, ncol)
 
@@ -662,47 +722,38 @@ def program(problem):
         Bb = (sp.identity(len(ks)) - tb) @ Zc[off[pb] + jb] + tb @ Zc[off[pb] + np.minimum(jb + 1, nb - 1)]
         rows.two(_curves.exact(Zc[ab[ks, 0]] - Bb), np.array([float(couplings[k][5]) for k in ks]), [why[k] for k in ks])
     for p, c in enumerate(chains):
-        curve = c["curve"]
-        D, _den = _curves.grade_rows(curve)
-        if D.shape[0]:
-            lim, mid, glm = _grade_span(c)
-            on = np.isfinite(lim)
-            rows.two(_shift(D[np.flatnonzero(on)], int(coff[p]), ncol), lim[on], ("grade", p))
-            if len(mid):
-                rows.two(_shift(_curves.basis(curve, mid, 1), int(coff[p]), ncol), glm, ("grade", p))
         lo = np.asarray(c["lo"], np.float64)
         fin = np.flatnonzero(np.isfinite(lo))
         if len(fin):
             rows.add(-Zc[off[p] + fin], -lo[fin], ("floor", p))
-    at = 0
-    for p, u in bp_at:
-        c = chains[p]
-        Dp = Dd[at:at + len(u)]
-        at += len(u)
-        for group, lim in _bounds(c, u).items():
-            on = np.flatnonzero(lim > 0)
-            if len(on):
-                rows.two(_shift(Dp[on], 0, ncol), lim[on], (group, p))
+    if kl:      # (|row| <= lim + its excess: E1 + E2 above, F1 + F2 below, each in g)
+        inv = sp.diags(1.0 / laws["g"])
+        rows.two(sp.hstack([laws["M"], sp.csr_matrix((kl, base - N)), -inv, -inv, inv, inv], format="csr"), laws["lim"],
+                 laws["group"])
     # (the costs' parts, never relaxed)
     if m:   # (c - P + Q = tau)
         rows.eq(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
-                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt))], format="csr"), tau[mw], None)
+                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt + 4 * kl))], format="csr"), tau[mw], None)
     if K:   # (z'' = VP - VQ)
-        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt))],
+        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt + 4 * kl))],
                           format="csr"), 0.0, None)
     if kp:  # (z at the entrance - PP + PQ = the approach's line)
         rows.eq(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp),
-                           sp.csr_matrix((kp, 2 * kt))], format="csr"), np.array([h for _p, _s, h in portals]), None)
+                           sp.csr_matrix((kp, 2 * kt + 4 * kl))], format="csr"), np.array([h for _p, _s, h in portals]), None)
     if kt:  # (z at the tube's stations - its profile = TP - TQ)
-        rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt)],
+        rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt),
+                           sp.csr_matrix((kt, 4 * kl))],
                           format="csr"), 0.0, None)
     lam = LAMBDA * unit * span
     wt = TUBE_W * unit * (np.concatenate([w_ for _p, _r, w_ in tubes]) if tubes else np.zeros(0))
-    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt]
-    lay = dict(Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, ncol=ncol, unit=unit)
-    lp = rows.lp(cvec, np.r_[np.full(N, -np.inf), np.zeros(ncol - N)], np.full(ncol, np.inf), lay)
+    wl = LAW_W * unit * laws["m"]
+    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.tile(np.r_[wl, LAW_RISE * wl], 2)]
+    lay = dict(Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, ncol=ncol, unit=unit, laws=laws, base=base)
+    hi = np.full(ncol, np.inf)
+    hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G
+    lp = rows.lp(cvec, np.r_[np.full(N, -np.inf), np.zeros(ncol - N)], hi, lay)
     if kp:  # (invariant 1, an order of solves: the entrances' least offset first, then the costs with it held)
-        lp.first = np.r_[np.zeros(N + 2 * m + 2 * K), np.ones(2 * kp), np.zeros(2 * kt)]
+        lp.first = np.r_[np.zeros(N + 2 * m + 2 * K), np.ones(2 * kp), np.zeros(2 * kt), np.tile(LAW_FIRST_M * laws["m"], 4)]
         lp.hold = PORTAL_HOLD_M
     return lp
 

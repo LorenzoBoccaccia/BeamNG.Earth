@@ -91,6 +91,7 @@ class Laws:
     lo: np.ndarray
     tube: np.ndarray = None
     land: np.ndarray = None
+    v: np.ndarray = None
 
     def chain(self, samples, p):
         """Path p's law as the solve reads it: s (its samples' arc lengths), t, w, xy (its samples' places), ds (m between
@@ -100,7 +101,7 @@ class Laws:
         tube = np.zeros(sl.stop - sl.start, bool) if self.tube is None else self.tube[sl]
         land = np.zeros(sl.stop - sl.start, bool) if self.land is None else self.land[sl]
         return dict(s=samples.s[sl], t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land,
+                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land, v=self.v[sl],
                     step=float(samples.h[p]))
 
 
@@ -378,6 +379,7 @@ def lay(network, samples, ground, shore=None):
     N = len(samples)
     urban = np.zeros(N, bool)
     grade, R, kmh, drive = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
+    vs = np.zeros(N)            # (m/s each sample is driven at: design_speed's, or its limit under its plan curve)
     t = np.asarray(ground, np.float64).copy()
     w, wall, glim = np.zeros(N), np.zeros(N), np.zeros(N)
     kind = np.array([m.kind for m in network.members], dtype=object)
@@ -394,11 +396,13 @@ def lay(network, samples, ground, shore=None):
         mem, ss = samples.member[sl], samples.s[sl]
         xy = path_line(network, p)
         dv = drive[sl]
+        vs[sl] = np.minimum(kmh[sl] / 3.6, np.sqrt(DRIVE_LIFT_G * DRIVE_G * plan_radius(xy, ss)))
         for k in set(mem.tolist()):
             v = design_speed(network.members[k], xy, ss)
             if v is not None:
                 i = np.flatnonzero(mem == k)
                 dv[i] = v[i] * v[i] / (DRIVE_LIFT_G * DRIVE_G)
+                vs[sl.start + i] = v[i]
         ds = np.diff(samples.s[sl])
         span = np.r_[ds, 0.0] / 2 + np.r_[0.0, ds] / 2 if len(ds) else np.ones(1)   # (m of the path each sample stands for)
         on = earth[sl]
@@ -421,7 +425,7 @@ def lay(network, samples, ground, shore=None):
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
     dry &= np.zeros(N, bool) if shore is None else np.asarray(shore, bool)
     lo[dry] = np.minimum(t[dry], _seatiles.SEA_E + _grading.UNDER_SEA_M)
-    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel", earth)
+    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel", earth, vs)
 
 
 def summary(laws):
