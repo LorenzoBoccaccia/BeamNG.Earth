@@ -440,6 +440,47 @@ class GradePointsTest(unittest.TestCase):
             self.assertGreater(climb.min(), 0.0, r)
             self.assertLess(climb.max(), 1.6 * climb.mean(), r)
 
+    def test_two_plans_meeting_at_a_corner_climb_round_it_as_one_line(self):
+        for flip in (False, True):                          # (the second plan's line from the corner, or to it)
+            one = grading.Plan(np.array([[0.0, 40.0], [0.0, 0.0]]), np.array([108.8, 100.0]), 5.0, road_half=4.0)
+            xy, z = np.array([[0.0, 0.0], [-30.0, -30.0]]), np.array([100.0, 100.0 - 0.22 * 30.0 * 2 ** 0.5])
+            two = grading.Plan(xy[::-1] if flip else xy, z[::-1] if flip else z, 5.0, road_half=4.0)
+            one.rid, two.rid = 1, 2
+            for p in (one, two):
+                p.rank = grading.grade_rank(roads.Spec(8.0, "paved", False, "track"))
+            for side in (-2.5, 2.5):                        # (a wheel's track inside the corner, and outside it)
+                turn = -side * np.tan(np.pi / 8.0)
+                track = np.vstack([np.c_[np.full(60, side), np.linspace(15.0, turn, 60)],
+                                   np.array([side, turn]) + np.linspace(0.05, 15.0, 60)[:, None] * -np.sqrt(0.5)])
+                surf, _share = grading.lane_surface(track[:, 0], track[:, 1], grading.PlanPack([one, two]))
+                climb = np.diff(surf) / np.hypot(*np.diff(track, axis=0).T)
+                self.assertLess(climb.max(), 1e-6, (flip, side))
+                self.assertGreater(climb.min(), -0.225, (flip, side))       # (no steeper than its line)
+
+    def test_two_plans_forking_from_one_point_each_keep_their_own_line(self):
+        out = [grading.Plan(np.array([[0.0, 0.0], [60.0, y]]), np.array([100.0, 100.0 + g * 60.0]), 5.0, road_half=4.0)
+               for y, g in ((6.0, 0.05), (-6.0, -0.05))]
+        for k, p in enumerate(out):
+            p.rid, p.rank = k + 1, grading.grade_rank(roads.Spec(8.0, "paved", False, "tertiary"))
+        t = np.linspace(0.1, 0.9, 30)
+        for p in out:
+            at = p.xy[0] + t[:, None] * (p.xy[1] - p.xy[0])
+            surf, _share = grading.lane_surface(at[:, 0], at[:, 1], grading.PlanPack(out))
+            self.assertLess(np.abs(surf - (p.z[0] + t * (p.z[1] - p.z[0]))).max(), 0.02)
+
+    def test_two_side_roads_over_a_crossroads_are_not_one_road(self):
+        rank = grading.grade_rank(roads.Spec(8.0, "paved", False, "tertiary"))
+        def plan(rid, xy, z):
+            p = grading.Plan(np.array(xy), np.array(z), 5.0, road_half=4.0)
+            p.rid, p.rank = rid, rank
+            return p
+        for main in ([[-40.0, 0.0], [40.0, 0.0]], [[-40.0, 0.0], [0.0, 0.0], [40.0, 0.0]]):     # (a point there, or none)
+            z = 100.0 + 0.05 * np.array(main)[:, 0]
+            pack = grading.PlanPack([plan(1, main, z), plan(2, [[0.0, -40.0], [0.0, 0.0]], [100.0, 100.0]),
+                                     plan(3, [[0.0, 0.0], [0.0, 40.0]], [100.0, 100.0])])
+            goes_on = grading._lane_segments(pack, np.array([0.0]), np.array([0.0]))[13]
+            self.assertTrue((goes_on == -1).all())
+
     def test_a_deeper_dirt_road_still_leaves_the_paved_carriageway_whole(self):
         # A dirt path 1.8 m under the asphalt's level beside it (the height rule's fade starts at 1.5 m): the paved
         # carriageway is still held whole, and only the shoulder starts to fall toward the dirt.
