@@ -64,6 +64,9 @@ TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's con
 LAW_W = 1000.0              # of the median earthwork weight per m: a metre of road past a law by 1 g (_law_rows), and ...
 LAW_RISE = 10.0             # ... this many times it past LAW_KNEE_G, so an excess spreads along the road
 LAW_KNEE_G = 0.05           # g
+CURVE_SHARE = 0.1           # of LAW_W: a vertical curve's first LAW_KNEE_G past its limit, weighed against the earth it saves (past
+                            # that, a law's price). At 0.1 Prague moves 11 % less earth, 7 roads past their curve; at
+                            # 0.03 and 0.01 5 and 4 % less again, 26 and 47 roads past it (#791)
 LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first)
 DRIVE_FIRST = 10.0          # ... and a g m of a major road's drive law's, this many times that (LAW_RISE times more past LAW_KNEE_G):
                             # there a road gives up to 10 g m of grade or curve to save 1 g m of drive, no more. At 100
@@ -905,7 +908,8 @@ def program(problem):
     lam = LAMBDA * span * (np.repeat(unit[[p for p, _u in bp_at]], [len(u) for _p, u in bp_at]) if bp_at else 1.0)
     wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
     wl = LAW_W * laws["m"] * (unit[[g[1] for g in laws["group"]]] if kl else 1.0)
-    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.tile(np.r_[wl, LAW_RISE * wl], 2), np.zeros(2 * kq)]
+    first = np.where([g[0] == "curve" for g in laws["group"]], CURVE_SHARE, 1.0) if kl else 1.0
+    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.tile(np.r_[first * wl, LAW_RISE * wl], 2), np.zeros(2 * kq)]
     lay = dict(E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
     hi = np.full(ncol, np.inf)
     hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G
