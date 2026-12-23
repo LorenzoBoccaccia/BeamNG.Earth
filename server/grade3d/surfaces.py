@@ -139,10 +139,12 @@ def lay(network, samples, chains, held):
 def _slopes(samples, chains, road, on, rows):
     """Where the cross slopes are unknowns: at the feet of the roads joining and at a joining road's own samples on a surface,
     and as far either way as the lean takes to go."""
-    seeds = [set() for _ in chains]
+    seeds, feet = [set() for _ in chains], [set() for _ in chains]
     for pa, i, pb, j, _k, _d, t, *_r in rows:
         seeds[pa].add(i)
-        seeds[pb].update((j, min(j + 1, len(chains[pb]["s"]) - 1)) if t > 0 else (j,))
+        feet[pb].update((j, min(j + 1, len(chains[pb]["s"]) - 1)) if t > 0 else (j,))
+    for own, under in zip(seeds, feet):
+        own |= under
     for p, c in enumerate(chains):
         if not seeds[p]:
             continue
@@ -156,4 +158,6 @@ def _slopes(samples, chains, road, on, rows):
         mine = np.array(sorted(on.get(p, ())), np.int64)
         if len(mine):                       # (the surface it is on decides its slope there, and it eases from it)
             c["leans"] = np.maximum(_grading.BANK_E_MAX, STEEPEST - ease * np.abs(s[:, None] - s[mine]).min(1))
+            # (where a road joins it, it is the surface: within the limit, however near its own join)
+            c["leans"][sorted(feet[p])] = _grading.BANK_E_MAX
             c["leans"][mine] = np.inf
