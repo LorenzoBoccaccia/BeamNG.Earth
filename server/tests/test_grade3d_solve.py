@@ -440,6 +440,53 @@ def test_a_link_deck_leaving_the_street_it_runs_along_climbs_onto_its_grade_on_i
     _held(got)
 
 
+def _fork(deck):
+    """A street along x and a ramp that leaves it at (0, 0), 6 m from it on the ground at x = 10 to 25 (their lanes 4 m
+    each side), then a deck along the points deck: (members, network, samples, solution, its measure, the volumes between
+    the two [(Layer, x of the ramp's sample)])."""
+    ms = [_m("street", _line(-600, 0, 600, 0, 121), cls="primary", kmh=30),
+          _m("gore", np.array([[0.0, 0.0], [5.0, 3.0], [10.0, 6.0], [15.0, 6.0], [20.0, 6.0], [25.0, 6.0]]), cls="trunk_link"),
+          _m("ramp", np.asarray(deck, np.float64), "deck", level=1.0, cls="trunk_link")]
+    net, sm, _lw, pr, sol, got = _run(ms)
+    street = net.at[0][0]
+    held = [(lay, float(sm.xy[sm.of(pa if pb == street else pb)][i if pb == street else j][0]))
+            for pa, i, pb, j, lay in sm.volumes if (pa == street) != (pb == street)]
+    return ms, net, sm, sol, got, held
+
+
+def test_a_deck_beside_the_street_it_forked_from_is_held_over_it_only_from_where_it_can_climb_there():
+    # (#939, Yan'an Road: the two part after their node and overlap again, never crossing. As at the join itself, a pair
+    # the ramp cannot climb to from the node is no clearance; further on, where it can, it is)
+    from grade3d import laws as _laws
+    deck = [[25.0, 6.0]] + [[float(x), 3.0] for x in range(35, 301, 5)] + [[340.0, 60.0]]
+    ms, net, sm, sol, got, held = _fork(deck)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    g, rad, _kmh, drive = _laws.law_of(ms[2])
+    need = max(lay.need for lay, _x in held)
+    ease = need / g + g * max(rad, drive) / 2.0       # (m from the node, as at the link deck above)
+    apart = [(lay, x) for lay, x in held if x > 28.0]
+    assert min(x for _l, x in apart) < ease - 8.0 and max(x for _l, x in apart) > ease + 8.0
+    for lay, x in apart:
+        if x > ease + 8.0:
+            assert lay.upper is not None, (x, lay.why)
+        elif x < ease - 8.0:
+            assert lay.upper is None and lay.why == "merge", (x, lay.why)
+    p = net.at[0][0]
+    assert np.abs(sol.z[sm.of(p)] - 10.0).max() < 1e-6         # (the street lies on its ground)
+    _held(got)
+
+
+def test_a_deck_that_crosses_the_street_it_forked_from_is_held_over_it():
+    # (#939: where the two cross, one is over the other whatever the way from the node)
+    net = network.build([_m("street", _line(-600, 0, 600, 0, 121), cls="primary", kmh=30),
+                         _m("gore", np.array([[0.0, 0.0], [5.0, 3.0], [10.0, 6.0], [25.0, 6.0]]), cls="trunk_link"),
+                         _m("ramp", np.array([[25.0, 6.0], [45.0, 6.0], [65.0, -10.0], [100.0, -60.0]]), "deck", level=1.0,
+                            cls="trunk_link")])
+    sm = samples.sample(net, layers.order(net))
+    over = [lay for pa, _i, pb, _j, lay in sm.volumes if pa != pb and lay.why not in ("joined",)]
+    assert over and any(lay.upper is not None for lay in over), over
+
+
 def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
     # (no clearance between them: one pavement, #690)
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]

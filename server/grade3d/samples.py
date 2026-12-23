@@ -382,6 +382,23 @@ def _merging(sm, a, b, stretch):
     return out
 
 
+def _parted(sm, pid, pairs, stretch, crossed, merging):
+    """merging (_merging's) with the stretches of the pairs (flat samples, their stretch) that run into no join of their
+    two paths where the two have one elsewhere and do not cross on the stretch (crossed), with all their joins."""
+    joins = {}
+    for pa, ia, pb, ib in sm.joins:
+        if pa != pb:
+            joins.setdefault(frozenset((pa, pb)), []).append((int(sm.off[pa]) + int(ia) % int(sm.off[pa + 1] - sm.off[pa]),
+                                                              int(sm.off[pb]) + int(ib) % int(sm.off[pb + 1] - sm.off[pb])))
+    out = dict(merging)
+    for (ka, kb), c in zip(pairs.tolist(), stretch.tolist()):
+        if c not in out and c not in crossed:
+            got = joins.get(frozenset((int(pid[ka]), int(pid[kb]))))
+            if got:
+                out[c] = got
+    return out
+
+
 def _merges(network, sm, pid, reach, lay, ka, kb, joins):
     """Whether the pair of samples ka and kb (Layer lay, a clearance), on a stretch that runs into the joins [(sample,
     sample)] of its two paths, is the one merging into the other there: from one of those joins its structures' own
@@ -440,6 +457,10 @@ def volumes(network, sm, reach):
     node on Rue Aristide Briand, was held 5.15 m under the street 20 m from there, 0.33 m more than the two can part
     and the block had no answer; where they could, the street rose 1.05 m and fell 1.18 m on flat ground for it (#199).
     Yokohama's link deck beside the motorway it joins 28 m on was held 6.35 m over it.
+    The same holds where the two part a few metres after their join and overlap again beside each other, on a stretch of
+    its own that does not cross (_parted): on Yan'an Road a trunk_link and a primary_link leave one node 4 to 10 m apart,
+    the first a deck from 27 m on, held 6.35 m over the second from 44 m on; the street at their node stood 12 m up
+    for it (#939).
 
     A sample's pair is the other path's nearest sample, whatever its level; at one level they are no pair. (Perth: a
     ramp and a primary road leave one node and part, each onto a bridge of its own over the freeway. A sample of the
@@ -496,6 +517,7 @@ def volumes(network, sm, reach):
     mem = sm.member
     ms_s = np.where(fwd[mem], sm.s - start[mem], np.asarray(network.net.L, np.float64)[mem] - (sm.s - start[mem]))
     crossed = _crossed(network, sm, pid, pairs, stretch)
+    merging = _parted(sm, pid, pairs, stretch, crossed, merging)
     out, orders = [], {}
     for (ka, kb), c in zip(pairs.tolist(), stretch.tolist()):
         pa, pb, ma, mb = int(pid[ka]), int(pid[kb]), int(mem[ka]), int(mem[kb])
