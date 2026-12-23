@@ -590,8 +590,9 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
     """The rows of the laws that may give way (the user, 2026-12-23, #555), |row x controls| <= lim + excess, the excess
     in g: {M csr (k, N), lim (k,), g (k,): the g a unit of the row is, m (k,): the metres of road it stands for, times how
     its speed weighs a grade, group [("grade" | "curve" | "drive", path)], at (k,): its station on the path}.
-    - z'' at each breakpoint, its limit the stricter of its vertical curve's and its drive law's: v^2 |z''| / g, the
-      road's own speed there (the chain's "v", laws.driven), so a fast road resists by itself;
+    - z'' at each breakpoint, by its vertical curve law and by its drive law, a row each: v^2 |z''| / g, v the speed the
+      law is read at. The curve law's is the road's own there (the chain's "v", laws.driven), so a fast road resists by
+      itself; the drive law's is the speed it is written at, its class's (laws.drive_radius);
     - the grade's coefficients and the segments of _grade_span: the grade is the g along the road, times (v / REF)^2."""
     from . import laws as _laws
     M, lim, g, m, group, where = [], [], [], [], [], []
@@ -621,15 +622,17 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
         k0 += len(u)
         b = _bounds(c, u)
         cv, dr = np.where(b["curve"] > 0, b["curve"], np.inf), np.where(b["drive"] > 0, b["drive"], np.inf)
-        least = np.minimum(cv, dr)
-        on = np.flatnonzero(np.isfinite(least))
-        if len(on):
-            M.append(Dd[rows[on]])
-            lim.append(least[on])
-            g.append(_speed(c, u[on]) ** 2 / _laws.DRIVE_G)
-            m.append(span[rows[on]])
-            where.append(np.asarray(u, np.float64)[on])
-            group += [("drive" if dr[j] < cv[j] else "curve", p) for j in on]
+        # (the drive law's radius is V^2 / (DRIVE_LIFT_G g), V its class's speed: V^2 / g is DRIVE_LIFT_G times it)
+        for law, least, per in (("curve", cv, _speed(c, u) ** 2 / _laws.DRIVE_G),
+                                ("drive", dr, _laws.DRIVE_LIFT_G * _limit(c, u, "drive"))):
+            on = np.flatnonzero(np.isfinite(least))
+            if len(on):
+                M.append(Dd[rows[on]])
+                lim.append(least[on])
+                g.append(per[on])
+                m.append(span[rows[on]])
+                where.append(np.asarray(u, np.float64)[on])
+                group += [(law, p)] * len(on)
     if not M:
         return dict(M=sp.csr_matrix((0, N)), lim=np.zeros(0), g=np.zeros(0), m=np.zeros(0), group=[], at=np.zeros(0))
     return dict(M=sp.vstack(M, format="csr"), lim=np.concatenate(lim), g=np.concatenate(g), m=np.concatenate(m), group=group,
@@ -641,7 +644,8 @@ PAST_G = 1.0e-3             # g: an excess under it is round-off, not a law give
 
 def past(problem, lp, x):
     """[{law, road, g, total, at [x, y]}] of the laws the answer x gave way at, one per road and law, the most g first: the
-    most it is past its limit, the g the road is left with there (total: its grade, or v^2 |z''| / g) and the place."""
+    most it is past its limit, the g the road is left with there (total: its grade, or v^2 |z''| / g at the law's speed)
+    and the place."""
     laws, base = lp.lay["laws"], lp.lay["base"]
     k = len(laws["lim"])
     e = np.asarray(x[base:base + 4 * k], np.float64).reshape(4, k).sum(axis=0)

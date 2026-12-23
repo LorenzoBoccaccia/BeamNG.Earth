@@ -183,6 +183,27 @@ def test_a_fast_road_gives_way_less_than_a_slow_one():
     assert up > down + 1.0, (up, down)
 
 
+def test_the_drive_law_gives_way_by_the_g_of_the_speed_it_is_written_at():
+    # (#555: a major road posted at 36 km/h, its drive law written at its class's 90: priced at the posted speed, a g past
+    # the law cost a fifth of it, and Casagranda's primary went to 0.35 g to save earthwork. The same place as above, both
+    # decks slow and of one vertical curve law; the first has a drive law too, looser than that curve)
+    deck = _chain(np.full(3, 10.0), [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]], 1000.0, 0.5, 0.0, ground=False)
+    slow = _chain(np.full(3, 10.0), [[0.0, 9.0], [10.0, 9.0], [20.0, 9.0]], 1000.0, 0.5, 0.0, ground=False)
+    R = 25.0 ** 2 / (laws.DRIVE_LIFT_G * laws.DRIVE_G)
+    deck["drive"] = np.full(3, R)
+    end = _chain(np.full(2, 10.0), [[0.0, 5.0], [0.0, 105.0]], 0.0, 0.0, 1e6)
+    pr = problem.Problem([deck, slow, end], [(0, 0, 2, 0, "eq", 0.0), (0, 2, 2, 0, "eq", 0.0), (1, 0, 2, 0, "eq", 0.0),
+                                             (1, 2, 2, 0, "eq", 0.0), (0, 1, 1, 1, "ge", 5.0)],
+                         [("join", 0), ("join", 1), ("join", 2), ("join", 3), ("clear", 0)], ["deck", "slow", "end"])
+    lp = solve.program(pr)
+    rows = lp.lay["laws"]
+    per = {k: {round(float(q), 6) for q, g in zip(rows["g"], rows["group"]) if g == k} for k in rows["group"]}
+    assert per["drive", 0] == {round(25.0 ** 2 / laws.DRIVE_G, 6)}
+    assert per["curve", 0] == per["curve", 1] == {round(10.0 ** 2 / laws.DRIVE_G, 6)}
+    z = solve.solve(pr).z
+    assert z[6] - z[4] > z[1] - z[6] + 1.0, z      # (the road with the drive law gives less of the 5 m)
+
+
 def test_a_block_whose_laws_can_hold_keeps_them():
     # (#555: nothing is charged up to a limit, and past it the weight is over what any earthwork here saves)
     for ms in (_grid_with_bridges(), _street_and_ramp("deck", 1.0, (-300.0, -4.0), cls="trunk_link")):
