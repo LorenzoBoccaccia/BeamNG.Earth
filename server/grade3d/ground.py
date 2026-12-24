@@ -111,12 +111,22 @@ def over_tunnels(network, samples, elev, ground):
     return over
 
 
-def smooth(samples, raw, median_m=MEDIAN_M, sigma_m=SIGMA_M):
+def smooth(samples, raw, off=None, median_m=MEDIAN_M, sigma_m=SIGMA_M):
     """Each path's raw ground, its running median over median_m, then a Gaussian of sigma_m (paths of fewer than 5
-    samples as they are)."""
-    out = np.asarray(raw, np.float64).copy()
+    samples as they are). off (N,) bool: the samples not on their ground (in a tunnel). A road's ground is
+    smoothed with its own alone, straight on over them: the hill over a tunnel came out onto the road before its mouth
+    (Vienna's A23, 159.4 m for 156.5), and the entrance and the road with it."""
+    raw = np.asarray(raw, np.float64)
+    out = raw.copy()
+
+    def smoothed(v, h):
+        return _grading.smooth_profile(_grading.median_profile(v, h, median_m), h, sigma_m)
     for p, h in enumerate(samples.h):
         sl = samples.of(p)
         if sl.stop - sl.start >= 5 and h > 0:
-            out[sl] = _grading.smooth_profile(_grading.median_profile(out[sl], h, median_m), h, sigma_m)
+            out[sl] = smoothed(raw[sl], h)
+            on = np.zeros(0, bool) if off is None else ~off[sl]
+            if on.any() and not on.all():
+                s = samples.s[sl]
+                out[sl] = np.where(on, smoothed(np.interp(s, s[on], raw[sl][on]), h), out[sl])
     return out

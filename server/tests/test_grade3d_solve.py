@@ -513,6 +513,18 @@ def _viaduct(ms, elev):
     return net, sm, pr, sol, got
 
 
+def test_the_hill_over_a_tunnel_is_no_ground_of_the_road_before_its_mouth():
+    # (Vienna's A23: its ground 3 m up before the mouth, and the entrance and the road with it)
+    net = network.build([_m("w", _line(-300, 0, 0, 0, 31)), _m("t", _line(0, 0, 200, 0, 21), "tunnel", level=-1.0), _m("e", _line(200, 0, 500, 0, 31))])
+    sm = samples.sample(net, layers.order(net))
+    raw = np.where((sm.xy[:, 0] > 0.0) & (sm.xy[:, 0] < 200.0), 30.0, 10.0)
+    inside = np.array([m.kind == "tunnel" for m in net.members], bool)[sm.member]
+    g = ground.smooth(sm, raw, inside)
+    assert np.allclose(g[~inside], 10.0, atol=1e-6)
+    assert g[inside].max() > 29.0, "the hill is the tunnel's own ground"
+    assert ground.smooth(sm, raw)[~inside].max() > 11.0, "it does reach the road where the two are smoothed as one"
+
+
 def test_a_viaduct_with_one_ramp_to_the_ground_does_not_float():
     # (#941, Nanpu Bridge: one ramp down to a road took the millionth that holds a structure's height off the whole
     # viaduct, and its decks stood 109 m over the ground. The approach climbs 6 % to its landing: the terrain's curve,
