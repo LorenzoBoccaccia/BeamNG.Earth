@@ -253,7 +253,8 @@ def off_ground(network, samples, chains, couplings):
     """(N,) bool: the samples but tunnels' that are held off their ground (a bridge's off its landing line): up from the least
     height a clearance leaves each upper, down from the most it and the ground over it leave each tunnel, and at a bridge's
     height where the map joins a road to its span; from there along the roads and through the map's joins, until a road at its
-    grade has come back to its ground on its vertical curves. So it is read off the crossings and the slopes, never off how
+    grade has come back to its ground on its vertical curves. A height goes on over another road once a pair of roads: a road
+    under itself and then over would lift itself for ever. So it is read off the crossings and the slopes, never off how
     far the road runs to its next join or bridge."""
     off, n = np.asarray(samples.off, np.int64), len(samples)
     line = np.concatenate([np.asarray(c["t"] if c["line"] is None else np.where(c["ground"], c["t"], c["line"]), np.float64)
@@ -288,42 +289,43 @@ def off_ground(network, samples, chains, couplings):
     for sign in (1.0, -1.0):
         best, heap, over = np.full(n, -np.inf), [], {}
 
-        def push(v, H, U):                  # (H: its height where it is held, U: the climb since; both up along sign)
-            if H - U > best[v] + 0.01:
+        def push(v, H, U, by):              # (H: its height where it is held, U: the climb since; both up along sign; by:
+            if H - U > best[v] + 0.01:      # the pairs of roads whose clearances it came over)
                 best[v] = H - U
-                heapq.heappush(heap, (-(H - U), v, H, U))
+                heapq.heappush(heap, (-(H - U), v, H, U, by))
         for w, z in spans:
-            push(w, sign * z, 0.0)
+            push(w, sign * z, 0.0, ())
         for u, lo, need in ges:
             if sign > 0:
                 if tube[lo] and not tube[u]:
                     continue                # (the tunnel gives way)
-                push(u, line[lo] + need, 0.0)
+                push(u, line[lo] + need, 0.0, ((pid[u], pid[lo]),))
                 over.setdefault(lo, []).append((u, need))
             elif tube[lo]:
-                push(lo, -(line[u] - need), 0.0)
+                push(lo, -(line[u] - need), 0.0, ((pid[lo], pid[u]),))
                 if tube[u]:
                     over.setdefault(u, []).append((lo, need))
         if sign < 0:                        # (a tunnel under the ground over it)
             for v in np.flatnonzero(tube & np.isfinite(most)).tolist():
-                push(v, -most[v], 0.0)
+                push(v, -most[v], 0.0, ())
         while heap:
-            h, v, H, U = heapq.heappop(heap)
+            h, v, H, U, by = heapq.heappop(heap)
             if -h < best[v] - 1e-9:
                 continue
             if not tube[v]:
                 if U >= _need(H - sign * line[v], g[v], R[v]):
                     continue                # (it is back on its ground)
                 out[v] = True
-            for u, need in over.get(v, ()):
-                push(u, H - U + need, 0.0)
-            for w in joins.get(v, ()):
-                push(w, H, U)
             p = pid[v]
+            for u, need in over.get(v, ()):
+                if (pid[u], p) not in by:
+                    push(u, H - U + need, 0.0, by + ((pid[u], p),))
+            for w in joins.get(v, ()):
+                push(w, H, U, by)
             if v + 1 < off[p + 1]:
-                push(v + 1, H, U + g[v] * (s[v + 1] - s[v]))
+                push(v + 1, H, U + g[v] * (s[v + 1] - s[v]), by)
             if v > off[p]:
-                push(v - 1, H, U + g[v - 1] * (s[v] - s[v - 1]))
+                push(v - 1, H, U + g[v - 1] * (s[v] - s[v - 1]), by)
     return out
 
 
