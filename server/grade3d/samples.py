@@ -435,18 +435,26 @@ def grounded(network, sm, z):
                 asked.setdefault((p, e), {}).setdefault(float(sm.s[k]), []).append(e * float(z[r]) + float(lay.need))
     asked = {k: sorted((s, max(v)) for s, v in by.items()) for k, by in asked.items()}
     down = [np.flatnonzero(level[int(a):int(b)] == 0) for a, b in zip(sm.off, sm.off[1:])]       # (each path's samples at its ground)
+    forks = {}                              # ({(path, path): the second's samples where the map joins the two})
+    for pa, ia, pb, ib in sm.joins:
+        for p, q, i in ((pa, pb, ib), (pb, pa, ia)):
+            forks.setdefault((p, q), []).append(int(i) % int(sm.off[q + 1] - sm.off[q]))
 
     def beside(v, x):
         k = bisect.bisect_left(v, x)
         return v[max(k - 1, 0):k + 1]
 
     def meets(p, a, q, b):
-        """Whether p, level at its sample a with q at its sample b, keeps its clearances and q its ground."""
+        """Whether p, level at its sample a with q at its sample b, keeps its clearances and q its ground. Q's ground at a
+        join of the two or past it is p's as well, one surface or not. Boston's 80110548 and c657c3d8 fork 80 m before
+        their bridges: held apart for the ground at their fork, they stood 0.7 m apart, their lanes over each other."""
         o, sp, sq = int(sm.off[q]), float(sm.s[a]), float(sm.s[b])
         for e in (1.0, -1.0):
             for s, h in beside(asked.get((p, e), ()), (sp,)):
                 h -= climb(p, s, sp)
                 for k in beside(down[q], b - o).tolist():
+                    if any(min(k, b - o) <= j <= max(k, b - o) for j in forks.get((p, q), ())):
+                        continue
                     if h - e * float(z[o + k]) > climb(q, float(sm.s[o + k]), sq):
                         return False
         return True
