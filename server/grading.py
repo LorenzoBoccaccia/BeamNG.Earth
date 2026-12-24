@@ -8579,12 +8579,14 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     first &= ~portal                # (past a road's end at a portal: the mouth plan holds the ground there, #368)
     P, z, S, deep, hs, rs, held, decked, ended = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
                                                   held[first], decked[first], ended[first])
-    # (round past its end a road has no line of its own: where another road at its level runs on beside the point, on its
-    # carriageway, the point is that road's. Averaged in, the end's one height lay flat across the lanes going on, #791)
-    runs = (hs - deep <= rs) & ~decked & ~ended
+    # (round past its end a road has no line of its own: where another road runs on beside the point, on its carriageway or
+    # its shoulder, the point is that road's, whatever its level. Averaged in, the end's one height lay flat across the
+    # lanes going on, #791; and as a carriageway it came before their shoulders: a slip road's end at its split by a
+    # tunnel's mouth held both motorways' edges at its own height, 1.6 m under one of them, Vienna's Rautenweg, #944)
+    runs = ~decked & ~ended
     going = np.full(len(px), np.nan)
     going[P[runs]] = z[runs]
-    stay = ~ended | ~(np.abs(z - going[P]) <= LANE_UNDER_M)
+    stay = ~ended | ~np.isfinite(going[P])
     P, z, S, deep, hs, rs, held, decked = (v[stay] for v in (P, z, S, deep, hs, rs, held, decked))
     # (on a road's carriageway: its own, whatever another core's depth there, #317. Not round past its plan's end under
     # the deck it goes on into: the deck carries the road there, and the ground under it is the road's below. The A61's
