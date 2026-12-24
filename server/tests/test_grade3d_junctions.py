@@ -225,7 +225,6 @@ def test_a_junction_takes_in_the_link_that_does_not_meet_its_middle_alone(monkey
     prog = SimpleNamespace(chains=[0, 1])
     batch = SimpleNamespace(progs=[prog], shapes=[(np.zeros(1), [], {})], coffs=[{}], joins=[None],
                             chains=[dict(ends=(None, street)), dict(ends=(bridge, None))])
-    monkeypatch.setattr(js, "_middles", lambda _links: None, raising=False)
     monkeypatch.setattr(js, "_core", lambda *_a: None, raising=False)
     result = SimpleNamespace(status="Infeasible", ray=np.array([2.0, 1.0]), groups=[("middle", 0, "tangent", 1), ("clear", 3)])
     monkeypatch.setattr(js, "_fit", lambda *_a: (result, None, []), raising=False)
@@ -246,3 +245,15 @@ def test_a_street_segment_held_at_both_ends_has_the_curve_between_them_for_its_g
     free = dict(problem.part(whole, i, j), line=None)
     problem.shape([free])
     assert not np.allclose(free["tau"], ch["tau"], atol=0.1)
+
+
+def test_a_street_cut_on_a_bank_too_steep_for_it_is_held_there_within_its_laws():
+    # (the M1 at Dundalk: a motorway cut 50 m from its segment under a railway, on the heightmap's 4 m bank there, was held to
+    # the bank's 12 % and went 1.7 g past its drive limit)
+    street = _m("street", _line(-600, 0, 600, 0), cls="motorway")
+    bank = lambda xy: 10.0 + 2.0 * np.tanh((xy[:, 0] - 150.0) / 12.0)
+    net, sm, pr, js, z = _solve([street] + _bridge(0.0, "a") + _bridge(300.0, "b"), bank)
+    held = [ln for _i, lns in js.of_path.values() for ln in lns if ln.held]
+    assert any(abs(sm.xy[int(js.off[ln.path]) + ln.k][0] - 150.0) < 20.0 for ln in held)
+    assert not [q for q in js.past if q["g"] > 0.06], js.past
+    _cleared(net, sm, pr, z)

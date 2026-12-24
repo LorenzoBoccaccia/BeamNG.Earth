@@ -31,7 +31,8 @@ the conneting road midpoint and tangent allow to have a hard contour where effec
   junction's, however near the next one is: a link at a segment is cut (_cut) and held there from step 1 on. Two nearer than
   a piece of a curve (KNOT_M) are one. The segment is no part of the piece step 2 moves: it stays at its ground.
 - A link is the road between two cores, on the ground or a bridge. It is cut at its middle, where its height and its tangent
-  are its own terrain's (its terrain's curve, fitted to the link alone), or, with a bridge in it, those it has solved alone:
+  are its own terrain's (its terrain's curve, fitted to the link alone), or, with a bridge in it or at a segment, those it has
+  solved alone:
   nothing on one side of it reaches the other. One too
   short for two halves of two curve pieces each (HALF_M) is inside its junction, and so is one whose road is not back on
   its ground before the middle: the junctions at its ends are one. A junction already solved is not solved again: the
@@ -403,9 +404,10 @@ class Junctions:
 
     def _middles(self, links):
         """Each link's height and tangent at its middle: its terrain's own curve there, fitted to the link alone; one with a
-        bridge in it solved alone (step 1's program), and None where it has no answer."""
+        bridge in it, or held there, solved alone (step 1's program: a held middle is its road's however steep the ground), and
+        None where it has no answer."""
         links = [ln for ln in links if ln.at is None]
-        decks = [ln for ln in links if ln.deck]
+        decks = [ln for ln in links if ln.deck or ln.held]
         todo = list({(ln.path, ln.i, ln.j): ln for ln in decks if (ln.path, ln.i, ln.j) not in self.alone}.values())
         if todo:
             chains = [dict(_problem.part(self.pr.chains[ln.path], ln.i, ln.j), piece=n, floor=self._floors(ln.path, ln.i, ln.j))
@@ -416,7 +418,7 @@ class Junctions:
                     tuple(float((_curves.basis(ch["curve"], [at], d) @ z)[0]) for d in (0, 1))
         for ln in decks:
             ln.at = self.alone[ln.path, ln.i, ln.j]
-        links = [ln for ln in links if not ln.deck]
+        links = [ln for ln in links if not (ln.deck or ln.held)]
         chains = [dict(_problem.part(self.pr.chains[ln.path], ln.i, ln.j), line=None) for ln in links]
         if chains:
             _problem.shape(chains)
@@ -691,10 +693,14 @@ class Junctions:
         js = [x for x in sorted(self._near()) if x < self._count()]
         keys, shut = self._keys(js), set()
         new = [r for r in js if keys[r] not in self.shaped]
-        b = _Batch(self, new) if new else None
+        if not new:
+            return False
+        b = _Batch(self, new)
+        self._middles([ln for ch in b.chains for ln in ch["ends"] if ln is not None])
+        short = _map(lambda n: self._short(b, n), range(len(new)))
         for n, r in enumerate(new):
             self.shaped[keys[r]] = (b, n)
-            links = b.shapes[n][1] + self._short(b, n)
+            links = b.shapes[n][1] + short[n]
             links = [ln for ln in links if not {int(self.of[ln.a]), int(self.of[ln.b])} & self.had]
             self.merged += [(self.pr.names[ln.path], tuple(self.sm.xy[int(self.off[ln.path]) + ln.k].round(0).tolist()), ln.why)
                             for ln in links if (ln.path, ln.i, ln.j) not in shut]
@@ -704,12 +710,10 @@ class Junctions:
 
     def _short(self, b, n):
         """[link] whose half at the junction at place n of the batch b does not meet its middle under what is asked of it on
-        the way: the heaviest of those step 2 names where it has no answer. Asked of a junction with a bridge at a link."""
+        the way: the heaviest of those step 2 names where it has no answer. The links' middles are known."""
         prog, (x, links, d) = b.progs[n], b.shapes[n]
-        decks = [ln for c in prog.chains for ln in b.chains[c]["ends"] if ln is not None and ln.deck]
-        if x is None or links or not decks:
+        if x is None or links or not any(ln is not None for c in prog.chains for ln in b.chains[c]["ends"]):
             return []
-        self._middles([ln for c in prog.chains for ln in b.chains[c]["ends"] if ln is not None])
         r, _x, _gone = self._fit(prog, b.chains, b.coffs[n], b.joins[n], self._core(prog, b.chains, b.coffs[n]), x)
         if r.status == "Optimal":
             return []
