@@ -432,6 +432,37 @@ def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_
     assert _z(net, sm, sol, "deck", x=0.0) - need >= 10.0 - 1e-3                  # (the deck clears it)
 
 
+def _under_a_track(ground, planner=None):
+    """(net, sm, sol, the clearance's need): a road in a 16 m tunnel under a track at ground level, flat ground with no
+    cutting in it."""
+    ms = [_m("rail", _line(0, -900, 0, 900, 181), "rail", cls="standard_gauge"),
+          _m("tube", _line(-8, 0, 8, 0, 5), "tunnel", level=-1.0),
+          _m("w", _line(-400, 0, -8, 0, 41)), _m("e", _line(8, 0, 400, 0, 41))]
+    net, sm, _lw, pr, sol, _got = _run(ms, lambda xy: np.full(len(xy), ground), planner)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    need = max(float(c[5]) for c in pr.couplings if c[4] == "ge")
+    assert _z(net, sm, sol, "rail", y=0.0) - _z(net, sm, sol, "tube", x=0.0) >= need - 1e-3
+    return net, sm, sol, need
+
+
+def test_a_tunnel_under_a_track_goes_down_for_it_and_the_track_stays_at_its_ground():
+    # (Popoli's SR17: the heightmap has no cutting, and the railway stood 6 m up over the entrances kept at it)
+    net, sm, sol, need = _under_a_track(10.0)
+    assert abs(_z(net, sm, sol, "rail", y=0.0) - 10.0) < 0.1
+    assert _z(net, sm, sol, "tube", x=0.0) < 10.0 - need + 0.2
+
+
+def test_a_track_over_a_tunnel_takes_only_what_its_approaches_cannot_reach():
+    # (by the sea the approaches go down to their floor, the track rises for the rest)
+    import grading
+    import seatiles
+    floor = seatiles.SEA_E + grading.UNDER_SEA_M
+    net, sm, sol, need = _under_a_track(3.0, _water_east_of(20.0))
+    mouth, rail = _z(net, sm, sol, "e", x=8.0), _z(net, sm, sol, "rail", y=0.0)
+    assert floor - 1e-6 <= mouth < floor + 0.2, mouth
+    assert 3.0 + 0.5 < rail < 3.0 + need - 1.0, rail
+
+
 def _viaduct(ms, elev):
     """(net, sm, pr, sol, got) of a solved network whose laws and joins hold."""
     net, sm, _lw, pr, sol, got = _run(ms, elev)

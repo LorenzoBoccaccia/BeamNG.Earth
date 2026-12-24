@@ -29,7 +29,8 @@ them as z = B c). Rows are written only where something happens:
 The earthwork is linear in depth, per control height: w_k |c_k - tau_k|, tau the control heights of the curve that fits
 the terrain, w_k the metres of path, times the carriageway's width, times (speed / REF)^2 that its basis function
 carries (laws' weight per sample, spread by the basis: a deck and a tunnel cost nothing). A tunnel's entrance (invariant
-1) holds unless a law cannot reach it, and then yields as little as the laws need: an order of solves, not a weight. A
+1) holds unless a law cannot reach it or a line on the ground above the tunnel has no room over it (_lifts: that line stays near its
+ground), and then yields as little as they need: an order of solves, not a weight. A
 block with entrances is solved first for the least sum of |z - the approach road's line| at them under every row; then
 for the least cost with that sum held (to PORTAL_HOLD_M), from the first's basis (LP.first; the coordinator's ruling on
 #728: invariant 1 is lexicographic). As a weight (1000 times the approach's earthwork per m) it stood 10x over the
@@ -68,6 +69,9 @@ CURVE_SHARE = 0.1           # of LAW_W: a vertical curve's first LAW_KNEE_G past
                             # that, a law's price). At 0.1 Prague moves 11 % less earth, 7 roads past their curve; at
                             # 0.03 and 0.01 5 and 4 % less again, 26 and 47 roads past it (#791)
 LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first)
+LIFT_FIRST = 10.0           # ... and a m a line on the ground stands over its ground above a tunnel (_lifts): dearer than the tunnel's
+                            # two entrances going down for it, cheaper than their approaches past a law
+LIFT_HOLD_M = 0.01          # m: those lines' least total lift (the first solve's) is held to within this after it
 DRIVE_FIRST = 10.0          # ... and a g m of a major road's drive law's, this many times that (LAW_RISE times more past LAW_KNEE_G):
                             # there a road gives up to 10 g m of grade or curve to save 1 g m of drive, no more. At 100
                             # Yan'an's (-2, 1) and (-3, 1) halved an excess they cannot remove for 28 and 42 % more
@@ -512,6 +516,16 @@ def _under(chains, couplings):
     return {p: np.array(sorted(v), np.int64) for p, v in out.items()}
 
 
+def _lifts(chains, couplings, ab):
+    """[(k,) flat samples], one group a line on the ground over a tunnel's path: the line's samples under which the tunnel's
+    clearance is asked. The line stays near its ground and the tunnel goes down for it, as far as its approaches' laws let it."""
+    out = {}
+    for k, c in enumerate(couplings):
+        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])] and chains[c[2]]["tube"][c[3] % len(chains[c[2]]["t"])]:
+            out.setdefault((c[0], c[2]), set()).add(int(ab[k, 0]))
+    return [np.array(sorted(v), np.int64) for _k, v in sorted(out.items())]
+
+
 def _portals(chains, wm):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
     on the ground whose earthwork costs something: the station of the member boundary between the two samples, the
@@ -852,7 +866,10 @@ def program(problem):
     kl = len(laws["lim"])
     hold = [(p, i, float(c["hold"][i])) for p, c in enumerate(chains) if "hold" in c for i in np.flatnonzero(np.isfinite(c["hold"])).tolist()]
     kh = len(hold)
-    base = N + 2 * m + 2 * K + 2 * kp + 2 * kt + kh
+    lifts = _lifts(chains, couplings, ab)
+    ku = len(lifts)
+    kx = kh + ku
+    base = N + 2 * m + 2 * K + 2 * kp + 2 * kt + kx
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
     ease, level = _ease_rows(chains, off, E)
     if ease["M"]:
@@ -899,8 +916,12 @@ def program(problem):
                 rows.add(-Zc[off[p] + fin], -(v[fin] - tol), ("under" if key == "hold" else "over", p))
     if kh:      # (... and no higher, but at a price: what a surface it shares or a road it joins asks of it past that)
         at_ = np.array([off[p] + i for p, i, _z in hold])
-        rows.add(Zc[at_] - sp.csr_matrix((np.ones(kh), (np.arange(kh), base - kh + np.arange(kh))), shape=(kh, ncol)),
+        rows.add(Zc[at_] - sp.csr_matrix((np.ones(kh), (np.arange(kh), base - kx + np.arange(kh))), shape=(kh, ncol)),
                  np.array([z + _curves.FIT_TOL_M for _p, _i, z in hold]), [("under", p) for p, _i, _z in hold])
+    if ku:      # (a line over a tunnel at most its lift over its ground's curve)
+        at_, of_ = np.concatenate(lifts), np.repeat(np.arange(ku), [len(v) for v in lifts])
+        rows.add(Zc[at_] - sp.csr_matrix((np.ones(len(at_)), (np.arange(len(at_)), base - ku + of_)), shape=(len(at_), ncol)),
+                 Z[at_] @ tau + _curves.FIT_TOL_M, None)
     for p, c in enumerate(chains):
         lo = np.asarray(c["lo"], np.float64)
         fin = np.flatnonzero(np.isfinite(lo))
@@ -916,23 +937,23 @@ def program(problem):
     # (the costs' parts, never relaxed)
     if m:   # (c - P + Q = ref: tau where it costs earthwork)
         rows.eq(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
-                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt + kh + past_))], format="csr"), ref[mw], None)
+                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt + kx + past_))], format="csr"), ref[mw], None)
     if K:   # (z'' = VP - VQ)
-        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt + kh + past_))],
+        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt + kx + past_))],
                           format="csr"), 0.0, None)
     if kp:  # (z at the entrance - PP + PQ = the approach's line)
         rows.eq(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp),
-                           sp.csr_matrix((kp, 2 * kt + kh + past_))], format="csr"), np.array([h for _p, _s, h in portals]), None)
+                           sp.csr_matrix((kp, 2 * kt + kx + past_))], format="csr"), np.array([h for _p, _s, h in portals]), None)
     if kt:  # (z at the tube's stations - its profile = TP - TQ)
         rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt),
-                           sp.csr_matrix((kt, kh + past_))],
+                           sp.csr_matrix((kt, kx + past_))],
                           format="csr"), 0.0, None)
     lam = LAMBDA * span * (np.repeat(unit[[p for p, _u in bp_at]], [len(u) for _p, u in bp_at]) if bp_at else 1.0)
     wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
     wl = LAW_W * laws["m"] * (unit[[g[1] for g in laws["group"]]] if kl else 1.0)
     first = np.where([g[0] == "curve" for g in laws["group"]], CURVE_SHARE, 1.0) if kl else 1.0
-    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, LAW_W * np.array([sl[off[p] + i] * unit[p] for p, i, _z in hold]), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), np.zeros(2 * kq)]
-    lay = dict(hold=hold, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
+    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, LAW_W * np.array([sl[off[p] + i] * unit[p] for p, i, _z in hold]), np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), np.zeros(2 * kq)]
+    lay = dict(hold=hold, lifts=lifts, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
     hi = np.full(ncol, np.inf)
     hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G
     lo = np.r_[np.full(N, -np.inf), np.zeros(ncol - N)]
@@ -942,23 +963,25 @@ def program(problem):
         lo[at.col], hi[at.col] = np.minimum(-most - bank0[at.row], 0.0), np.maximum(most - bank0[at.row], 0.0)
     lp = rows.lp(cvec, lo, hi, lay)
     drive = np.array([g[0] == "drive" for g in laws["group"]], bool)
-    if kp or drive.any() or kq:
+    if kp or ku or drive.any() or kq:
         # (an order of solves: invariant 3's 0.20 g for a major road, the only roads with a drive law, gives way only
         # where no answer holds it, the coordinator on #555: at a price beside the earthwork Paris' trunk gave it up for
-        # 1500 m2; then invariant 1's entrances' least offset. Then the costs, with both held. What the grade and curve
+        # 1500 m2; then a line on the ground over a tunnel, its least lift; then invariant 1's entrances' least offset. Then the costs, with both held. What the grade and curve
         # laws gave way there is priced beside the earthwork again: held too, it was bought at any earthwork, Barcelona's
         # street 20 m up to bring a car park's lane in 0.17 steep)
         dw = np.where(drive, laws["m"], 0.0)
         excess = np.tile(np.r_[dw, LAW_RISE * dw], 2)
         zero = np.zeros(N + 2 * m + 2 * K)
-        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + kh),
+        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + kh), np.full(ku, LIFT_FIRST),
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
                          TIE_FIRST * np.tile(ties["m"], 2)]
-        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + kh), excess, np.zeros(2 * kq)], DRIVE_HOLD_GM)] if drive.any() else []
+        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + kx), excess, np.zeros(2 * kq)], DRIVE_HOLD_GM)] if drive.any() else []
         if kq:
-            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + kh + 4 * kl), np.tile(ties["m"], 2)], TIE_HOLD_M2))
+            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + kx + 4 * kl), np.tile(ties["m"], 2)], TIE_HOLD_M2))
+        if ku:
+            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + kh), np.ones(ku), np.zeros(past_)], LIFT_HOLD_M))
         if kp:
-            lp.held.append((np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + kh + past_)], PORTAL_HOLD_M))
+            lp.held.append((np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + kx + past_)], PORTAL_HOLD_M))
     return lp
 
 
