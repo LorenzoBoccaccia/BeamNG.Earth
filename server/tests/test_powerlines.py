@@ -1013,12 +1013,12 @@ class CacheErrorTest(unittest.TestCase):
 
 
 class RoadsNearTest(unittest.TestCase):
-    """The roads a line vertex is moved off are the build's (where the 3D solve put them), asked for near the vertex
-    alone (#938: every pylon had all the blocks over nine map cells solved)."""
+    """The roads a line vertex is moved off are the build's (where the 3D solve put them), solved near the vertex alone (#938:
+    every pylon had all the roads of nine map cells solved)."""
 
     def run_at(self, y, move):
-        """(the vertex' place moved off the roads from (0, 0), the blocks asked for): one road along x at y, which every
-        block moves by move m in y."""
+        """(the vertex' place moved off the roads from (0, 0), the points (k, 2) solved, one array an asking): one road along x
+        at y, which the solve moves by move m in y."""
         import gasstations
         import geodesy
         import grading
@@ -1040,21 +1040,20 @@ class RoadsNearTest(unittest.TestCase):
         layer.localize(frame)
         asked = []
 
-        def block(pl, bx, by):
-            asked.append((bx, by))
-            c0 = np.array([bx, by], np.float64) * region.BLOCK_M
-            s = np.linspace(-600.0, 600.0, 601)
-            line = np.c_[s, np.full(601, y)]
+        def solved_at(pl, pts):
+            asked.append(np.array(pts))
+            v = np.linspace(-600.0, 600.0, 601)
+            line = np.c_[v, np.full(601, y)]
             seg = lambda v: (line[:-1], line[1:], v[:-1], v[1:])  # noqa: E731
-            return region.Block((c0, c0 + region.BLOCK_M), {("r", "set"): seg(np.zeros(601))}, 0.0, {},
-                                moves={("r", "set"): seg(np.tile([0.0, move], (601, 1)))})
+            return [region.Part({}, {("r", "set"): seg(np.zeros(601))}, 0.0, {},
+                                moves={("r", "set"): seg(np.tile([0.0, move], (601, 1)))})]
         planner = SimpleNamespace(frame=frame)
         md = mapdata.MapData.__new__(mapdata.MapData)
         md.plan_store_fn = lambda: store
         store = SimpleNamespace(planner_of_cell=lambda k: planner)
         md.cell = lambda k, layers, kind: SimpleNamespace(
             layers={"roads": md._planned(k, "roads", layer if k == key else None)})
-        with mock.patch.object(region, "block", block), mock.patch.object(grading, "_ACTIVE_STORE", store):
+        with mock.patch.object(region, "solved_at", solved_at), mock.patch.object(grading, "_ACTIVE_STORE", store):
             e, n = powerlines._off_roads(frame, md, np.zeros(1), np.zeros(1), np.array([[lon, lat]]))
         self.assertLess(gasstations.drive_lines(frame, [layer], 0.0, 0.0, 1e4)[0][1], 20.0)
         return (float(e[0]), float(n[0])), asked
@@ -1068,25 +1067,19 @@ class RoadsNearTest(unittest.TestCase):
         self.assertLess(n, -5.0)
         self.assertAlmostEqual(e, 0.0, places=3)
 
-    def test_a_road_out_of_reach_asks_for_no_block(self):
+    def test_a_road_out_of_reach_has_nothing_solved(self):
         from grade3d import plan
         at, asked = self.run_at(powerlines.LOOK_M + plan.REACH_M + 40.0, 0.0)
         self.assertEqual((at, asked), ((0.0, 0.0), []))
 
-    def test_only_the_blocks_round_the_roads_near_are_asked_for(self):
-        from grade3d import region
+    def test_the_road_is_solved_near_the_pylon_alone(self):
+        from grade3d import plan
         _at, asked = self.run_at(50.0, 0.0)
-        whole = region.blocks_over(np.array([-900.0, -900.0]), np.array([900.0, 900.0]))
-        self.assertEqual(set(asked), {(-1, -1), (-1, 0), (0, -1), (0, 0)} & set(whole))
-        self.assertEqual(len(asked), len(set(asked)))
-
-
-class BlocksRoundTest(unittest.TestCase):
-    def test_the_blocks_of_each_point_alone(self):
-        from grade3d import region
-        pts = np.random.default_rng(1).uniform(-5000, 5000, (200, 2))
-        pts = np.r_[pts, [[1500.0, 0.0], [1600.0, 1400.0], [1400.0, -100.0]]]
-        self.assertEqual(region.blocks_round(pts), sorted({b for q in pts for b in region.blocks_over(q, q)}))
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(np.allclose(asked[0][:, 1], 50.0, atol=0.05))       # (points of the road, 1200 m long)
+        reach = powerlines.LOOK_M + plan.REACH_M
+        self.assertLessEqual(np.hypot(*asked[0].T).max(), reach + 20.0)     # (to the carriageway's edge)
+        self.assertGreater(np.ptp(asked[0][:, 0]), reach)
 
 
 if __name__ == "__main__":

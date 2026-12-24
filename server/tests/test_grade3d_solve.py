@@ -245,19 +245,24 @@ def _chain(t, xy, R, glim, w, ground=True):
                 curve=curve, **dict.fromkeys(("tau", "ref"), curves.fit(curve, s_, t)))
 
 
-def test_a_curve_law_in_a_contradiction_is_named():
+def test_a_clearance_the_laws_cannot_make_is_held_and_each_law_that_gives_way_is_named_with_how_much():
     # (a deck 20 m long, a vertical curve of 100 m: its |z''| is 0.01 at most at the breakpoints; both ends joined to a
-    # street's one sample, the middle 5 m over it needs 0.1: the contradiction is the two joins, the clearance and the
-    # curve, each named)
+    # street's one sample, the middle 5 m over it needs 0.1. The joins and the clearance are the map's: the grade and the
+    # curve give way, by what the deck's curve is past them)
+    from grade3d import curves
     deck = _chain(np.full(3, 10.0), [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]], 100.0, 0.5, 0.0, ground=False)
     street = _chain(np.full(1, 10.0), [[10.0, 5.0]], 0.0, 0.0, 1.0)
     pr = problem.Problem([deck, street], [(0, 0, 1, 0, "eq", 0.0), (0, 2, 1, 0, "eq", 0.0), (0, 1, 1, 0, "ge", 5.0)],
                          [("join", 0), ("join", 1), ("clear", 0)], ["the deck", "the street"])
-    with pytest.raises(solve.NotSolved):
-        solve.solve(pr)
-    named = solve.conflict(pr)
-    assert len(named) == 4 and any("vertical curve 100 m of [the deck]" in ln for ln in named) and \
-        any(ln.startswith("clearance 5.00 m") for ln in named) and sum(ln.startswith("join") for ln in named) == 2, named
+    sol = solve.solve(pr)
+    assert sol.z[1] - sol.z[3] >= 5.0 - 1e-6
+    assert abs(sol.z[0] - sol.z[3]) < 1e-6 and abs(sol.z[2] - sol.z[3]) < 1e-6
+    past = {q["law"]: q for q in sol.diagnostics["past"]}
+    assert set(past) == {"grade", "curve"} and all(q["road"] == "the deck" for q in past.values())
+    c = sol.c[:deck["curve"].n_control]
+    grade, bend = (np.abs(curves.basis(deck["curve"], [0.0, 20.0], d) @ c).max() for d in (1, 2))
+    assert abs(past["grade"]["g"] - (grade - 0.5)) < 1e-3
+    assert abs(past["curve"]["g"] - (bend - 1.0 / 100.0) * 10.0 ** 2 / 9.81) < 1e-2
 
 
 def test_a_short_stricter_grade_stretch_is_held_at_its_midpoint_not_across_its_coefficient_s_span():
@@ -312,10 +317,10 @@ def test_problem_holds_joins_equal_and_clearances_over():
     ms = [_m("a", _line(0, 0, 200, 0)), _m("x", _line(100, -100, 100, 100), "deck", level=1.0),
           _m("t", _line(200, 0, 200, 80)), _m("u", _line(200, 0, 300, -50))]
     _net, _sm, _lw, pr = _pose(ms)
-    # (the two streets leaving the node at (200, 0) side by side are one pavement there, #690)
-    assert {w for w, _k in pr.why} == {"join", "clear", "ground"}
+    # (the two streets leaving the node at (200, 0) side by side are one pavement there, #690: each on the other's surface)
+    assert {w for w, _k in pr.why} == {"join", "clear", "on"}
     for c, (what, _k) in zip(pr.couplings, pr.why):
-        assert c[4] in {"join": ("eq", "grade"), "clear": ("ge",), "ground": ("lean",)}[what]
+        assert c[4] in {"join": ("eq", "grade"), "clear": ("ge",), "on": ("on",)}[what]
     clear = [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "clear"]
     assert len(clear) >= 3 and len({c[3] for c in clear}) >= 3     # (the lower held along the deck's width)
 
@@ -621,11 +626,23 @@ def test_a_link_deck_leaving_the_street_it_runs_along_climbs_onto_its_grade_on_i
     _held(got)
 
 
+def _one_surface(net, sm, sol, a, b, d, xs):
+    """The cross slope between the lines of the roads a and b, d m apart along x, at each of xs: within the camber limit, and
+    changing along them no faster than surfaces eases it."""
+    import grading
+    from grade3d import surfaces
+    e = np.array([_z(net, sm, sol, b, x=x) - _z(net, sm, sol, a, x=x) for x in xs]) / d
+    assert np.abs(e).max() <= grading.BANK_E_MAX + 1e-6, e
+    assert np.abs(np.diff(e) / np.diff(xs)).max() <= max(surfaces.EASE_GRADE) + 1e-6, e
+    return e
+
+
 def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
     # (no clearance between them: one pavement, #690)
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
-    _net, sm, _lw, pr = _pose(ms)
-    assert sm.volumes == [] and pr.couplings and {c[4] for c in pr.couplings} == {"lean"}
+    net, sm, _lw, pr, sol, _got = _run(ms)
+    assert sm.volumes == [] and pr.couplings and {c[4] for c in pr.couplings} == {"on"}
+    _one_surface(net, sm, sol, "a", "b", 4.0, np.linspace(-190.0, 190.0, 20))
 
 
 def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_and_two_apart_are_not():
@@ -635,11 +652,12 @@ def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_and
         return 10.0 + 0.15 * (np.asarray(xy)[:, 1] - 0.0)
     ms = [_m("a", _line(-100, 0, 100, 0, 41)), _m("b", _line(-100, 6, 100, 6, 41))]
     net, sm, _lw, pr, sol, got = _run(ms, tilted)
-    assert got["lean_excess_max"] < 1e-6 and {c[4] for c in pr.couplings} == {"lean"}
-    # (one surface within the banking limit, the coordinator's ruling on #690: no step between the two, a cross-slope of at
-    # most grading.BANK_E_MAX, not one height; the 15 % ground between them is not driveable)
+    assert got["lean_excess_max"] < 1e-6 and {c[4] for c in pr.couplings} == {"on"}
+    # (one surface within the banking limit, the coordinator's ruling on #690: no step between the two, one cross slope of
+    # grading.BANK_E_MAX, not one height; the 15 % ground between them is not driveable)
     import grading
-    assert abs(_z(net, sm, sol, "a", x=0.0) - _z(net, sm, sol, "b", x=0.0)) <= 0.05 + grading.BANK_E_MAX * 6.0 + 1e-6
+    e = _one_surface(net, sm, sol, "a", "b", 6.0, np.linspace(-90.0, 90.0, 19))
+    assert np.allclose(e, grading.BANK_E_MAX, atol=1e-6)
     ms = [_m("a", _line(-100, 0, 100, 0, 41)), _m("b", _line(-100, 60, 100, 60, 41))]
     net, sm, _lw, pr, sol, got = _run(ms, tilted)
     assert pr.couplings == []

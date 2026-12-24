@@ -1,6 +1,5 @@
-"""grade3d.region: the solve in the build. Blocks fixed on the planning frame's grid, each solved once; a cell's heights
-blended from the blocks round it, the same at a point whichever cell asks; every member's line reads its height through
-the grader's _shape_at."""
+"""grade3d.region: the solve in the build. A cell's roads solved with their whole junctions, once a run; the same height at a
+point whichever cell asks; every member's line reads its height through the grader's _shape_at."""
 import threading
 
 import numpy as np
@@ -62,19 +61,16 @@ def setup_function(_f):
     linenet.reset()
 
 
-def test_two_cells_agree_and_every_line_reads_its_height(monkeypatch):
-    monkeypatch.setattr(region, "BLOCK_M", 500.0)
-    monkeypatch.setattr(region, "RAMP_M", 60.0)
-    monkeypatch.setattr(region, "MARGIN_M", 200.0)
-    monkeypatch.setattr(region, "READ_PAD_M", 100.0)
+def test_two_cells_agree_and_every_line_reads_its_height():
     pl = _Planner([])
     home = mapcells.cell_of(45.0, 7.0)
     lo, hi = region.cell_box(pl, home)
     east = mapcells.CellKey(home.z, home.x + 1, home.y)
     pl.members = _city(float(lo[1]) - 300, float(hi[1]) + 300)
     prof = {c: region.cell_profiles(pl, c) for c in (home, east)}
-    assert len(pl._grade3d_blocks) >= 4
-    assert all(b.diagnostics.get("status") == "Solved" for b in pl._grade3d_blocks.values() if b.prof)
+    # (the roads of both are solved with the first asked for: nothing is left for the second)
+    part, = region.solved(pl, [home, east])
+    assert part.prof and part.asked == {str(home): None}
     # (every member over the cell reads its whole line, in its mode)
     for m in pl.members:
         if not region.touches(m.line, lo, hi):
@@ -105,38 +101,49 @@ def test_two_cells_agree_and_every_line_reads_its_height(monkeypatch):
         assert zd[0] - zm[0] >= gsh.HEADROOM_M + gsh.deck_depth(120.0) - 0.1
 
 
-def test_a_block_is_solved_once():
+def test_a_cell_is_solved_once(monkeypatch):
+    solves, solve_ = [], region._solve
+    monkeypatch.setattr(region, "_solve", lambda planner, key, *a: solves.append(key) or solve_(planner, key, *a))
     pl = _Planner(_city(-800, 800))
-    a = region.block(pl, 0, 0)
-    assert region.block(pl, 0, 0) is a and a.prof
+    home = mapcells.cell_of(45.0, 7.0)
+    a, = region.solved(pl, [home])
+    b, = region.solved(pl, [home])
+    assert b is a and a.prof and solves == [str(home)]
+    # (a place on its roads is in it: nothing solved for it)
+    assert region.solved_at(pl, [[0.0, 0.0]])[0] is a and solves == [str(home)]
 
 
-def test_a_block_with_no_answer_is_solved_once_too(monkeypatch, tmp_path):
+def test_roads_with_no_answer_are_solved_once_too(monkeypatch, tmp_path):
     # (Pregerson's block, 6-10 min a solve, was solved again by every cell asking for it: kept, its NotSolved raised)
     import plancache
     import pytest
     from grade3d import solve
     calls = []
 
-    def none(planner, bx, by):
-        calls.append((bx, by))
-        raise solve.NotSolved("grade3d: block has no answer: these cannot hold together")
+    def none(planner, key, pts, got):
+        calls.append(pts.tolist())
+        return region.Part({key: "%s: these cannot hold together" % region.where(planner, pts)}, {}, 0.0, {})
 
-    monkeypatch.setattr(region, "solve_block", none)
-    pl = _Planner([])
+    monkeypatch.setattr(region, "_solve", none)
+    pl = _Planner(_city(-800, 800))
+    pl.region = (12, -3)
+    la, lo, _ = pl.frame.enu_to_geodetic(np.array([0.0]), np.array([200.0]), 0.0)
     for _ in range(3):
-        with pytest.raises(solve.NotSolved, match="no answer"):
-            region.block(pl, 2, 3)
-    assert calls == [(2, 3)]
+        with pytest.raises(solve.NotSolved, match="cannot hold together") as e:
+            region.solved_at(pl, [[0.0, 200.0]])
+    assert calls == [[[0.0, 200.0]]]
+    # (it names the place, in one line: the server's log says where, #210)
+    assert "round %.5f, %.5f of region (12, -3)" % (la[0], lo[0]) in str(e.value) and "\n" not in str(e.value)
     # (and through the plan cache the run's processes share: another process reads it, solves nothing)
     pl.shared, pl.region = plancache.PlanCache(str(tmp_path), "t"), (5, 6)
+    pl._grade3d_parts = region._Parts()
     with pytest.raises(solve.NotSolved):
-        region.block(pl, 4, 4)
-    other = _Planner([])
+        region.solved_at(pl, [[0.0, 500.0]])
+    other = _Planner(pl.members)
     other.shared, other.region = plancache.PlanCache(str(tmp_path), "t"), (5, 6)
     with pytest.raises(solve.NotSolved, match="cannot hold together"):
-        region.block(other, 4, 4)
-    assert calls == [(2, 3), (4, 4)]
+        region.solved_at(other, [[0.0, 500.0]])
+    assert calls == [[[0.0, 200.0]], [[0.0, 500.0]]]
 
 
 class _Cell:
@@ -232,10 +239,10 @@ def test_a_road_the_solve_makes_a_deck_of_is_read_as_that_deck_or_as_the_road_on
     assert np.allclose(read(pl, far, far, "q", ("deck", "set"), ["k"], True), [[4.2] * 4, [0.0] * 4])
 
 
-def _z_at_every_segment(blk, fid, mode, pts, tan):
+def _z_at_every_segment(part, fid, mode, pts, tan):
     """z_at as it was before its index: every point measured against every segment of the piece (the oracle)."""
     out = np.full(len(pts), np.nan)
-    got = blk.prof.get((fid, mode))
+    got = part.prof.get((fid, mode))
     if got is None or not len(pts):
         return out
     a, b, za, zb = got
@@ -261,59 +268,56 @@ def test_z_at_reads_what_every_segment_would_give():
     a = np.r_[line[:-1], back[:-1], line[10:60:7] + [0.5, 1.0]]
     b = np.r_[line[1:], back[1:], line[11:61:7] + [0.5, 1.0]]
     za, zb = rng.uniform(0, 30, len(a)), rng.uniform(0, 30, len(a))
-    blk = region.Block((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): (a, b, za, zb)}, 0.0, {})
+    part = region.Part({}, {("r", "set"): (a, b, za, zb)}, 0.0, {})
     pts = np.r_[line + rng.normal(0, 2.0, line.shape), rng.uniform(-50, 950, (400, 2)), line[:40]]
     tan = rng.normal(size=pts.shape)
     tan[:181] = region._tangents(line)
     tan /= np.hypot(*tan.T)[:, None]
-    want = _z_at_every_segment(blk, "r", "set", pts, tan)
-    got = region.z_at(blk, "r", "set", pts, tan)
+    want = _z_at_every_segment(part, "r", "set", pts, tan)
+    got = region.z_at(part, "r", "set", pts, tan)
     assert np.isfinite(want).sum() > 150 and np.isnan(want).sum() > 150     # (both: heights found and none found)
     assert np.array_equal(np.isnan(got), np.isnan(want))
     assert np.allclose(got[np.isfinite(want)], want[np.isfinite(want)], rtol=0, atol=1e-9)
-    assert np.isnan(region.z_at(blk, "q", "set", pts, tan)).all()
+    assert np.isnan(region.z_at(part, "q", "set", pts, tan)).all()
 
 
-def test_z_at_reads_a_road_whichever_copy_of_it_its_block_solved():
+def test_z_at_reads_a_road_whichever_copy_of_it_was_solved():
     # (Popoli's A25 west of its viaduct: its block solved the road under its own id, the cell asked for its lane
     # section "<road>~lanes<a>-<b>" there, and no height was found: SolveMissing, the cell's plans not made)
     x = np.linspace(0.0, 100.0, 11)
     line = np.c_[x, np.zeros_like(x)]
     seg = lambda ln, z: (ln[:-1], ln[1:], z[:-1], z[1:])
-    blk = region.Block((np.zeros(2), np.full(2, 1500.0)),
-                       {("r", "set"): seg(line, np.full(11, 5.0)),
-                        ("r~lanes010-020", "set"): seg(line + [0.0, 1.0], np.full(11, 7.0)),
-                        ("rx", "set"): seg(line, np.full(11, 9.0))}, 0.0, {})
+    part = region.Part({}, {("r", "set"): seg(line, np.full(11, 5.0)),
+                            ("r~lanes010-020", "set"): seg(line + [0.0, 1.0], np.full(11, 7.0)),
+                            ("rx", "set"): seg(line, np.full(11, 9.0))}, 0.0, {})
     tan = np.tile([1.0, 0.0], (3, 1))
     pts = np.array([[50.0, 0.0], [50.0, 0.9], [50.0, 0.5]])
     # (the nearest of the road's copies; as near, its own id's)
-    assert np.allclose(region.z_at(blk, "r", "set", pts, tan), [5.0, 7.0, 5.0])
-    assert np.allclose(region.z_at(blk, "r~lanes010-020", "set", pts, tan), [5.0, 7.0, 7.0])
-    assert np.allclose(region.z_at(blk, "r~lanes000-010", "set", pts, tan), [5.0, 7.0, 5.0])
-    assert np.isnan(region.z_at(blk, "r", "deck", pts, tan)).all()      # (another mode: another piece)
-    assert np.allclose(region.z_at(blk, "rx", "set", pts, tan), 9.0)      # (another road, its name begun the same)
+    assert np.allclose(region.z_at(part, "r", "set", pts, tan), [5.0, 7.0, 5.0])
+    assert np.allclose(region.z_at(part, "r~lanes010-020", "set", pts, tan), [5.0, 7.0, 7.0])
+    assert np.allclose(region.z_at(part, "r~lanes000-010", "set", pts, tan), [5.0, 7.0, 5.0])
+    assert np.isnan(region.z_at(part, "r", "deck", pts, tan)).all()      # (another mode: another piece)
+    assert np.allclose(region.z_at(part, "rx", "set", pts, tan), 9.0)      # (another road, its name begun the same)
 
 
-def test_a_road_s_move_in_plan_is_read_and_blended_as_its_height(monkeypatch):
-    # (#319, #443: a block's moves (Block.moves) are read as its heights are, the road's family and its way, and blended
-    # across the blocks over a point by the same weights; a block that solved the point and moves it none moves it 0)
+def test_a_road_s_move_in_plan_is_read_with_its_height_off_the_part_that_has_it():
+    # (#319, #443: a part's moves are read as its heights are, the road's family and its way; a part that solved the road and
+    # moves it none moves it 0; a point is one part's, its height and its move both)
     x = np.linspace(0.0, 100.0, 11)
     line = np.c_[x, np.zeros_like(x)]
     seg = lambda ln, z: (ln[:-1], ln[1:], z[:-1], z[1:])
     move = np.c_[np.zeros(11), np.linspace(0.0, 1.0, 11)]
-    moved = region.Block((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): seg(line, np.full(11, 5.0))}, 0.0, {},
-                         moves={("r", "set"): seg(line, move)})
-    still = region.Block((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): seg(line, np.full(11, 7.0))}, 0.0, {})
-    pts = np.array([[50.0, 0.0], [100.0, 0.0]])
+    moved = region.Part({}, {("r", "set"): seg(line, np.full(11, 5.0))}, 0.0, {}, moves={("r", "set"): seg(line, move)})
+    still = region.Part({}, {("r", "set"): seg(line + [100.0, 0.0], np.full(11, 7.0))}, 0.0, {})
+    pts = np.array([[50.0, 0.0], [90.0, 0.0]])
     tan = np.tile([1.0, 0.0], (2, 1))
-    assert np.allclose(region.move_at(moved, "r~lanes000-010", "set", pts, tan), [[0.0, 0.5], [0.0, 1.0]])
+    assert np.allclose(region.move_at(moved, "r~lanes000-010", "set", pts, tan), [[0.0, 0.5], [0.0, 0.9]])
     assert np.allclose(region.move_at(moved, "r", "deck", pts, tan), 0.0)     # (another mode: no move)
     assert np.allclose(region.move_at(still, "r", "set", pts, tan), 0.0)
-    monkeypatch.setattr(region, "blend_weight",lambda xy, core, ramp: np.ones(len(xy)))
-    z, v = region.blended([moved, still], "r", "set", pts)
-    assert np.allclose(z, 6.0) and np.allclose(v, [[0.0, 0.25], [0.0, 0.5]])
-    z, v = region.blended([still], "r", "set", pts)
-    assert np.allclose(z, 7.0) and np.allclose(v, 0.0)
+    for parts in ([moved, still], [still, moved]):
+        z, v = region.heights(parts, "r", "set", np.array([[50.0, 0.0], [90.0, 0.0], [150.0, 0.0], [250.0, 0.0]]))
+        assert np.allclose(z[:3], [5.0, 5.0, 7.0]) and np.isnan(z[3])
+        assert np.allclose(v, [[0.0, 0.5], [0.0, 0.9], [0.0, 0.0], [0.0, 0.0]])
 
 
 def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_map_s_own(monkeypatch):
@@ -331,13 +335,9 @@ def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_ma
     assert mapdata.MapData._planned(SimpleNamespace(plan_store_fn=None), "16/1/2", "roads", layer) is layer
 
 
-def test_a_block_with_no_answer_names_where_and_the_test_side_what():
-    # (#210: the server names the block and its place, no player waiting minutes for the search; the test and eval
-    # side search what contradicts there: region.conflict, server/evals/block_conflict.py)
-    import pytest
-    from grade3d import solve
-    # (a level-2 deck, and a road under it at level 1 that turns and comes back over it at level 3 20 m on, in the
-    # middle of block (0, 0): two clearances that cannot both hold, as test_grade3d_solve's)
+def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_with_its_place():
+    # (a level-2 deck, and a road under it at level 1 that turns and comes back over it at level 3 20 m on: two clearances,
+    # some 13 m to climb in the 40 m between them, which no grade limit allows. The clearances are the map's; the grade gives)
     c = 750.0
     ms = [Member(("mid", "deck", "0"), _line(c - 300, c, c + 300, c, 10.0), "deck", "secondary", None, 2.0, 4.0, None,
                  None, lane=4.0),
@@ -345,14 +345,16 @@ def test_a_block_with_no_answer_names_where_and_the_test_side_what():
                  "secondary", None, 1.0, 4.0, None, None, lane=4.0),
           Member(("hi", "deck", "0"), _line(c + 10, c + 10, c + 10, c - 300, 10.0), "deck", "secondary", None, 3.0, 4.0,
                  None, None, lane=4.0)]
-    pl = _Planner(ms)
-    pl.region = (12, -3)
-    with pytest.raises(solve.NotSolved) as e:
-        region.block(pl, 0, 0)
-    msg = str(e.value)
-    la, lo, _ = pl.frame.enu_to_geodetic(np.array([c]), np.array([c]), 0.0)
-    assert region.where_of(msg) == [((12, -3), (0, 0), (round(float(la[0]), 5), round(float(lo[0]), 5)))], msg
-    assert "\n" not in msg
-    named = "\n".join(region.conflict(pl, 0, 0))
-    assert "clearance" in named and "mid" in named, named
-    assert region.conflict(_Planner(_city(-800, 800)), 0, 0) == []
+    part, = region.solved_at(_Planner(ms), [[c, c]])
+
+    def z(fid, x, along):
+        q = np.array([[x, c]]) + np.outer([-1.0, 0.0, 1.0], along)
+        return region.heights([part], fid, "deck", q)[0][1]
+    need = gsh.HEADROOM_M + gsh.deck_depth(120.0) - 0.1
+    assert z("mid", c - 10, (1.0, 0.0)) - z("lo", c - 10, (0.0, 1.0)) >= need
+    assert z("hi", c + 10, (0.0, 1.0)) - z("mid", c + 10, (1.0, 0.0)) >= need
+    worst = max(part.diagnostics["past"], key=lambda q: q["g"])
+    assert worst["law"] == "grade" and "lo" in worst["road"] and "hi" in worst["road"]
+    # (the grade it has, not a token of it; at the turn between the two crossings)
+    assert worst["g"] > 0.2 and np.hypot(*(np.array(worst["at"]) - c)) < 30.0
+    assert region.solved_at(_Planner(_city(-800, 800)), [[0.0, 0.0]])[0].diagnostics["past"] == []
