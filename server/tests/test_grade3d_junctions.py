@@ -26,14 +26,18 @@ def _hills(xy):
     return 10.0 + 1.5 * np.sin(xy[:, 0] / 90.0) + 1.2 * np.cos(xy[:, 1] / 70.0)
 
 
-def _solve(ms, elev=_hills):
+def _posed(ms, elev=_hills):
     net = network.build(ms)
     lay = layers.order(net)
     sm = samples.sample(net, lay)
     g = ground.smooth(sm, ground.read(elev, sm))
     pr = problem.pose(net, sm, laws.lay(net, sm, g, None, ground.over_tunnels(net, sm, elev, g)))
     plan.laws(net, sm, pr)                                  # (as region poses it: the room's couplings after the map's)
-    js = junctions.Junctions(net, sm, pr)
+    return net, sm, pr, junctions.Junctions(net, sm, pr)
+
+
+def _solve(ms, elev=_hills):
+    net, sm, pr, js = _posed(ms, elev)
     assert js.shape(np.ones(len(sm), bool), lambda _at: True)
     z = js.place()
     assert not js.failed, js.failed
@@ -63,21 +67,74 @@ def _path(net, key):
     return net.at[[str(m.key) for m in net.members].index(key)][0]
 
 
+def _stretches(js, sm, p):
+    """[(junction, the first and the last place)] of path p's cores."""
+    xy = sm.xy[sm.of(p)]
+    return [(int(js.of[q]), xy[a], xy[b]) for q, (r, a, b) in enumerate(js.cores) if r == p]
+
+
 def _holds(js, p):
     """The junctions path p has a stretch in."""
     return {int(js.of[q]) for q, (r, _a, _b) in enumerate(js.cores) if r == p}
 
 
-def test_a_street_under_a_bridge_is_solved_by_itself_and_the_bridge_clears_it():
+def test_a_street_s_segment_under_a_bridge_is_in_the_bridge_s_junction_one_piece_and_the_rest_a_connection():
     # (the user, 2026-12-24: "if a road is ground level, only road segment under the bridge or over a tunnel are part of the
-    # intersection". It is never lowered for the bridge, AGENTS.md 3: its heights are those it has without one)
+    # intersection"; "wouldn't that road under the bridge be one single bezier")
     street = _m("street", _line(-600, 0, 600, 0))
     net, sm, pr, js, z = _solve([street] + _bridge(0.0, "a"))
-    assert not _holds(js, _path(net, "street"))
+    p = _path(net, "street")
+    (j, a, b), = _stretches(js, sm, p)
+    assert {j} == _holds(js, _path(net, "decka")) and -15.0 < a[0] < -5.0 and 5.0 < b[0] < 15.0
+    ch = pr.chains[p]
+    x = np.asarray(ch["xy"])[:, 0]
+    under = np.asarray(ch["s"])[ch["bridged"]]
+    assert len(under) >= 3 and not ((ch["curve"].knots > under[0] + 1e-6) & (ch["curve"].knots < under[-1] - 1e-6)).any()
     _cleared(net, sm, pr, z)
+    # (it is never lowered for the bridge, AGENTS.md 3, and past the segment's connections it is as with no bridge)
     alone, sm1, _pr, _js, z1 = _solve([street, _m("far", _line(-600, 900, 600, 900)), _m("cross", _line(0, 800, 0, 1000))])
-    k, k1 = sm.of(_path(net, "street")), sm1.of(_path(alone, "street"))
-    assert np.abs(z[k] - np.interp(sm.xy[k][:, 0], sm1.xy[k1][:, 0], z1[k1])).max() < curves.FIT_TOL_M
+    off = z[sm.of(p)] - np.interp(x, sm1.xy[sm1.of(_path(alone, "street"))][:, 0], z1[sm1.of(_path(alone, "street"))])
+    assert off[ch["bridged"]].min() > -0.1 and np.abs(off[np.abs(x) > 400.0]).max() < 2 * curves.FIT_TOL_M
+
+
+def test_a_long_tunnel_is_cut_between_the_streets_over_it():
+    # (Yan'an: four tunnels of 2.8 to 5.3 km, 540 to 1,049 m of each with nothing over it, were each one piece)
+    street = lambda k, x: _m(k, _line(x, -300, x, 300), cls="residential")
+    net, sm, pr, js, z = _solve([_m("w", _line(-900, 0, -600, 0)), _m("tube", _line(-600, 0, 600, 0), "tunnel", level=-1.0),
+                                 _m("e", _line(600, 0, 900, 0)), street("one", -350.0), street("two", 350.0)])
+    one, two = _holds(js, _path(net, "one")), _holds(js, _path(net, "two"))
+    assert len(one) == len(two) == 1 and one != two and one | two <= _holds(js, _path(net, "tube"))
+    _cleared(net, sm, pr, z)
+    # (its entrances where the map and the ground put them, invariant 1)
+    k = sm.of(_path(net, "tube"))
+    for x in (-600.0, 600.0):
+        i = int(np.abs(sm.xy[k][:, 0] - x).argmin())
+        assert abs(z[k][i] - _hills(sm.xy[k][i:i + 1])[0]) < 0.5
+
+
+def _beside(a, b):
+    """Two bridges 9 m apart over the street y = 0, each with a ramp at its level at the two places along it."""
+    ms = [_m("street", _line(-600, 0, 600, 0))]
+    for k, x, way, at in (("a", 0.0, -1.0, a), ("b", 9.0, 1.0, b)):
+        ms += [_m("s" + k, _line(x, -600, x, -200)), _m("deck" + k, _line(x, -200, x, 200), "deck", level=1.0), _m("n" + k, _line(x, 200, x, 600))]
+        ms += [_m("%s%d" % (k, n), _line(x, y, x + way * 60.0, y), "deck", level=1.0) for n, y in enumerate(at)]
+    return ms
+
+
+def test_bridges_over_one_place_of_a_street_are_tied_there_where_one_is_a_junction_s():
+    # (Yan'an: the two carriageways overhead cut at different places, the street between was in both junctions)
+    net, sm, _pr, js = _posed(_beside((-20.0, 20.0), (-180.0, 100.0)))
+    at = [(y0[1], y1[1]) for _j, y0, y1 in _stretches(js, sm, _path(net, "deckb"))]
+    assert any(y0 <= 0.0 <= y1 for y0, y1 in at), at
+    assert _holds(js, _path(net, "a0")) & _holds(js, _path(net, "deckb"))
+
+
+def test_a_street_under_two_junctions_bridges_makes_them_one():
+    # (neither bridge clears a height the other's junction can change; a's middle is north of the street, b's south of it)
+    net, _sm, _pr, js = _posed(_beside((-60.0, 100.0), (-100.0, 60.0)))
+    south, north = _holds(js, _path(net, "a0")), _holds(js, _path(net, "b1"))
+    assert south == north and south <= _holds(js, _path(net, "street"))
+    assert not south & (_holds(js, _path(net, "a1")) | _holds(js, _path(net, "b0")))
 
 
 def test_two_bridges_over_one_street_are_not_one_intersection_however_near():
@@ -93,7 +150,7 @@ def test_a_ramp_off_a_street_that_goes_on_over_it_is_one_intersection_with_it():
     ms = [_m("street", _line(-600, 0, 600, 0)), _m("ramp", np.r_[[[60.0, 0.0]], loop[:1], loop[1:30]]),
           _m("deck", np.r_[loop[29:30], [[200.0, 30.0], [200.0, -40.0]]], "deck", level=1.0), _m("down", _line(200, -40, 200, -500))]
     net, sm, pr, js, z = _solve(ms)
-    u, v = js.over[pr.first].T
+    u, v = js.over[pr.under].T
     assert len(u) and (js.node[u] == js.node[v]).any()
     _cleared(net, sm, pr, z)
 
@@ -115,10 +172,11 @@ def test_a_bridge_far_down_the_road_does_not_change_the_intersection_under_this_
     assert max(np.abs(got[0][k] - got[1][k]).max() for k in (1, 2)) < curves.FIT_TOL_M
 
 
-def test_a_street_s_junction_under_a_bridge_is_not_the_bridge_s():
-    # (Yan'an: carriageways side by side for km under an elevated road tied every bridge over them)
-    net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("side", _line(2, 0, 300, 90))] + _bridge(0.0, "a"))
-    assert _holds(js, _path(net, "side")) and not _holds(js, _path(net, "side")) & _holds(js, _path(net, "decka"))
+def test_a_street_s_junction_under_a_bridge_is_the_bridge_s_and_not_the_next_bridge_s():
+    # (a side street joins it under the first bridge: solved together. The next bridge, 300 m on, has the street's segment there)
+    net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("side", _line(2, 0, 300, 90))] + _bridge(0.0, "a") + _bridge(320.0, "b"))
+    first, second = _holds(js, _path(net, "decka")), _holds(js, _path(net, "deckb"))
+    assert _holds(js, _path(net, "side")) >= first and not first & second and first | second <= _holds(js, _path(net, "street"))
     _cleared(net, sm, pr, z)
 
 
@@ -132,13 +190,13 @@ def test_a_street_over_a_tunnel_is_in_the_tunnel_s_intersection_for_its_segment_
     _cleared(net, sm, pr, z)
 
 
-def test_the_room_s_couplings_come_after_the_clearances_solved_first():
-    # (plan.laws poses the room's after the problem's own, whose first clearances are counted by place)
+def test_the_room_s_couplings_come_after_the_clearances_over_the_streets():
+    # (plan.laws poses the room's after the problem's own, whose clearances over the streets are counted by place)
     net, sm, pr, _js, _z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("side", _line(2, 0, 300, 90))] + _bridge(0.0, "a"))
     pr.couplings.append((_path(net, "street"), 0, _path(net, "side"), 5, "within", 1.0))
     pr.why.append(("room", (0, 1)))
     js = junctions.Junctions(net, sm, pr)
-    assert len(js.first) == len(pr.couplings) and js.first.sum() == pr.first.sum() > 0
+    assert len(js.under) == len(pr.couplings) and js.under.sum() == pr.under.sum() > 0
 
 
 def test_a_road_that_passes_under_itself_and_then_over_is_lifted_once():
