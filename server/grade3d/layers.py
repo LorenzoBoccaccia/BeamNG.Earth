@@ -43,6 +43,7 @@ the map does not put one path over the other there:
   coordinator's ruling on #714): Marseille's trunk, its two carriageways 3 m apart one surface, was asked 5.85 m over a
   service tunnel leaving the other carriageway's node 10 m away, and its block had no answer. Samples re-lay each
   clearance with those ties once it has them (samples.sample)."""
+import bisect
 import heapq
 from dataclasses import dataclass
 
@@ -52,6 +53,9 @@ import gradeshapes as _gsh
 
 NEAR_END_M = 20.0       # m from a path's end within which an order by the levels alone is a merge
 CLIMB_TOL_M = 0.01      # m: a member this near a stretch's end only touches it (Reach's places are to the mm)
+BOUND_M = 12.0              # m: what a route climbs is bounded up to this (Reach._bound), past every clearance but a few
+BOUND_EPS = 1e-9            # m a shortest-path edge has at least
+BOUNDS_KEPT = 512           # nodes whose bounds are kept
 GRADE_TOL = 0.001       # a Reach route's label this near another's grade at its node, and no less climb, adds nothing
 
 
@@ -187,7 +191,7 @@ class Reach:
     def __init__(self, network, ties=()):
         self.net = network
         self.laws = [[_law(network.members[i]) for i, _f in path.parts] for path in network.paths]
-        self.level = {}         # ("path" value of adj) -> the least a route climbs along it to its node (_least)
+        self.graphs, self.bounds = None, {}     # (_bound's)
         self.at = {}            # path -> sorted [(s, node)] of its joins
         self.adj = {}           # node -> [(node, kind, value)]: ("join", the ratio of its grade to this one's, None: free),
                                 # ("tie", climb), ("path", (path, s0, s1))
@@ -306,29 +310,34 @@ class Reach:
             q = q + x / r
         return float(z), (None if not np.isfinite(q) else float(q))
 
-    def _least(self, r, t, need):
-        """{node: m} a bound under what any route from the node to place t of path r climbs, of those under need: each path
-        on the way entered level (ramp from a grade of none), whatever grade the route carries into it."""
-        out, heap = {}, [(self.ramp(r, sj, t, 0.0)[0], n) for sj, n in self.at.get(r, ())]
-        heapq.heapify(heap)
-        while heap:
-            d, n = heapq.heappop(heap)
-            if d >= need:
-                break
-            if n in out:
-                continue
-            out[n] = d
-            for m, kind, v in self.adj.get(n, ()):
-                if m not in out:
-                    if kind == "path":      # (v runs from n to m: the route comes the other way)
-                        c = self.level.get(v)
-                        if c is None:
-                            c = self.level[v] = self.ramp(v[0], v[2], v[1], 0.0)[0]
-                    else:
-                        c = v if kind == "tie" else 0.0
-                    if d + c < need:
-                        heapq.heappush(heap, (d + c, m))
-        return out
+    def _bound(self, k):
+        """(least, most): the climbs (nodes,) of a route from each node to node k, no route's under least (BOUND_M at
+        most), one's at most most (inf past BOUND_M). Each path on the way entered level (ramp from a grade of none), or free at its grade."""
+        if k not in self.bounds:
+            from scipy.sparse import csr_matrix
+            from scipy.sparse.csgraph import dijkstra
+            if self.graphs is None:
+                least, most = {}, {}
+                for a, lst in self.adj.items():
+                    for b, kind, v in lst:
+                        lo, hi = (0.0, 0.0) if kind == "join" else (v, v) if kind == "tie" else \
+                            (self.ramp(*v, 0.0)[0], self.climb(*v))
+                        least[b, a], most[b, a] = min(lo, least.get((b, a), np.inf)), min(hi, most.get((b, a), np.inf))
+                n = sum(len(lst) for lst in self.at.values())
+                at = np.array(list(least), np.int64).reshape(-1, 2).T
+                # (the graph's edges are those with a weight: an edge of none has a little)
+                self.graphs = [csr_matrix((np.array(list(w.values())) + BOUND_EPS, tuple(at)), (n, n)) for w in (least, most)]
+            if len(self.bounds) >= BOUNDS_KEPT:
+                self.bounds.clear()
+            lo, hi = (dijkstra(g, indices=k, limit=BOUND_M) for g in self.graphs)
+            self.bounds[k] = np.minimum(lo, BOUND_M) - len(lo) * BOUND_EPS, hi
+        return self.bounds[k]
+
+    def _beside(self, p, s):
+        """[(arc length, node)]: the nodes of path p next to its place s, one either side at most."""
+        lst = self.at.get(p, ())
+        k = bisect.bisect_left(lst, (s, -1))
+        return lst[max(k - 1, 0):k + 1]
 
     def apart(self, p, s, r, t, need):
         """Whether place s of path p and place t of path r can be need (m) apart in height: no route between them
@@ -348,18 +357,23 @@ class Reach:
         product of their ratios under 1, shrinks the grade it carries at no climb, each turn a new label, and Reach on
         A5's block never returned.
 
-        A label is followed only where the rest of the way to t, each path entered level (_least: no route climbs less),
-        leaves it under need: Shanghai's Yan'an interchange has 8156 pairs asked in 1000s of joins each."""
+        Labels are followed only where the bounds on the whole way (_bound) do not tell, and only where the least the
+        rest of the way climbs leaves the route under need."""
         if p == r and self.climb(p, s, t) < need:
             return False
-        least = self._least(r, t, need)
-        if not any(n in least and self.ramp(p, s, sj, 0.0)[0] + least[n] < need for sj, n in self.at.get(p, ())):
+        ends = [(sj, *self._bound(n)) for sj, n in self._beside(r, t)]
+        if not ends or p not in self.at:
+            return True
+        if any(self.climb(p, s, si) + hi[n] + self.climb(r, sj, t) < need for si, n in self._beside(p, s) for sj, _lo, hi in ends):
+            return False
+        least = np.min([lo + self.ramp(r, sj, t, 0.0)[0] for sj, lo, _hi in ends], axis=0)
+        if all(self.ramp(p, s, si, 0.0)[0] + least[n] >= need for si, n in self._beside(p, s)):
             return True
         inf = np.inf
         labels, heap = {}, []
 
         def push(d, qp, qm, n):
-            if d + least.get(n, inf) >= need:
+            if d + least[n] >= need:
                 return
             got = labels.setdefault(n, [])
             if any(d0 <= d + CLIMB_TOL_M and p0 <= qp + GRADE_TOL and m0 <= qm + GRADE_TOL for d0, p0, m0 in got):
