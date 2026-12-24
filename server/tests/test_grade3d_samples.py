@@ -178,3 +178,37 @@ def test_a_track_that_leaves_a_line_on_a_bridge_and_merges_into_it_further_on_is
     at = {(c[0], c[1], c[2], c[3]) for c in sm.volumes if c[-1].why == "merge"}
     assert any(c[:4] in at for c in sm.crossings), "a crossing where the one merges into the other"
     assert all(c[-1].upper is None for c in sm.crossings)
+
+
+def test_a_ramp_down_beside_a_bridge_leaves_its_surface_before_the_street_the_bridge_clears():
+    # (Nanpu's trunk 0b9cdf88, its ramp e48b11a7 off it at x 0, its bridge ending at x 240, and the street it comes down onto at 360)
+    net = network.build([_m("trunk", _line(-200, 0, 700, 0, 60), "deck", 1.0), _m("ramp", np.array([[0.0, 0.0], [40.0, -4.0], [240.0, -5.0]]), "deck", 1.0),
+                         _m("ramp", np.array([[240.0, -5.0], [360.0, -5.0]])), _m("street", np.array([[60.0, -1.0], [200.0, -1.0], [360.0, -5.0]])),
+                         _m("on", np.array([[360.0, -5.0], [700.0, -60.0]]))])
+    sm = samples.sample(net, layers.order(net))
+    samples.grounded(sm, np.zeros(len(sm)))
+    name = [{net.members[int(m)].key for m in sm.member[sm.of(p)]} for p in range(len(net.paths))]
+    trunk, ramp, street = (next(p for p, n in enumerate(name) if k in n) for k in ("trunk", "ramp", "street"))
+
+    def x(p, i):
+        return float(sm.xy[sm.of(p)][i, 0])
+    clear = [x(trunk, i if a == trunk else j) for a, i, b, j, lay in sm.volumes if {a, b} == {trunk, street} and lay.upper is not None]
+    one = [x(a, i) for a, i, b, *_c in sm.shared if {a, b} == {trunk, ramp}]
+    assert clear and max(clear) > 300, "the trunk clears the street nearly up to the ramp's end"
+    assert one and max(one) < 340, "the ramp has left the trunk's surface where it must be down on the street"
+
+
+def test_a_ramp_s_bridge_drawn_over_the_lane_of_the_street_it_joins_is_over_it_as_far_as_its_own_grade_gets_it_there():
+    # (Nanpu's ramp e48b11a7: its bridge drawn over the lane of the street e56195a3 to 50 m from their join, the street on its
+    # ground: the two could be 6.35 m apart there only with the street dug down)
+    def m(key, line, kind="ground", level=0.0):
+        return Member(key, np.asarray(line, np.float64), kind, "trunk_link", 50, level, 4.0, None, None, lane=4.0)
+    net = network.build([m("ramp", _line(0, 0, 350, 0, 35), "deck", 1.0), m("ramp", _line(350, 0, 400, 0, 5)), m("on", _line(400, 0, 700, 0, 40)),
+                         m("street", [[0.0, 40.0], [150.0, 3.0], [392.0, 3.0], [400.0, 0.0]])])
+    sm = samples.sample(net, layers.order(net))
+
+    def over():
+        return max(float(sm.xy[int(sm.off[p]) + i, 0]) for p, i, _q, _j, lay in sm.crossings + sm.volumes if lay.upper is not None)
+    assert over() > 310, "the two apart by both their grades"
+    samples.grounded(sm, np.zeros(len(sm)))
+    assert 250 < over() < 305, "the street at its ground, by the ramp's alone"

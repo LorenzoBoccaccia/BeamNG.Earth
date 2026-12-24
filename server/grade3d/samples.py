@@ -17,6 +17,8 @@ headroom and the upper's structure, unless the map joins the two places too near
 one level are no pair: the map orders only what is at two levels."""
 from dataclasses import dataclass, field
 
+import bisect
+
 import numpy as np
 
 import gradeshapes as _gsh
@@ -189,7 +191,7 @@ def sample(network, layers=()):
     merge = {pair for pa, ia, pb, ib, x in sm.volumes if x.why == "merge" for pair in ((pa, ia, pb, ib), (pb, ib, pa, ia))}
     sm.crossings = [c[:4] + (replace(c[4], upper=None, need=0.0, why="merge"),) if c[:4] in merge and c[4].upper is not None else c
                     for c in sm.crossings]
-    sm.shared = unstacked(sm, reach)
+    sm.shared, sm.reach = unstacked(sm, reach), reach
     return sm
 
 
@@ -338,19 +340,87 @@ def unstacked(sm, reach):
     into, level = sm.runs[2:]
     over = _cleared(sm, sm.crossings + sm.volumes)
 
-    def up(p, s0, s1, need):
-        return 2.0 * reach.eased(p, s0, 0.5 * (s0 + s1)) >= need
+    def climb(p, s0, s1):
+        return 2.0 * reach.eased(p, s0, 0.5 * (s0 + s1))
 
     def one(x):
         pa, ia, pb, jb, t, _d, c = x
         a, b = int(sm.off[pa]) + ia, int(sm.off[pb]) + jb
-        if c not in over or level[a] == level[b] == 0:
+        if level[a] == level[b] == 0:
             return True
-        if c not in into:
-            return False
         at = {pa: float(sm.s[a]), pb: float(sm.s[b])}
-        return all(up(p, sp, at[p], need) or up(q, sq, at[q], need) for p, sp, q, sq, need in over[c])
+        if c in over and not (c in into and all(climb(p, sp, at[p]) >= need or climb(q, sq, at[q]) >= need
+                                                for p, sp, q, sq, need in over[c])):
+            return False
+        return True
     return [x for x in sm.shared if one(x)]
+
+
+def grounded(sm, z):
+    """Reads off sm (its crossings, volumes and shared, in place) what the laws cannot reach with every road on the ground at
+    its ground (AGENTS.md 3), z (N,) the ground's height at each sample:
+    - a clearance over a road at its ground, of a road that joins it on the ground too near there to have climbed the
+      clearance (reach.eased, level at both ends): the two run into each other side by side, none is over the other. Nanpu's
+      ramp e48b11a7, its bridge's end drawn over the lane of the street it joins 50 m on;
+    - a one-surface pair, one of its two clearing a road at its ground and the other at its own ground too near there. The
+      same ramp comes down beside trunk 0b9cdf88, which clears that street until 16 m before the join: one surface as far as
+      that, the junction stood 45 m up."""
+    if sm.runs is None:
+        return
+    level, reach = sm.runs[3], sm.reach
+
+    def climb(p, s0, s1):
+        return 2.0 * reach.eased(p, s0, 0.5 * (s0 + s1))
+    ends = {}                               # ({(path, path): [(sample, sample)]}: their joins at the ground)
+    for pa, ia, pb, ib in sm.joins:
+        a, b = (int(sm.off[p]) + i % int(sm.off[p + 1] - sm.off[p]) for p, i in ((pa, ia), (pb, ib)))
+        if level[a] == level[b] == 0:
+            ends.setdefault((pa, pb), []).append(a)
+            ends.setdefault((pb, pa), []).append(b)
+
+    def stands(x):
+        """Whether the clearance x has its height over the road at its ground from each join of the two."""
+        pa, ia, pb, ib, lay = x
+        if lay.upper is None or (pa, pb) not in ends:
+            return True
+        a, b = int(sm.off[pa]) + int(ia), int(sm.off[pb]) + int(ib)
+        p, k, q, r = (pa, a, pb, b) if lay.upper == "a" else (pb, b, pa, a)
+        return level[r] != 0 or all(float(z[r]) + lay.need - float(z[e]) <= climb(p, float(sm.s[k]), float(sm.s[e])) for e in ends[p, q])
+    from dataclasses import replace
+    for v in (sm.crossings, sm.volumes):
+        v[:] = [x if stands(x) else x[:4] + (replace(x[4], upper=None, need=0.0, why="joined"),) for x in v]
+    asked = {}                              # ({path: [(s, the height it is over (1) or under (-1) there, that sign)]}, by s)
+    for pa, ia, pb, ib, lay in sm.crossings + sm.volumes:
+        if lay.upper is None or pa == pb:
+            continue
+        a, b = int(sm.off[pa]) + int(ia), int(sm.off[pb]) + int(ib)
+        for p, k, r, up in ((pa, a, b, lay.upper == "a"), (pb, b, a, lay.upper == "b")):
+            if level[r] == 0:
+                e = 1.0 if up else -1.0
+                asked.setdefault((p, e), {}).setdefault(float(sm.s[k]), []).append(e * float(z[r]) + float(lay.need))
+    asked = {k: sorted((s, max(v)) for s, v in by.items()) for k, by in asked.items()}
+    down = [np.flatnonzero(level[int(a):int(b)] == 0) for a, b in zip(sm.off, sm.off[1:])]       # (each path's samples at its ground)
+
+    def beside(v, x):
+        k = bisect.bisect_left(v, x)
+        return v[max(k - 1, 0):k + 1]
+
+    def meets(p, a, q, b):
+        """Whether p, level at its sample a with q at its sample b, keeps its clearances and q its ground."""
+        o, sp, sq = int(sm.off[q]), float(sm.s[a]), float(sm.s[b])
+        for e in (1.0, -1.0):
+            for s, h in beside(asked.get((p, e), ()), (sp,)):
+                h -= climb(p, s, sp)
+                for k in beside(down[q], b - o).tolist():
+                    if h - e * float(z[o + k]) > climb(q, float(sm.s[o + k]), sq):
+                        return False
+        return True
+
+    def one(x):
+        pa, ia, pb, jb, t, _d, _c = x
+        a, b = int(sm.off[pa]) + ia, min(int(sm.off[pb]) + jb + int(t > 0.5), int(sm.off[pb + 1]) - 1)
+        return level[a] == level[b] == 0 or meets(pa, a, pb, b) and meets(pb, b, pa, a)
+    sm.shared = [x for x in sm.shared if one(x)]
 
 
 def approaches(network, sm):

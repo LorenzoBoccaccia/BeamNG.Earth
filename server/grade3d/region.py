@@ -243,6 +243,7 @@ def _posed(planner, read):
     sm = samples.sample(net, layers.order(net))
     elev = ground.planner_elev(planner)
     g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(elev, sm)))
+    samples.grounded(sm, g)
     lw = laws.lay(net, sm, g, shore(planner, net, sm, g), ground.over_tunnels(net, sm, elev, g))
     pr = problem.pose(net, sm, lw, landings.of_planner(planner))
     return read, net, sm, pr
