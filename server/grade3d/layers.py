@@ -187,6 +187,7 @@ class Reach:
     def __init__(self, network, ties=()):
         self.net = network
         self.laws = [[_law(network.members[i]) for i, _f in path.parts] for path in network.paths]
+        self.level = {}         # ("path" value of adj) -> the least a route climbs along it to its node (_least)
         self.at = {}            # path -> sorted [(s, node)] of its joins
         self.adj = {}           # node -> [(node, kind, value)]: ("join", the ratio of its grade to this one's, None: free),
                                 # ("tie", climb), ("path", (path, s0, s1))
@@ -305,6 +306,30 @@ class Reach:
             q = q + x / r
         return float(z), (None if not np.isfinite(q) else float(q))
 
+    def _least(self, r, t, need):
+        """{node: m} a bound under what any route from the node to place t of path r climbs, of those under need: each path
+        on the way entered level (ramp from a grade of none), whatever grade the route carries into it."""
+        out, heap = {}, [(self.ramp(r, sj, t, 0.0)[0], n) for sj, n in self.at.get(r, ())]
+        heapq.heapify(heap)
+        while heap:
+            d, n = heapq.heappop(heap)
+            if d >= need:
+                break
+            if n in out:
+                continue
+            out[n] = d
+            for m, kind, v in self.adj.get(n, ()):
+                if m not in out:
+                    if kind == "path":      # (v runs from n to m: the route comes the other way)
+                        c = self.level.get(v)
+                        if c is None:
+                            c = self.level[v] = self.ramp(v[0], v[2], v[1], 0.0)[0]
+                    else:
+                        c = v if kind == "tie" else 0.0
+                    if d + c < need:
+                        heapq.heappush(heap, (d + c, m))
+        return out
+
     def apart(self, p, s, r, t, need):
         """Whether place s of path p and place t of path r can be need (m) apart in height: no route between them
         through the network's joins climbs less. Along a route the grade is carried as the solve holds it (ramp): out of
@@ -321,14 +346,20 @@ class Reach:
         One label is dropped where another at its node has no more climb than it but CLIMB_TOL_M nor more grade either
         way than it but GRADE_TOL. The tolerances keep the labels finite: a loop of joins going on into each other, the
         product of their ratios under 1, shrinks the grade it carries at no climb, each turn a new label, and Reach on
-        A5's block never returned."""
+        A5's block never returned.
+
+        A label is followed only where the rest of the way to t, each path entered level (_least: no route climbs less),
+        leaves it under need: Shanghai's Yan'an interchange has 8156 pairs asked in 1000s of joins each."""
         if p == r and self.climb(p, s, t) < need:
             return False
+        least = self._least(r, t, need)
+        if not any(n in least and self.ramp(p, s, sj, 0.0)[0] + least[n] < need for sj, n in self.at.get(p, ())):
+            return True
         inf = np.inf
         labels, heap = {}, []
 
         def push(d, qp, qm, n):
-            if d >= need:
+            if d + least.get(n, inf) >= need:
                 return
             got = labels.setdefault(n, [])
             if any(d0 <= d + CLIMB_TOL_M and p0 <= qp + GRADE_TOL and m0 <= qm + GRADE_TOL for d0, p0, m0 in got):

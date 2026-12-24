@@ -5,9 +5,9 @@
     solved(planner, cells) -> [Part]                            what has been solved, the cells' roads in it
     solved_at(planner, pts) -> [Part]                           what has been solved, the roads at the points in it
 
-A cell's roads are solved with every junction they are in (junctions), each junction whole and once a run. The map cells
-read are the cell's and then those its junctions, and the junctions a link joins to them, run into, until they are inside
-what is read (_solve). What is solved is kept as a Part; a cell asked for later takes the roads in it as they are
+A cell's roads are solved with every junction they are in (junctions), each junction whole and once a run. The tiles of
+the map read are the cell's and then those its junctions, and the junctions a link joins to them, run into, until they are
+inside what is read (_solve, _needs). What is solved is kept as a Part; a cell asked for later takes the roads in it as they are
 (junctions' given heights) and solves the rest. Where a height is known it is one height: every reader's is read off the
 same pieces.
 
@@ -24,8 +24,10 @@ import time
 
 import numpy as np
 
+import cornerspeed as _corner
 import gradeshapes as _gsh
 import linenet as _linenet
+import mapcells
 from . import decks, ground, junctions, landings, laws, layers, network, outputs, plan, problem, samples, shoulders
 
 log = logging.getLogger("earthd.grading")
@@ -34,6 +36,7 @@ CELL_PAD_M = 150.0          # m round a cell whose members are its pieces (a pla
 REACH_M = 60.0              # m from a road within which another can be tied to it (two carriageways and a wall's room)
 NEAR_M = 3.0                # m: a solved piece this near a point gives its height there (grading.SHAPES_NEAR_M)
 DIR_COS = 0.5               # ... running within 60 deg of the point's line (a road over itself is not its own height)
+TILE_BITS = 3               # a map cell is read in 2^TILE_BITS tiles a side (150 to 300 m): the roads prepared are those over a tile read
 SLOW_S = 60.0               # s: a cell's solve this long is logged as a warning, its stacks dumped while it still runs
 
 
@@ -155,26 +158,73 @@ def shore(planner, net, sm, g):
     return out
 
 
-def _cells(planner, xy):
-    """(k,) int64: the map cell each of the points xy (k, 2) is in, as x * 2^ZOOM + y."""
-    import mapcells
+def _tiles(planner, xy):
+    """(k,) int64: the tile each of the points xy (k, 2) is in, as x * 2^(ZOOM + TILE_BITS) + y; its map cell's CellKey is
+    _cell_of's."""
     la, lo, _ = planner.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
-    x, y = mapcells.cells_xy(la, lo)
-    return (np.asarray(x, np.int64) << mapcells.ZOOM) + np.asarray(y, np.int64)
+    x, y = mapcells.cells_xy(la, lo, mapcells.ZOOM + TILE_BITS)
+    return (np.asarray(x, np.int64) << (mapcells.ZOOM + TILE_BITS)) + np.asarray(y, np.int64)
 
 
-def _members(planner, codes):
-    """The members of the map cells codes (_cells'): each key's longest line, a road's lane sections in place of its
-    unsplit copy (gradeshapes.one_road)."""
-    import mapcells
+def _cell_of(tile):
+    z = mapcells.ZOOM + TILE_BITS
+    return mapcells.CellKey(mapcells.ZOOM, int(tile) >> z >> TILE_BITS, (int(tile) & ((1 << z) - 1)) >> TILE_BITS)
+
+
+def _tiles_round(planner, xy, reach):
+    """{tile}: those within reach (m, one or one a point) of the points xy (k, 2) along the frame's axes."""
+    out = set()
+    reach = np.broadcast_to(np.asarray(reach, np.float64), (len(xy),))
+    for m in np.unique(reach):
+        n = int(np.ceil(m / REACH_M))
+        side = np.arange(-n, n + 1) * (m / n)               # (a tile is wider than REACH_M: none between two of these)
+        q = xy[reach == m][:, None] + np.array([(a, b) for a in side for b in side])
+        out.update(np.unique(_tiles(planner, q.reshape(-1, 2))).tolist())
+    return out
+
+
+def _spread(tiles, n):
+    """The tiles and those n or fewer from one of them along both axes."""
+    z = mapcells.ZOOM + TILE_BITS
+    at = np.fromiter(tiles, np.int64, len(tiles))
+    side = np.arange(-n, n + 1)
+    return set(np.unique(at[:, None, None] + (side[:, None] << z) + side).tolist())
+
+
+def _members(planner, tiles):
+    """The members over the tiles (_tiles'): each key's longest line in their map cells, a road's lane sections in place of
+    its unsplit copy (gradeshapes.one_road)."""
     byk = {}
-    for c in sorted(codes):
-        for m in planner._shape_members(mapcells.CellKey(mapcells.ZOOM, int(c) >> mapcells.ZOOM,
-                                                         int(c) & ((1 << mapcells.ZOOM) - 1))):
+    for c in sorted({_cell_of(x) for x in tiles}):
+        for m in planner._shape_members(c):
             old = byk.get(m.key)
             if old is None or len(m.line) > len(old.line):
                 byk[m.key] = m
-    return _gsh.one_road([byk[k] for k in sorted(byk, key=str)])
+    ms = _gsh.one_road([byk[k] for k in sorted(byk, key=str)])
+    if not ms:
+        return ms
+    pts = [_along(m.line, REACH_M / 4) for m in ms]
+    on = np.isin(_tiles(planner, np.concatenate(pts)), np.fromiter(tiles, np.int64, len(tiles)))
+    at = np.cumsum([0] + [len(q) for q in pts])
+    return [m for m, a, b in zip(ms, at, at[1:]) if on[a:b].any()]
+
+
+def _needs(net, sm, ask):
+    """(points (k, 2), m round each (k,)): what the samples ask (N,) read of the map: REACH_M round them; round a track what
+    says whether it is in a city (laws.URBAN_R_M); and round their roads on past them, as far as a corner slows a car from
+    (cornerspeed.SLOW_M)."""
+    rail = np.array([network.family(m.kind) == "rail" for m in net.members], bool)[sm.member]
+    near = np.zeros(len(sm), bool)
+    for p in range(len(net.paths)):
+        sl = sm.of(p)
+        on = ask[sl]
+        if on.any() and not on.all():
+            s = sm.s[sl]
+            k = np.searchsorted(s[on], s)
+            at = s[on]
+            near[sl] = np.minimum(np.abs(s - at[np.maximum(k - 1, 0)]), np.abs(at[np.minimum(k, len(at) - 1)] - s)) <= _corner.SLOW_M
+    near = (near | ask) & (ask | ~rail)
+    return sm.xy[near], np.where(rail[near], laws.URBAN_R_M, REACH_M)
 
 
 def _along(line, step):
@@ -186,10 +236,10 @@ def _along(line, step):
 
 
 def _posed(planner, read):
-    """(read, network, samples, problem): the roads of the map cells read (_cells' numbers), posed (without the room's
+    """(read, network, samples, problem): the roads over the tiles read, posed (without the room's
     program, plan.laws)."""
     area = np.array(sorted(read), np.int64)
-    net = network.build(_members(planner, read), _linenet.Network(), lambda q: np.isin(_cells(planner, q), area))
+    net = network.build(_members(planner, read), _linenet.Network(), lambda q: np.isin(_tiles(planner, q), area))
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
     pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)), landings.of_planner(planner))
@@ -202,11 +252,7 @@ def _solve(planner, key, pts, got):
     from scipy.spatial import cKDTree
     t0 = time.perf_counter()
     tree = cKDTree(pts)
-    corners = np.array([(sx, sy) for sx in (-REACH_M, REACH_M) for sy in (-REACH_M, REACH_M)])
-
-    def round_(xy):
-        return set(_cells(planner, (xy[:, None] + corners).reshape(-1, 2)).tolist())
-    read = round_(pts)
+    read = _tiles_round(planner, pts, REACH_M)
     if got.area is not None and read <= got.area[0]:
         read = got.area[0]
     reads = 0
@@ -220,7 +266,7 @@ def _solve(planner, key, pts, got):
         given = _given(net, sm, got.parts)
 
         def inside(ask):
-            more.update(round_(sm.xy[ask]) - read)
+            more.update(_tiles_round(planner, *_needs(net, sm, ask)) - read)
             return not more
         if got.area is None and inside(junctions.Junctions(net, sm, pr, given).extent(want)):
             plan.laws(net, sm, pr)          # (after the junctions as the map ties them are inside what is read: it is dear)
@@ -229,7 +275,9 @@ def _solve(planner, key, pts, got):
             js = junctions.Junctions(net, sm, pr, given)
             if js.shape(want, inside):
                 break
-        read = read | more
+        # (twice as far each round, a road of many km in few; another map cell only where a road asks for it)
+        cells = {_cell_of(x) for x in read | more}
+        read = read | more | {x for x in _spread(more, 2 ** max(reads - 1, 0) - 1) if _cell_of(x) in cells}
     z = js.place()
     new = np.isfinite(z)
     asked = {key: None}
@@ -244,7 +292,7 @@ def _solve(planner, key, pts, got):
         dk = decks.find(net, sm, pr, z)
         mv = _moves(net, sm, pr, z, where(planner, pts))
     diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(given).sum()),
-            "cells": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
+            "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
             "entrances": [e for d in js.log for e in d["entrance"]], "cuts": len(js.cuts), "gap": max(js.cuts, default=0.0), "past": js.past, "parted": js.parted,
             "joined": max(js.joined, default=0.0), "joins": len(js.joined)}
     return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, mv, _leans(net, sm, z, js.lean))
@@ -256,7 +304,7 @@ def _known(planner, pts, parts):
     if not len(pts):
         return True
     tree = cKDTree(pts)
-    for m in network.solved(_members(planner, set(_cells(planner, pts).tolist()))):
+    for m in network.solved(_members(planner, set(_tiles(planner, pts).tolist()))):
         q = _along(m.line, NEAR_M)
         q = q[np.isfinite(tree.query(q, distance_upper_bound=NEAR_M)[0])]
         if len(q) and np.isnan(heights(parts, outputs.fid_of(m), outputs.MODE[m.kind], q)[0]).any():
@@ -482,7 +530,6 @@ def heights(parts, fid, mode, xy):
 
 def cell_box(planner, home):
     """(lo, hi) of map cell home in the planner's frame."""
-    import mapcells
     w, s, e, n = (home if isinstance(home, mapcells.CellKey) else mapcells.parse(str(home))).bounds()
     x, y, _ = planner.frame.geodetic_to_enu(np.array([s, s, n, n], np.float64), np.array([w, e, w, e], np.float64), 0.0)
     xy = np.stack([np.asarray(x, np.float64), np.asarray(y, np.float64)], axis=1)

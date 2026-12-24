@@ -21,6 +21,7 @@ CURVE_ACCEL = 2.0           # m/s^2: comfortable lateral acceleration (AASHTO's 
 BRAKE_ACCEL = 2.5           # m/s^2: a comfortable stop, a bend's speed spread back along its approaches
 MIN_MS = 10 / 3.6           # m/s: a car creeping round the tightest corner
 TOP_MS = 36.0               # m/s: the fastest a road is read at (a motorway's, drivability.SPEED_MS)
+SLOW_M = TOP_MS * TOP_MS / (2 * BRAKE_ACCEL)        # m along the road a corner can slow a car from
 STEP_M = 2.0                # m between the places along a road its radius is read at
 END_M = 0.6                 # m: a join this near a line's end is at it
 HEAD_M = 8.0                # m of a line its heading at a join is read over
