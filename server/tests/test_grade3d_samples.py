@@ -218,7 +218,7 @@ def test_a_ramp_s_bridge_back_across_the_road_it_left_is_over_it_however_near_th
     # (Prague's 0dcf4de6: it leaves d03c2a1d at its ground and its bridge crosses it 73 m on)
     def m(key, line, kind="ground", level=0.0):
         return Member(key, np.asarray(line, np.float64), kind, "trunk_link", 50, level, 4.0, None, None, lane=4.0)
-    net = network.build([m("road", _line(-300, 0, 300, 0, 60)), m("ramp", [[0.0, 0.0], [15.0, -12.0], [30.0, -18.0]]),
+    net = network.build([m("road", _line(-300, 0, 300, 0, 61)), m("ramp", [[0.0, 0.0], [15.0, -12.0], [30.0, -18.0]]),
                          m("ramp", [[30.0, -18.0], [45.0, -13.0], [60.0, 0.0], [90.0, 30.0]], "deck", 1.0), m("ramp", [[90.0, 30.0], [300.0, 200.0]])])
     sm = samples.sample(net, layers.order(net))
 
