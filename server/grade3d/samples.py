@@ -2,7 +2,7 @@
 
     sample(network, layers) -> Samples
 
-Each part of a path, L m of one member, has n = max(1, round(L / STEP_M)) even intervals, its samples on that member (a
+Each part of a path, L m of one member, has the fewest even intervals of STEP_M at most, its samples on that member (a
 deck's samples are the deck's) and at the same places of it however much of the map the path is chained over, with a sample
 exactly at each join and crossing (grid: the nearest moved there, or one put in; the spacing is uneven, the kernel's ds). A join or a crossing
 is that sample of each path; a crossing's samples carry its Layer. The samples of every path are also one flat array (off[p]: path p's first), as the ground is read for
@@ -53,8 +53,8 @@ class Samples:
 
 
 def intervals(length, step=STEP_M):
-    """(n intervals, h) of a path of length m at the target step."""
-    n = max(1, int(round(float(length) / step)))
+    """(n intervals, h) of a path of length m, h the target step at most."""
+    n = max(1, int(np.ceil(float(length) / step - 1e-6)))
     return n, float(length) / n
 
 
