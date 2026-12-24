@@ -308,8 +308,9 @@ def _known(planner, pts, parts):
     tree = cKDTree(pts)
     for m in network.solved(_members(planner, set(_tiles(planner, pts).tolist()))):
         q = _along(m.line, NEAR_M)
-        q = q[np.isfinite(tree.query(q, distance_upper_bound=NEAR_M)[0])]
-        if len(q) and np.isnan(heights(parts, outputs.fid_of(m), outputs.MODE[m.kind], q)[0]).any():
+        near = np.isfinite(tree.query(q, distance_upper_bound=NEAR_M)[0])
+        # (read along its whole line: a single point near has no direction to be read by)
+        if near.any() and np.isnan(heights(parts, outputs.fid_of(m), outputs.MODE[m.kind], q)[0][near]).any():
             return False
     return True
 
