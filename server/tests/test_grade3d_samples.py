@@ -24,14 +24,11 @@ def test_an_even_step_from_end_to_end_on_each_member():
     ms = [_m("a", _line(0, 0, 101, 0)), _m("b", _line(161, 0, 101, 0), "deck", 1.0), _m("c", _line(161, 0, 301, 0))]
     net = network.build(ms)
     sm = samples.sample(net)
-    (h,) = sm.h
-    assert abs(h - 301.0 / 75) < 1e-12 and len(sm) == 76
-    # (even, but for the sample at each part start: the deck's two ends, 101 and 161, #755)
+    # (each member's own even step, STEP_M at most: 101 m in 26, the deck's 60 in 15, 140 in 35)
     xs = sm.xy[:, 0] if sm.xy[0, 0] < 1 else sm.xy[::-1, 0]
-    even = np.linspace(0, 301, 76)
-    at_start = np.isin(np.arange(76), [np.argmin(np.abs(even - 101)), np.argmin(np.abs(even - 161))])
-    assert np.allclose(xs[~at_start], even[~at_start], atol=1e-9) and np.allclose(sm.xy[:, 1], 0)
-    assert np.allclose(np.sort(xs[at_start]), [101.0, 161.0], atol=1e-9)
+    even = np.r_[np.linspace(0, 101, 27), np.linspace(101, 161, 16)[1:], np.linspace(161, 301, 36)[1:]]
+    assert len(sm) == len(even) and np.diff(even).max() <= samples.STEP_M + 1e-9
+    assert np.allclose(xs, even, atol=1e-9) and np.allclose(sm.xy[:, 1], 0)
     on_deck = sm.member == 1
     x = sm.xy[on_deck, 0]
     assert x.min() >= 101 - 1e-9 and x.max() <= 161 + 1e-9 and on_deck.sum() >= 14

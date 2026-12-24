@@ -45,9 +45,16 @@ def _z(net, sm, sol, key, x=None, y=None):
     return float(z[k])
 
 
-def _held(got):
+def _held(got, sol=None):
+    """Every law and clearance held. With sol, a vertical curve may be past its limit by the first LAW_KNEE_G, which is
+    weighed against the earth it saves (#791, the user, 2026-12-23: g forces and earth moved are weighted)."""
     assert got["clear_short_max"] < 1e-5 and got["join_gap_max"] < 1e-6, got
-    assert got["grade_excess_max"] < 1e-6 and got["curve_excess_max"] < 1e-6, got
+    assert got["grade_excess_max"] < 1e-6, got
+    if sol is None:
+        assert got["curve_excess_max"] < 1e-6, got
+    else:
+        past = sol.diagnostics["past"]
+        assert all(q["law"] == "curve" and q["g"] <= solve.LAW_KNEE_G + 1e-6 for q in past), past
     assert got["drive_excess_max"] < 1e-6 and got["grade_gap_max"] < 1e-6, got
 
 
@@ -651,7 +658,7 @@ def _sea_crossing(ground, planner=None):
 def _street_keeps_its_ground(ms, net, sm, sol, got, ground):
     """The street under _sea_crossing's deck on its ground (to the fit's tolerance), the deck over it by its need."""
     from grade3d import curves
-    _held(got)
+    _held(got, sol)
     assert got["under_short_max"] < 1e-6, got
     street = _z(net, sm, sol, "street", y=0.0)
     assert street >= ground - curves.FIT_TOL_M - 1e-6, street
@@ -782,7 +789,7 @@ def test_a_road_on_ground_under_its_floor_is_not_lowered_and_a_polder_s_dips():
     # (a bank under the floor, over a polder's: the road keeps its ground, it is not lowered)
     bank = (grading.UNDER_POLDER_M + floor) / 2
     ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(bank)
-    _held(got)
+    _held(got, sol)
     assert _z(net, sm, sol, "street", y=0.0) >= bank - 1e-6
     assert np.allclose(lw.lo[sm.of(net.at[3][0])], bank)
     # (a polder behind its dikes: no floor, the street keeps its ground under the deck as anywhere inland)
