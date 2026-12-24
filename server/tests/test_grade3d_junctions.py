@@ -115,3 +115,18 @@ def test_a_street_over_a_tunnel_is_in_the_tunnel_s_intersection_for_its_segment_
     y = sm.xy[sm.of(p)][:, 1]
     assert abs(y[a]) < 15.0 and abs(y[b]) < 15.0
     _cleared(net, sm, pr, z)
+
+
+def test_a_road_that_passes_under_itself_and_then_over_is_lifted_once():
+    # (each time round, its bridge stood higher over its own approach, for ever: the walk never ended)
+    turn = np.linspace(-0.5 * np.pi, np.pi, 40)
+    loop = np.c_[60.0 + 60.0 * np.cos(turn), 60.0 + 60.0 * np.sin(turn)]
+    ms = [_m("in", np.r_[_line(-300, 0, 50, 0), loop, _line(0, 50, 0, 30)]),
+          _m("deck", _line(0, 30, 0, -30), "deck", level=1.0), _m("out", _line(0, -30, 0, -300))]
+    net = network.build(ms)
+    sm = samples.sample(net, layers.order(net))
+    g = ground.smooth(sm, ground.read(_hills, sm))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g, None, ground.over_tunnels(net, sm, _hills, g)))
+    assert any(c[4] == "ge" and c[0] == c[2] for c in pr.couplings), "the road clears itself"
+    far = np.hypot(*sm.xy.T) > 280.0
+    assert pr.off.any() and not pr.off[far].any()
