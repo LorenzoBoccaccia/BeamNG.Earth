@@ -172,3 +172,19 @@ def test_a_junction_takes_in_the_link_that_does_not_meet_its_middle_alone(monkey
     result = SimpleNamespace(status="Infeasible", ray=np.array([2.0, 1.0]), groups=[("middle", 0, "tangent", 1), ("clear", 3)])
     monkeypatch.setattr(js, "_fit", lambda *_a: (result, None, []), raising=False)
     assert js._short(batch, 0) == [street]
+
+
+def test_a_street_segment_held_at_both_ends_has_the_curve_between_them_for_its_ground():
+    # (one piece between two held heights and grades is that curve: its ground's own fit, 0.24 m above it at Yan'an, was a
+    # floor it could not reach, no answer)
+    net, _sm, pr, _js, _z = _solve([_m("street", _line(-600, 0, 600, 0))] + _bridge(0.0, "a"), lambda xy: 10 + np.exp(-(xy[:, 0] / 25) ** 2))
+    whole = pr.chains[_path(net, "street")]
+    i, j = (int(np.abs(np.asarray(whole["xy"])[:, 0] - x).argmin()) for x in (-30.0, 30.0))
+    ends = [(0.0, 0, (10.2, 0.0)), (float(whole["s"][j] - whole["s"][i]), 1, (10.4, 0.01))]
+    ch = dict(problem.part(whole, i, j), line=None, segment=True, held=ends)
+    problem.shape([ch])
+    for s, _end, at in ends:
+        assert np.allclose([float((curves.basis(ch["curve"], [s], d) @ ch["tau"])[0]) for d in (0, 1)], at, atol=1e-6)
+    free = dict(problem.part(whole, i, j), line=None)
+    problem.shape([free])
+    assert not np.allclose(free["tau"], ch["tau"], atol=0.1)

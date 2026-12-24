@@ -212,7 +212,9 @@ def shape(chains):
     own curve, fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's stretch between is the
     line between, and a path with no such ground is fitted to its terrain whole. ref: tau where a control carries earthwork,
     elsewhere the curve through the chain's "line" (reference): tau goes on over a deck at the slope of the road's last
-    metres on the ground, 72 m up at the Nanpu Bridge."""
+    metres on the ground, 72 m up at the Nanpu Bridge. A segment of a street held at both ends (junctions: "held") has for
+    ground the curve nearest its terrain through their heights and grades: of one piece it is that curve, and its own fit,
+    up to 0.24 m above it at Yan'an, left it no height at all (solve._under)."""
     knots = _curves.knots_many([ch["events"] for ch in chains], [np.asarray(ch["s"], np.float64) for ch in chains],
                                [ch["ground"] for ch in chains], [ch["t"] for ch in chains], [ch["must"] for ch in chains])
     for ch, k in zip(chains, knots):
@@ -222,6 +224,9 @@ def shape(chains):
     taus = _curves.fit_all([ch["curve"] for ch in chains], [ch["s"][o] for ch, o in zip(chains, on)],
                            [ch["t"][o] for ch, o in zip(chains, on)], smooth=TAU_SMOOTH)
     for ch, tau in zip(chains, taus):
+        ends = ch.get("held", ()) if ch.get("segment") else ()
+        if len(ends) == 2 and ch["curve"].n_control >= 4:
+            tau = _curves.fit_held(ch["curve"], ch["s"], ch["t"], [(s, at) for s, _end, at in ends], TAU_SMOOTH)
         ch["tau"] = ch["ref"] = tau
     free = [ch for ch in chains if ch["line"] is not None and (np.asarray(ch["w"]) <= 0).any()]
     refs = _curves.fit_all([ch["curve"] for ch in free], [ch["s"] for ch in free], [ch["line"] for ch in free], smooth=TAU_SMOOTH)
