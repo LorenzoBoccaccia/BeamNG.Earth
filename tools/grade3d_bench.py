@@ -155,7 +155,7 @@ def main(argv=None):
         t = clock("network", "build (all)", t, members=len(whole.members), paths=len(whole.paths), joins=len(whole.joins),
                   crossings=len(whole.crossings), longest="%.0f m" % lens[-1], median="%.0f m" % lens[len(lens) // 2],
                   members_per_path="%.2f" % (len(whole.members) / max(1, len(whole.paths))))
-        cen = network.census(whole, (lo, hi))
+        cen = network.census(whole, lambda q: ((q >= lo) & (q <= hi)).all(1))
         for what in ("members", "paths"):
             c = cen[what]
             print("census %-8s %5d  road %5d  rail %4d   %s" % (what, c["all"], c["road"], c["rail"], "  ".join(

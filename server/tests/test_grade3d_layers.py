@@ -233,7 +233,7 @@ def test_a_crossing_near_an_end_the_map_joins_to_nothing_driven_is_open():
     assert x.why == "kinds" and str(net.members[x.over()[0]].key) == "ramp"
     # (its end outside the area read: it may go on to what was not read, the clearance kept)
     linenet.reset()
-    net = network.build([ramp, walk, tube, street], box=(np.array([0.0, -150.0]), np.array([300.0, 150.0])))
+    net = network.build([ramp, walk, tube, street], box=lambda q: ((q >= [0.0, -150.0]) & (q <= [300.0, 150.0])).all(1))
     (x,) = [y for y in layers.order(net) if {str(net.members[y.a].key), str(net.members[y.b].key)} == {"ramp", "tube"}]
     assert x.why == "kinds"
 

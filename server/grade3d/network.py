@@ -576,7 +576,7 @@ def census(network, box=None):
                 why = "family change"
             elif len(met) == 1:
                 why = "unexplained"
-            elif box is not None and not (np.all(xy >= box[0]) and np.all(xy <= box[1])):
+            elif box is not None and not box(np.asarray(xy, np.float64)[None, :2])[0]:
                 why = "block edge"
             else:
                 why = "dead end"
