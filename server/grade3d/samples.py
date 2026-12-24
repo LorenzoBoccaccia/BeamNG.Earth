@@ -175,14 +175,21 @@ def sample(network, layers=()):
     sm.shared = shared_ground(network, sm)
     # (a clearance between two places the map's joins and the one-pavement ties cannot part by its need is none: "joined",
     # the ties read as layers.Reach's; #714)
-    reach = _layers.Reach(network, ties(network, sm))
+    # (nor the ties of a stretch on which the map has the two roads cross at two levels: a ramp from under a bridge onto it)
+    under = _cleared(sm, sm.crossings)
+    reach = _layers.Reach(network, ties(network, replace(sm, shared=[x for x in sm.shared if x[6] not in under])))
     for k, (pa, ia, pb, ib, x) in enumerate(sm.crossings):
         if x.upper is not None:
             y = _layers.layer(network, x.a, x.sa, x.b, x.sb, x.q, reach)
             if y.upper is None:
                 sm.crossings[k] = (pa, ia, pb, ib, replace(x, upper=None, need=0.0, why=y.why))
     sm.volumes = volumes(network, sm, reach)
-    sm.shared = unstacked(sm)
+    # (a crossing at a pair of samples of which the one road merges into the other is one too: the M1's track 789, its bridge's
+    # end on the line it joins)
+    merge = {pair for pa, ia, pb, ib, x in sm.volumes if x.why == "merge" for pair in ((pa, ia, pb, ib), (pb, ib, pa, ia))}
+    sm.crossings = [c[:4] + (replace(c[4], upper=None, need=0.0, why="merge"),) if c[:4] in merge and c[4].upper is not None else c
+                    for c in sm.crossings]
+    sm.shared = unstacked(sm, reach)
     return sm
 
 
@@ -301,25 +308,49 @@ def shared_ground(network, sm):
                                            d[ok].tolist(), stretch[ok].tolist())]
 
 
-def unstacked(sm):
-    """sm.shared less the pairs on a structure or its approach (_levels) on a stretch where one of the two roads clears the
-    other (sm.crossings, sm.volumes), but where the stretch runs into a join of the two: a stretch holds one order (volumes).
-    Nanpu's ramp 3aaaea6f climbs out from under trunk 87d1cec7: its first metres past the clearance were held to the deck's
-    surface, 6.35 m up in 8 m of road, and the junction stood 3 km up on grades of 5 to do it."""
+def _cleared(sm, pairs):
+    """{stretch: [(path a, s a, path b, s b, need)]}: the clearances among pairs (crossings', volumes') on each stretch of two
+    paths' overlap (shared_ground's)."""
+    out = {}
     if sm.runs is None:
-        return sm.shared
-    key, stretch, into, level = sm.runs
-    over = set()
-    for pa, ia, pb, ib, lay in sm.crossings + sm.volumes:
+        return out
+    key, stretch = sm.runs[:2]
+    for pa, ia, pb, ib, lay in pairs:
         if lay.upper is None or pa == pb:
             continue
-        for p, i, q in ((pa, ia, pb), (pb, ib, pa)):
-            k = (int(sm.off[p]) + int(i)) * len(sm.h) + q
+        a, b = int(sm.off[pa]) + int(ia), int(sm.off[pb]) + int(ib)
+        for k in (a * len(sm.h) + pb, b * len(sm.h) + pa):
             at = int(np.searchsorted(key, k))
             if at < len(key) and int(key[at]) == k:
-                over.add(int(stretch[at]))
-    over -= into
-    return [x for x in sm.shared if x[6] not in over or level[int(sm.off[x[0]]) + x[1]] == 0]
+                out.setdefault(int(stretch[at]), []).append((pa, float(sm.s[a]), pb, float(sm.s[b]), float(lay.need)))
+                break
+    return out
+
+
+def unstacked(sm, reach):
+    """sm.shared less the pairs on a structure or its approach (_levels) on a stretch where one of the two roads clears the
+    other (sm.crossings, sm.volumes). Where the stretch runs into a join of the two, a ramp from under a bridge onto it, they
+    are one pavement from where either road can have climbed the clearance, level at both ends (reach.eased): Nanpu's ramp
+    c58a60cb passes under trunk 0b9cdf88 and joins it 245 m on; held to its surface from where they cross, the junction stood
+    300 m up."""
+    if sm.runs is None:
+        return sm.shared
+    into, level = sm.runs[2:]
+    over = _cleared(sm, sm.crossings + sm.volumes)
+
+    def up(p, s0, s1, need):
+        return 2.0 * reach.eased(p, s0, 0.5 * (s0 + s1)) >= need
+
+    def one(x):
+        pa, ia, pb, jb, t, _d, c = x
+        a, b = int(sm.off[pa]) + ia, int(sm.off[pb]) + jb
+        if c not in over or level[a] == level[b] == 0:
+            return True
+        if c not in into:
+            return False
+        at = {pa: float(sm.s[a]), pb: float(sm.s[b])}
+        return all(up(p, sp, at[p], need) or up(q, sq, at[q], need) for p, sp, q, sq, need in over[c])
+    return [x for x in sm.shared if one(x)]
 
 
 def approaches(network, sm):

@@ -155,3 +155,15 @@ def test_a_ramp_out_from_under_a_bridge_is_one_pavement_with_it_where_it_joins_i
                          _m("ramp", np.array([[240.0, -20.0], [320.0, -5.0], [400.0, 0.0]]), "deck", 1.0)])
     sm = samples.sample(net, layers.order(net))
     assert sm.shared
+
+
+def test_a_ramp_that_crosses_under_a_bridge_and_joins_it_further_on_is_one_pavement_with_it_near_the_join_alone():
+    # (Nanpu's c58a60cb: off the street, under the trunk's line, then a bridge beside it up to their join 260 m on)
+    deck = np.array([[-100.0, 0.0], [300.0, 0.0], [600.0, 0.0]])
+    ramp = np.array([[0.0, 60.0], [20.0, 20.0], [40.0, -4.0]])
+    net = network.build([_m("trunk", deck, "deck", 1.0), _m("ramp", ramp),
+                         _m("ramp", np.array([[40.0, -4.0], [60.0, -7.0], [200.0, -6.0], [300.0, 0.0]]), "deck", 1.0)])
+    sm = samples.sample(net, layers.order(net))
+    x = [float(sm.xy[int(sm.off[a]) + i, 0]) for a, i, *_c in sm.shared]
+    assert any(c[-1].upper is not None for c in sm.crossings), "the trunk clears the ramp where they cross"
+    assert x and min(x) > 100 and max(x) > 280, "one pavement near the join, not where the ramp is still under it"
