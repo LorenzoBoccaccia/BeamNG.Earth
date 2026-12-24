@@ -231,3 +231,20 @@ def test_a_ramp_s_bridge_back_across_the_road_it_left_is_over_it_however_near_th
     assert was[0], "the map has the bridge over the road"
     samples.grounded(net, sm, np.zeros(len(sm)))
     assert crossed() == was
+
+
+def test_a_road_is_at_its_bridge_s_level_only_as_far_as_it_needs_to_come_down():
+    # (#791, Dallas: US 75 on the ground 1.2 km from its own bridge, no join between, read at that bridge's level, was one
+    # surface with the ramp on its own bridge beside it, which a branch of the ramp clears)
+    ms = [_m("bridge", _line(-100, 0, 0, 0, 11), "deck", 1.0), _m("road", _line(0, 0, 2000, 0, 101)),
+          _m("ramp", _line(1200, 6, 1400, 6, 11), "deck", 1.0)]
+    net = network.build(ms)
+    sm = samples.sample(net, layers.order(net))
+    app = samples.approaches(net, sm)
+    p = net.at[1][0]
+    x = sm.xy[sm.of(p)][app[sm.of(p)], 0]
+    assert x.min() < 5.0 and 60.0 < x.max() < 200.0
+    s0 = net.path_s(1, 0.0)[1]
+    s1 = net.path_s(1, float(x.max()))[1]
+    assert abs(2.0 * sm.reach.eased(p, s0, 0.5 * (s0 + s1)) - 6.0) < 1.0          # (a clearance down, level at both ends)
+    assert not sm.shared
