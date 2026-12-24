@@ -223,6 +223,7 @@ class Junctions:
         n, off, pid = len(self.sm), self.off, self.pid
         kind = np.array([m.kind for m in self.net.members], dtype=object)[self.sm.member]
         self.deck = np.isin(kind, _gsh.STRUCTURES)
+        self.span = self._spans(self.deck)
         held = self.pr.off.copy()
         level = ~held & ~self.deck          # (a road or a railway at its ground)
         use = ~self.under
@@ -269,6 +270,17 @@ class Junctions:
                 else:
                     mine.append([a, b, seg])
             self.runs.append(self._closed(p, mine))
+
+    def _spans(self, deck):
+        """(N,) bool: the samples of the bridges and tunnels deck a piece of a curve long at least: a shorter one has no shape
+        of its own, and its road's link is as on the ground (the M1's railway at Dundalk: over 60 culverts of 1 to 6 m)."""
+        on = deck[1:] & deck[:-1] & (self.pid[1:] == self.pid[:-1])       # (one structure with the next sample)
+        first, last = np.flatnonzero(deck & ~np.r_[False, on]), np.flatnonzero(deck & ~np.r_[on, False])
+        out = deck.copy()
+        for a, b in zip(first.tolist(), last.tolist()):
+            if self.sm.s[b] - self.sm.s[a] < KNOT_M:
+                out[a:b + 1] = False
+        return out
 
     def _closed(self, p, runs):
         """The runs of path p, those at the ends of a link inside a junction (self.shut) one."""
@@ -326,7 +338,7 @@ class Junctions:
         i = last[1]
         if a <= i:
             return True
-        if (seg or last[2]) and not self.deck[o + i:o + a + 1].any():
+        if (seg or last[2]) and not self.span[o + i:o + a + 1].any():
             return s[a] - s[i] < KNOT_M
         return min(_halves(s, i, a)) < HALF_M
 
@@ -354,7 +366,7 @@ class Junctions:
 
     def _link(self, p, s, i, j, a, b):
         """The Link between samples i and j of path p (s): cut at its middle, or where the heights given on it begin."""
-        deck = bool(self.deck[self.sm.of(p)][i:j + 1].any())
+        deck = bool(self.span[self.sm.of(p)][i:j + 1].any())
         held = (self.seg[a] or self.seg[b]) and not deck
         cut = _cut(s, i, j, self.seg[a], self.seg[b]) if held else _middle(s, i, j)
         z = self.given[self.sm.of(p)][i:j + 1]

@@ -257,3 +257,14 @@ def test_a_street_cut_on_a_bank_too_steep_for_it_is_held_there_within_its_laws()
     assert any(abs(sm.xy[int(js.off[ln.path]) + ln.k][0] - 150.0) < 20.0 for ln in held)
     assert not [q for q in js.past if q["g"] > 0.06], js.past
     _cleared(net, sm, pr, z)
+
+
+def test_a_link_with_a_bridge_shorter_than_a_piece_of_curve_is_a_link_on_the_ground():
+    # (the M1's railway at Dundalk: over 60 culverts of 1 to 6 m, each on the track's own path)
+    def deck(length):
+        a, b = 150.0 - length / 2.0, 150.0 + length / 2.0
+        ms = [_m("w", _line(-600, 0, a, 0)), _m("culvert", _line(a, 0, b, 0), "deck", level=1.0), _m("e", _line(b, 0, 900, 0))]
+        _net, _sm, _pr, js, _z = _solve(ms + _bridge(0.0, "a") + _bridge(300.0, "b"))
+        return [ln.deck for _i, lns in js.of_path.values() for ln in lns
+                if js.sm.xy[int(js.off[ln.path]) + ln.i][0] < 150.0 < js.sm.xy[int(js.off[ln.path]) + ln.j][0]]
+    assert deck(4.0) == [False] and deck(40.0) == [True]

@@ -103,6 +103,7 @@ def solved(members):
 
 
 OVERLAP_M = _gsh.JOIN_M     # m: a point this close to another copy of its way's line is on it
+END_TOL_M = 0.05            # m: a point this near a structure's end is at it
 DENSE_M = 2.0               # m: a copy's line is read every this many metres (a long straight segment has no points inside)
 
 
@@ -179,8 +180,26 @@ def _runs(cov):
 
 
 def _fuse(ms):
-    """One kind's copies of one way: the longest kept, each other copy's stretch along a kept one dropped, what goes on
-    past a kept one's end added to it, what is left a piece of its own."""
+    """One kind's copies of one way, each place of it once: _fused until no two of the lines left run along each other (two
+    kept lines, each added to at its end, may come to lie over one stretch: the M1's railway at Dundalk, 1.2 km of it twice)."""
+    size = np.inf
+    kept = [(np.asarray(m.line, np.float64), m) for m in ms]
+    while len(kept) > 1:
+        kept = _fused([m._replace(line=line) for line, m in kept])
+        now = sum(float(np.hypot(*np.diff(line, axis=0).T).sum()) for line, _m in kept)
+        if now > size - END_TOL_M:
+            break
+        size = now
+    out = []
+    for n, (line, m) in enumerate(kept):
+        key = m.key if n == 0 else (m.key if isinstance(m.key, tuple) else (m.key,)) + ("copy", n)
+        out.append(m._replace(key=key, line=line) if len(kept) > 1 or len(line) != len(m.line) else m)
+    return out
+
+
+def _fused(ms):
+    """[[line, template member]]: of the copies ms the longest kept, each other copy's stretch along a kept one dropped, what
+    goes on past a kept one's end added to it, what is left a piece of its own."""
     kept = []                   # ([line], template member)
     # (each piece of work with the kept lines it was cut from: a copy that leaves a kept line and comes back to it
     # mid-line leaves a stretch touching it at both ends, read against the others only. Read against its own again it
@@ -227,11 +246,7 @@ def _fuse(ms):
             break
         if not placed:
             kept.append([line, m])
-    out = []
-    for n, (line, m) in enumerate(kept):
-        key = m.key if n == 0 else (m.key if isinstance(m.key, tuple) else (m.key,)) + ("copy", n)
-        out.append(m._replace(key=key, line=line) if len(kept) > 1 or len(line) != len(m.line) else m)
-    return out
+    return kept
 
 
 def _tangents(line):
@@ -246,27 +261,32 @@ def _tangents(line):
 
 
 def _cut(base, structures):
-    """base (a road on the ground, a track) without its stretches along its own way's structures: [pieces], each with
-    the map nodes on its own stretch. Along a structure is along its middle and its way (within THROUGH_COS of its
-    direction): a road that only meets the structure's end (its approach) keeps all of its line, its end where the
-    structure's is (the structure's vertices within OVERLAP_M of its own ends are not read), and a road its own deck
-    crosses over keeps its stretch under it (Pregerson's HOV connector, its level-2 deck over its own ground part: 4 m of
-    the ground cut out under it, the deck no longer crossing what was left, #142)."""
+    """base (a road on the ground, a track) without its stretches along its own way's structures, each from one of the
+    structure's ends to the other, however short it is: [pieces], each with the map nodes on its own stretch. Along a
+    structure is beside it (within OVERLAP_M), between its ends and its way (within THROUGH_COS of its direction): a road
+    that only meets the structure's end (its approach) keeps all of its line, and a road its own deck crosses over keeps its
+    stretch under it (Pregerson's HOV connector, its level-2 deck over its own ground part: 4 m of the ground cut out under
+    it, the deck no longer crossing what was left, #142)."""
     line = _dense(base.line)
+    decks = [(sl, _gsh.arclen(sl), _tangents(sl)) for sl in (_dense(s.line) for s in structures) if len(sl) >= 2]
+    # (base has a point where each structure ends beside it)
+    L, at = _gsh.arclen(line), []
+    for sl, _S, _t in decks:
+        for end in (sl[0], sl[-1]) if len(line) > 1 else ():
+            s, d = _gsh.proj(line, L, end)[:2]
+            if d <= OVERLAP_M and np.abs(L - s).min() > END_TOL_M:
+                at.append(float(s))
+    if at:
+        s = np.unique(np.r_[L, at])
+        line = np.c_[np.interp(s, L, line[:, 0]), np.interp(s, L, line[:, 1])]
     tb = _tangents(line)
     cov = np.zeros(len(line), bool)
-    for s in structures:
-        sl = _dense(s.line)
-        ts = _tangents(sl)
-        if len(sl) >= 2:
-            far = (np.hypot(*(sl - sl[0]).T) > OVERLAP_M) & (np.hypot(*(sl - sl[-1]).T) > OVERLAP_M)
-            sl, ts = sl[far], ts[far]
-        if not len(sl):
-            continue
-        near = np.flatnonzero(near_line(line, sl))
-        for k in near.tolist():
-            n = int(np.argmin(np.hypot(*(sl - line[k]).T)))
-            if abs(float(tb[k] @ ts[n])) >= THROUGH_COS:
+    for sl, S, ts in decks:
+        for k in np.flatnonzero(near_line(line, sl)).tolist():
+            s, _d = _gsh.proj(sl, S, line[k])[:2]
+            n = int(np.argmin(np.abs(S - s)))
+            out = (sl[0] - line[k]) @ ts[0] if s <= 0.0 else (line[k] - sl[-1]) @ ts[-1] if s >= S[-1] else 0.0
+            if out <= END_TOL_M and abs(float(tb[k] @ ts[n])) >= THROUGH_COS:
                 cov[k] = True
     # (a stretch along a structure has a length: one point alone by it, its neighbours either side clear of it, is
     # where the road passes it, and nothing is cut there. Issy's car park, #199: its 9 m entrance off Rue Aristide
@@ -320,12 +340,34 @@ def one_way(members):
 
 def relations(net):
     """[(i, j, kind, s on i, s on j, q)] of every member with every other it joins or crosses, each pair's contact once
-    (i < j), in member order."""
+    (i < j), in member order. Two ends within JOIN_M of each other with a member of their family from the one to the other
+    are joined through it, not to each other (a track either side of its own 1.5 m bridge)."""
     out = []
     for i in range(len(net.m)):
         for j, kind, si, sj, q in _gsh._relations(net, i, i):
             out.append((i, j, kind, float(si), float(sj), q))
-    return out
+    short = {k: (set(), set()) for k in range(len(net.m)) if 0.0 < float(net.L[k]) <= _gsh.JOIN_M}
+    if not short:
+        return out
+
+    def ends(x):
+        """The two ends (chain's) that x is the contact of, None where it is no two ends' of one family."""
+        i, j, _kind, si, sj, _q = x
+        ei, ej = _end(net, i, si), _end(net, j, sj)
+        return None if ei is None or ej is None or family(net.m[i].kind) != family(net.m[j].kind) else (2 * i + ei, 2 * j + ej)
+
+    def apart(a, b):
+        """m between ends a and b."""
+        return float(np.hypot(*(np.asarray(net.lines[a // 2][-(a % 2)][:2]) - np.asarray(net.lines[b // 2][-(b % 2)][:2]))))
+    met = [ends(x) for x in out]
+    for x, e in zip(out, met):
+        for a, b in (e, e[::-1]) if e and x[2] == "join" else ():
+            if a // 2 in short and apart(a, b) <= apart(a ^ 1, b):      # (the short member's nearer end is the one joined)
+                short[a // 2][a % 2].add(b)
+    drop = {(a, b) for at0, at1 in short.values() for x, y in ((at0, at1), (at1, at0)) for a in x - y for b in y - x}
+    for k, at in short.items():
+        drop |= {p for n in (0, 1) for b in at[1 - n] - at[n] for p in ((2 * k + n, b), (b, 2 * k + n))}
+    return [x for x, e in zip(out, met) if e not in drop]
 
 
 def _end(net, i, s):
