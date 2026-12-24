@@ -358,3 +358,16 @@ def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_wit
     # (the grade it has, not a token of it; at the turn between the two crossings)
     assert worst["g"] > 0.2 and np.hypot(*(np.array(worst["at"]) - c)) < 30.0
     assert region.solved_at(_Planner(_city(-800, 800)), [[0.0, 0.0]])[0].diagnostics["past"] == []
+
+
+def test_a_part_read_back_from_the_shared_cache_has_the_ends_its_junctions_left(tmp_path):
+    import plancache
+    rows = np.arange(14.0).reshape(2, 7)
+    part = region.Part({"k": None}, {}, 1.0, {}, ends={("r", "set"): rows, ("s", "deck"): rows[:1] + 0.5})
+    pc = plancache.PlanCache.__new__(plancache.PlanCache)
+    pc.dir = str(tmp_path)
+    assert pc.part_store("1_2", 0, part)
+    back = pc.part_load("1_2", 0)
+    assert set(back.ends) == set(part.ends)
+    for k in part.ends:
+        np.testing.assert_array_equal(back.ends[k], part.ends[k])

@@ -3,7 +3,7 @@ import numpy as np
 
 import linenet
 from gradeshapes import Member, TRAIN_HALF_M
-from grade3d import curves, ground, junctions, laws, layers, network, plan, problem, samples
+from grade3d import curves, ground, junctions, laws, layers, network, outputs, plan, problem, region, samples
 
 
 def _line(x0, y0, x1, y1, step=10.0):
@@ -273,3 +273,66 @@ def test_a_street_between_two_bridges_on_a_bank_too_steep_for_it_keeps_its_laws(
     net, sm, pr, js, z = _solve([street] + _bridge(0.0, "a") + _bridge(300.0, "b"), bank)
     assert not [q for q in js.past if q["g"] > 0.06], js.past
     _cleared(net, sm, pr, z)
+
+
+def test_a_street_s_one_sample_solved_earlier_is_where_its_connector_starts():
+    # (Tamar, Italy, the A61: a road's last sample in a junction is in no segment, so what was solved there was lost)
+    ms = [_m("street", _line(-600, 0, 0, 0)), _m("on", _line(0, 0, 600, 0))] + _bridge(-400.0, "a") + _bridge(400.0, "b")
+    ms += [_m("side", _line(0, 0, 0, 300)), _m("other", _line(0, 0, 0, -300))]
+    net, sm, pr, js = _posed(ms)
+    js.extent(np.abs(sm.xy[:, 0]) < 5.0)
+    z = js.place()
+    assert not js.failed
+    part = region.Part({}, region._segments(outputs.profiles(net, sm, z)), 0.0, {}, ends=region._ends(net, sm, js))
+    known = region._given(net, sm, [part])
+    for (q, end), (h, grade, _lean) in js.ends.items():
+        p, a, b = js.cores[q]
+        v = int(js.off[p]) + (b if end else a)
+        assert abs(known[0][v] - h) < 1e-9 and abs(known[2][v] - grade) < 1e-9
+    later = junctions.Junctions(net, sm, pr, *known)
+    later.extent(np.ones(len(sm), bool))
+    z2 = later.place()
+    assert not later.failed, later.failed
+    assert np.isfinite(np.where(np.isfinite(known[0]), known[0], z2)).all()
+
+
+def test_a_connector_starts_where_the_heights_of_a_junction_solved_earlier_end():
+    # (the M1's railway: more of the map read, its core was a sample longer than what was solved)
+    net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0))] + _bridge(-300.0, "a") + _bridge(300.0, "b"))
+    ln = next(ln for ln in js.all if ln.path == _path(net, "street"))
+    o = int(js.off[ln.path])
+    first = junctions.Junctions(net, sm, pr)
+    first.extent((js.core >= 0) & (js.of[js.core] == js.of[ln.a]))
+    given = first.place()
+    assert np.isfinite(given[o + ln.i]) and np.isnan(given[o + ln.i + 1])
+    given[o + ln.i] = np.nan
+    later = junctions.Junctions(net, sm, pr, given)
+    assert next(k for k in later.all if k.path == ln.path).i == ln.i - 1
+    later.extent(np.ones(len(sm), bool))
+    got = later.place()
+    assert not later.failed and np.isfinite(np.where(np.isfinite(given), given, got)).all()
+    assert abs(got[o + ln.i - 1] - z[o + ln.i - 1]) < 1e-6
+
+
+def test_a_road_that_meets_nothing_is_cut_where_the_map_cuts_it():
+    # (Compiegne: a railway with no crossing was solved to its far end, 17 km on)
+    ms = [_m("long", _line(0, 0, 6000, 0), "rail"), _m("street", _line(3000, -300, 3000, 300))]
+    ms[1:] = _bridge(3000.0, "a")
+    def cuts(sm):
+        out = np.zeros(len(sm), bool)
+        for x in (1000.0, 2800.0, 4000.0, 5000.0):
+            out[np.hypot(sm.xy[:, 0] - x, sm.xy[:, 1]).argmin()] = True
+        return out
+    net, sm, pr, _js = _posed(ms)
+    whole = junctions.Junctions(net, sm, pr, cuts=cuts(sm))
+    p = _path(net, "long")
+    xs = [sm.xy[sm.of(p)][a, 0] for q, a, _b in whole.cores if q == p]
+    assert len(xs) == 4 and not [x for x in xs if abs(x - 2800.0) < 50.0], xs         # (2,800: 200 m from the bridge)
+    want = np.hypot(sm.xy[:, 0] - 1200.0, sm.xy[:, 1]) < 30.0
+    ext = whole.extent(want)
+    assert ext[want].all() and sm.xy[ext][:, 0].max() < 3700.0
+    whole.extent(np.ones(len(sm), bool))
+    z = whole.place()
+    assert not whole.failed and np.isfinite(z).all()
+    dz, dq = _met(whole, sm)
+    assert dz < 1e-9 and dq < 0.01

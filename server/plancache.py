@@ -862,6 +862,7 @@ class PlanCache:
                 cols = [_split(f, g) for g in ("a", "b", "za", "zb")]
                 mcols = [_split(f, "m" + g) for g in ("a", "b", "va", "vb")]
                 lcols = [_split(f, "l" + g) for g in ("a", "b", "va", "vb")]
+                ends = {tuple(k): v for k, v in zip(meta["ends"], _split(f, "e"))}
         except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as e:
             log.warning("3D part %s of %s: its shared file %s is damaged (%s: %s): solved again", n, tag, p,
                         type(e).__name__, e)
@@ -870,13 +871,13 @@ class PlanCache:
         dk = [(d[0], np.array(d[1:3], np.float64), np.array(d[3:5], np.float64)) for d in meta["decks"]]
         moves = {(k[0], k[1]): tuple(c[j] for c in mcols) for j, k in enumerate(meta["moves"])}
         leans = {(k[0], k[1]): tuple(c[j] for c in lcols) for j, k in enumerate(meta["leans"])}
-        return Part(meta["asked"], prof, float(meta["seconds"]), meta["diagnostics"], dk, moves, leans)
+        return Part(meta["asked"], prof, float(meta["seconds"]), meta["diagnostics"], dk, moves, leans, ends)
 
     def part_store(self, tag, n, part):
         """Whether part is written as the frame's part n (part_claim held)."""
-        keys, mkeys, lkeys = (sorted(v, key=str) for v in (part.prof, part.moves, part.leans))
+        keys, mkeys, lkeys, ekeys = (sorted(v, key=str) for v in (part.prof, part.moves, part.leans, part.ends))
         meta = {"asked": part.asked, "prof": [list(k) for k in keys], "seconds": float(part.seconds),
-                "diagnostics": part.diagnostics, "moves": [list(k) for k in mkeys], "leans": [list(k) for k in lkeys],
+                "diagnostics": part.diagnostics, "moves": [list(k) for k in mkeys], "leans": [list(k) for k in lkeys], "ends": [list(k) for k in ekeys],
                 "decks": [[f] + [float(v) for v in a] + [float(v) for v in b] for f, a, b in part.decks]}
         try:
             arrays = {"meta": np.frombuffer(json.dumps(meta, default=float).encode("utf-8"), np.uint8)}
@@ -885,6 +886,7 @@ class PlanCache:
             for j, g in enumerate(("a", "b", "va", "vb")):
                 _pack(arrays, "m" + g, [np.asarray(part.moves[k][j], np.float64) for k in mkeys])
                 _pack(arrays, "l" + g, [np.asarray(part.leans[k][j], np.float64) for k in lkeys])
+            _pack(arrays, "e", [np.asarray(part.ends[k], np.float64) for k in ekeys])
             p = self._part_path(tag, n)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"

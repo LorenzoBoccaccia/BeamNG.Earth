@@ -35,6 +35,7 @@ log = logging.getLogger("earthd.grading")
 CELL_PAD_M = 150.0          # m round a cell whose members are its pieces (a plan reaches past its cell's edge)
 REACH_M = 60.0              # m from a road within which another can be tied to it (two carriageways and a wall's room)
 NEAR_M = 3.0                # m: a solved piece this near a point gives its height there (grading.SHAPES_NEAR_M)
+END_M = 0.1                 # m: a sample this near the end a junction solved left its road with is that end (Part.ends)
 DIR_COS = 0.5               # ... running within 60 deg of the point's line (a road over itself is not its own height)
 TILE_BITS = 3               # a map cell is read in 2^TILE_BITS tiles a side (150 to 300 m): the roads prepared are those over a tile read
 SLOW_S = 60.0               # s: a cell's solve this long is logged as a warning, its stacks dumped while it still runs
@@ -53,6 +54,8 @@ class Part:
     decks: list = ()
     moves: dict = field(default_factory=dict)
     leans: dict = field(default_factory=dict)       # as moves: the cross slope of the roads on the ground, m per m up along (x, y)
+    ends: dict = field(default_factory=dict)        # {(fid, mode): (k, 7)}: x, y, the way of the line (2), and the height, the grade along
+                                                    # it and the cross slope toward its left a junction solved leaves the road with there
     index: dict = field(default_factory=dict, repr=False, compare=False)     # (fid, mode): _Segments, made once (z_at)
 
 
@@ -127,6 +130,35 @@ def _leans(net, sm, z, lean):
     return _segments(got)
 
 
+def _cuts(planner, sm):
+    """(N,) bool: the samples where a road goes from one quarter of a map cell into another (about 1 km), on the side of the
+    lower one: junctions cuts a road there that meets nothing near it. The same whichever way the road runs and however
+    much of the map is read."""
+    out = np.zeros(len(sm), bool)
+    if not len(sm):
+        return out
+    z, up = mapcells.ZOOM + TILE_BITS, TILE_BITS - 1
+    at = _tiles(planner, sm.xy)
+    at = (at >> z >> up << z) + ((at & ((1 << z) - 1)) >> up)
+    v = np.flatnonzero(at[1:] != at[:-1])
+    v = v[~np.isin(v + 1, np.asarray(sm.off))]
+    out[np.where(at[v] < at[v + 1], v, v + 1)] = True
+    return out
+
+
+def _ends(net, sm, js):
+    """Part.ends of the junctions js solved: each under the features the road is there."""
+    got, last = {}, np.asarray(sm.off[1:], np.int64) - 1
+    for (q, end), left in js.ends.items():
+        p, a, b = js.cores[q]
+        o = int(js.off[p])
+        i = b if end else a
+        row = np.r_[sm.xy[o + i], _tangents(sm.xy[sm.of(p)])[i], left]
+        for m in {int(sm.member[v]) for v in range(max(o + i - 1, o), min(o + i + 1, int(last[p])) + 1)}:
+            got.setdefault((outputs.fid_of(net.members[m]), outputs.MODE[net.members[m].kind]), []).append(row)
+    return {k: np.array(v) for k, v in got.items()}
+
+
 def lean_at(planner, homes, fid, xy):
     """(k,) the cross slope (m per m toward its left) of road fid's line xy (k, 2) as solved in the map cells homes; NaN where
     no part has it."""
@@ -187,12 +219,15 @@ def _tiles_round(planner, xy, reach):
     return out
 
 
-def _spread(tiles, n):
-    """The tiles and those n or fewer from one of them along both axes."""
-    z = mapcells.ZOOM + TILE_BITS
+def _spread(tiles, n, cells):
+    """The tiles of the map cells that are n or fewer from one of tiles along both axes."""
+    from scipy.spatial import cKDTree
+    z, side = mapcells.ZOOM + TILE_BITS, np.arange(1 << TILE_BITS)
     at = np.fromiter(tiles, np.int64, len(tiles))
-    side = np.arange(-n, n + 1)
-    return set(np.unique(at[:, None, None] + (side[:, None] << z) + side).tolist())
+    x, y = (np.array([v for v in c], np.int64)[:, None, None] << TILE_BITS for c in zip(*((c.x, c.y) for c in cells)))
+    x, y = (np.broadcast_to(v, (len(cells), len(side), len(side))).ravel() for v in (x + side[:, None], y + side))
+    near = cKDTree(np.c_[at >> z, at & ((1 << z) - 1)]).query(np.c_[x, y], p=np.inf, distance_upper_bound=n + 0.5)[0]
+    return set(((x << z) + y)[np.isfinite(near)].tolist())
 
 
 def _members(planner, tiles):
@@ -269,21 +304,21 @@ def _solve(planner, key, pts, got):
             got.area, posed = None, _posed(planner, read)
         _read, net, sm, pr = posed
         want = np.isfinite(tree.query(sm.xy, distance_upper_bound=NEAR_M)[0])
-        given, leans = _given(net, sm, got.parts)
+        known = (*_given(net, sm, got.parts), _cuts(planner, sm))
 
         def inside(ask):
             more.update(_tiles_round(planner, *_needs(net, sm, ask)) - read)
             return not more
-        if got.area is None and inside(junctions.Junctions(net, sm, pr, given, leans).extent(want)):
+        if got.area is None and inside(junctions.Junctions(net, sm, pr, *known).extent(want)):
             plan.laws(net, sm, pr)          # (after the junctions as the map ties them are inside what is read: it is dear)
             got.area = posed
         if not more:
-            js = junctions.Junctions(net, sm, pr, given, leans)
+            js = junctions.Junctions(net, sm, pr, *known)
             if inside(js.extent(want)):
                 break
         # (twice as far each round, a road of many km in few; another map cell only where a road asks for it)
         cells = {_cell_of(x) for x in read | more}
-        read = read | more | {x for x in _spread(more, 2 ** max(reads - 1, 0) - 1) if _cell_of(x) in cells}
+        read = read | more | _spread(more, 2 ** max(reads - 1, 0) - 1, sorted(cells))
     z = js.place()
     new = np.isfinite(z)
     asked = {key: None}
@@ -297,11 +332,11 @@ def _solve(planner, key, pts, got):
             prof.setdefault(fid, []).extend(lst)
         dk = decks.find(net, sm, pr, z)
         mv = _moves(net, sm, pr, z, where(planner, pts))
-    diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(given).sum()),
+    diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(known[0]).sum()),
             "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
             "connectors": len(js.links), "past": js.past, "parted": js.parted, "joined": max(js.joined, default=0.0),
             "joins": len(js.joined)}
-    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, mv, _leans(net, sm, z, js.lean))
+    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, mv, _leans(net, sm, z, js.lean), _ends(net, sm, js))
 
 
 def _known(planner, pts, parts):
@@ -320,8 +355,16 @@ def _known(planner, pts, parts):
 
 
 def _given(net, sm, parts):
-    """(N,), (N,): the samples' heights in the parts, and their cross slopes (toward their paths' left); NaN where none has one."""
-    out, lean = np.full(len(sm), np.nan), np.full(len(sm), np.nan)
+    """(N,) x 3: the samples' heights in the parts, their cross slopes (toward their paths' left), and their grades where a
+    junction solved leaves its road (Part.ends); NaN where none has one. A height with none next to it is in no segment of
+    a part: a junction's one sample on a road was lost, and the road's connector had no end to start from."""
+    out, lean, grade = (np.full(len(sm), np.nan) for _ in range(3))
+    ends = {}
+    for part in parts:
+        for (f, mode), rows in part.ends.items():
+            ends.setdefault((str(f).partition("~lanes")[0], mode), []).append(rows)
+    ends = {k: np.concatenate(v) for k, v in ends.items()}
+    tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))]) if ends and len(sm) else None
     have = {(str(f).partition("~lanes")[0], mode) for part in parts for f, mode in part.prof}
     for i, m in enumerate(net.members):
         fid, mode = outputs.fid_of(m), outputs.MODE[m.kind]
@@ -331,7 +374,14 @@ def _given(net, sm, parts):
                 out[at] = heights(parts, fid, mode, sm.xy[at])[0]
                 if m.kind == "ground":
                     lean[at] = _lean(parts, fid, sm.xy[at])
-    return out, lean
+        for v in np.flatnonzero(sm.member == i) if (e := ends.get((fid.partition("~lanes")[0], mode))) is not None else ():
+            cos = e[:, 2:4] @ tan[v]
+            d = np.where(np.abs(cos) >= DIR_COS, np.hypot(*(e[:, :2] - sm.xy[v]).T), np.inf)
+            k = int(d.argmin())
+            if d[k] <= END_M:
+                way = np.sign(cos[k])
+                out[v], grade[v], lean[v] = e[k, 4], way * e[k, 5], way * e[k, 6]
+    return out, lean, grade
 
 
 def where(planner, pts):
