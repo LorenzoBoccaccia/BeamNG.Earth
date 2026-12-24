@@ -83,6 +83,8 @@ TIE_FIRST = 1.0             # m of a tunnel entrance's offset a m2 of an inferre
                             # its limit over a m of road, _tie_rows): 100 m2 of it weigh as much as 1 g m of grade or curve
 TIE_HOLD_M2 = 1.0e-5        # m2: the ties' least excess (the first solve's) is held to within this after it
 TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a height that costs no earthwork, off its reference
+AIM_M = 100.0               # m of road: a metre an end that goes on past the program (a chain's "aim") is off where it aims costs what the
+                            # earth of so much road a metre up does
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
                             # dipped 11 cm short between two stations at Popoli's A25)
 COST_MAX = 1.0e5            # the largest cost HiGHS is given, the objective in units that make it so: at 6e6 (m2 of earth times a
@@ -721,7 +723,8 @@ PAST_M = 0.01               # m: a tie's
 def past(problem, lp, x):
     """[{law, road, g, total, at [x, y]}] of the laws the answer x gave way at, one per road and law, the most g first: the
     most it is past its limit, the g the road is left with there (total: its grade, or v^2 |z''| / g at the law's speed)
-    and the place."""
+    and the place. Of a chain with "kept" (first station, last), whose heights are no answer past them (junctions), between
+    them alone."""
     laws, base = lp.lay["laws"], lp.lay["base"]
     k = len(laws["lim"])
     e = np.asarray(x[base:base + 4 * k], np.float64).reshape(4, k).sum(axis=0)
@@ -729,6 +732,9 @@ def past(problem, lp, x):
     most = {}
     for i in np.flatnonzero(e > PAST_G).tolist():
         g = laws["group"][i]
+        lo, hi = problem.chains[g[1]].get("kept", (-np.inf, np.inf))
+        if not lo - 1e-6 <= laws["at"][i] <= hi + 1e-6:
+            continue
         if g not in most or e[i] > e[most[g]]:
             most[g] = i
     out = []
@@ -745,7 +751,8 @@ def parted(problem, lp, x):
     of roads, the most m first: the most it is past its limit, how far apart the two stand there and the place."""
     ties = lp.lay["ties"]
     k = len(ties["lim"])
-    e = np.asarray(x[len(x) - 2 * k:], np.float64).reshape(2, k).sum(axis=0) if k else np.zeros(0)
+    at = lp.lay["base"] + 4 * len(lp.lay["laws"]["lim"])
+    e = np.asarray(x[at:at + 2 * k], np.float64).reshape(2, k).sum(axis=0) if k else np.zeros(0)
     most = {}
     for i in np.flatnonzero((e > PAST_M) & (np.asarray(ties["k"], np.int64) >= 0)).tolist():
         c = problem.couplings[ties["k"][i]]
@@ -818,10 +825,10 @@ def _surface_rows(problem, off, coff, N, Z, E, bank0):
 
 
 def _ease_rows(chains, off, E):
-    """({as _tie_rows'}, its "k" the chain p as -1 - p; csr (r, N) the cross slopes that are 0): the height of a carriageway's
+    """{as _tie_rows'}, its "k" the chain p as -1 - p: the height of a carriageway's
     edge over its line changes by what it may ease to the next sample (surfaces), to a road level across where the unknowns
     stop. It gives way where two surfaces the road joins are nearer each other than that takes."""
-    M, lim, m, k, zero = [], [], [], [], []
+    M, lim, m, k = [], [], [], []
     for p, c in enumerate(chains):
         on = np.asarray(c.get("tilt", ()), bool)
         if not on.any():
@@ -833,8 +840,7 @@ def _ease_rows(chains, off, E):
             lim.append(edge * float(c["ease"][i]) * ds)
             m.append(ds)
             k.append(-1 - p)
-        zero += [E[o + i] for i, cut in zip((0, len(s) - 1), c.get("cut", (False, False))) if cut and on[i]]
-    return dict(M=M, lim=lim, m=m, k=k), sp.vstack(zero, format="csr") if zero else None
+    return dict(M=M, lim=lim, m=m, k=k)
 
 
 def program(problem):
@@ -894,12 +900,14 @@ def program(problem):
     ku = len(lifts)
     base = N + 2 * m + 2 * K + 2 * kp + 2 * kt + ku
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
-    ease, level = _ease_rows(chains, off, E)
+    ease = _ease_rows(chains, off, E)
     if ease["M"]:
         ties = dict(M=sp.vstack([ties["M"]] + ease["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"]],
                     m=np.r_[ties["m"], ease["m"]], k=ties["k"] + ease["k"])
     kq = len(ties["lim"])
-    past_ = 4 * kl + 2 * kq             # (the excesses' columns: the laws', then the ties')
+    aims = [(p, *a) for p, c in enumerate(chains) for a in c.get("aim", ())]
+    ka = 2 * len(aims)
+    past_ = 4 * kl + 2 * kq + 2 * ka    # (the excesses' columns: the laws', the ties', then what an end is off its aim)
     ncol = base + past_
     rows = _Rows(ncol)
     Zc = _shift(Z, 0, ncol)
@@ -922,23 +930,19 @@ def program(problem):
     got = _surface_rows(problem, off, coff, N, Z, E, bank0)
     if got:
         rows.eq(_shift(got[0], 0, ncol), got[1], [("on", k) for k in got[2]])
-    if level is not None:
-        rows.eq(_shift(level, 0, ncol), 0.0, None)
     ge = _clears(couplings, why, ab, s_flat, pid)
     if ge:
         g = np.asarray(ge)
         rows.add(-sample_rows(ab[g, 0], ab[g, 1]), [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
     for p, idx in _under(chains, couplings).items():
         rows.add(-Zc[off[p] + idx], -(Z[off[p] + idx] @ tau - _curves.FIT_TOL_M), ("under", p))
-    for p, c in enumerate(chains):      # (a bridge over a road solved before it: that road's height and its clearance)
-        z = np.asarray(c.get("floor", ()), np.float64)
-        fin = np.flatnonzero(np.isfinite(z))
-        if len(fin):
-            rows.add(-Zc[off[p] + fin], -z[fin], ("over", p))
-    for p, c in enumerate(chains):      # (a road held where it goes on past the program: its height and its grade there)
+    for p, c in enumerate(chains):      # (a road held where it goes on past the program: its height, its grade and its cross slope there)
         for s, end, at in c.get("held", ()):
             for d, what in enumerate(("height", "tangent")):
-                rows.eq(_shift(_curves.basis(c["curve"], [s], d), int(coff[p]), ncol), at[d], [("middle", p, what, end)])
+                rows.eq(_shift(_curves.basis(c["curve"], [s], d), int(coff[p]), ncol), at[d], [("end", p, what, end)])
+            i = int(off[p + 1]) - 1 if end else int(off[p])
+            if E[i].nnz:
+                rows.eq(_shift(E[i], 0, ncol), at[2] - bank0[i], None)
     if ku:      # (each group at most its lift over its most)
         at_, of_ = np.concatenate([v for v, _z in lifts]), np.repeat(np.arange(ku), [len(v) for v, _z in lifts])
         rows.add(Zc[at_] - sp.csr_matrix((np.ones(len(at_)), (np.arange(len(at_)), base - ku + of_)), shape=(len(at_), ncol)),
@@ -950,10 +954,10 @@ def program(problem):
             rows.add(-Zc[off[p] + fin], -lo[fin], ("floor", p))
     if kl:      # (|row| <= lim + its excess: E1 + E2 above, F1 + F2 below, each in g)
         inv = sp.diags(1.0 / laws["g"])
-        rows.two(sp.hstack([laws["M"], sp.csr_matrix((kl, base - N)), -inv, -inv, inv, inv, sp.csr_matrix((kl, 2 * kq))],
+        rows.two(sp.hstack([laws["M"], sp.csr_matrix((kl, base - N)), -inv, -inv, inv, inv, sp.csr_matrix((kl, 2 * kq + 2 * ka))],
                            format="csr"), laws["lim"], laws["group"])
     if kq:      # (|z_a - z_b| <= the tie's limit + its excess: one above, one below, in m)
-        rows.two(sp.hstack([ties["M"], sp.csr_matrix((kq, base - N + 4 * kl)), -sp.identity(kq), sp.identity(kq)],
+        rows.two(sp.hstack([ties["M"], sp.csr_matrix((kq, base - N + 4 * kl)), -sp.identity(kq), sp.identity(kq), sp.csr_matrix((kq, 2 * ka))],
                            format="csr"), ties["lim"], [why[k] if k >= 0 else ("ease", -1 - k) for k in ties["k"]])
     # (the costs' parts, never relaxed)
     if m:   # (c - P + Q = ref: tau where it costs earthwork)
@@ -969,11 +973,17 @@ def program(problem):
         rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt),
                            sp.csr_matrix((kt, ku + past_))],
                           format="csr"), 0.0, None)
+    wa = np.zeros(ka)
+    if ka:  # (an end that goes on past the program: its height, and its grade over the road beyond, off where it aims)
+        at_ = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [u], d), int(coff[p]), N) for p, u, _z, _q, _m in aims for d in (0, 1)], format="csr")
+        rows.eq(sp.hstack([at_, sp.csr_matrix((ka, ncol - N - 2 * ka)), -sp.identity(ka), sp.identity(ka)], format="csr"),
+                np.array([v for _p, _u, z, q, _m in aims for v in (z, q)]), None)
+        wa = AIM_M * np.array([unit[p] * v for p, _u, _z, _q, m_ in aims for v in (1.0, m_)])
     lam = LAMBDA * span * (np.repeat(unit[[p for p, _u in bp_at]], [len(u) for _p, u in bp_at]) if bp_at else 1.0)
     wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
     wl = LAW_W * laws["m"] * (unit[[g[1] for g in laws["group"]]] if kl else 1.0)
     first = np.where([g[0] == "curve" for g in laws["group"]], CURVE_SHARE, 1.0) if kl else 1.0
-    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), np.zeros(2 * kq)]
+    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), np.zeros(2 * kq), wa, wa]
     lay = dict(lifts=lifts, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
     hi = np.full(ncol, np.inf)
     hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G
@@ -995,10 +1005,10 @@ def program(problem):
         zero = np.zeros(N + 2 * m + 2 * K)
         lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
-                         TIE_FIRST * np.tile(ties["m"], 2)]
-        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq)], DRIVE_HOLD_GM)] if drive.any() else []
+                         TIE_FIRST * np.tile(ties["m"], 2), np.zeros(2 * ka)]
+        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq + 2 * ka)], DRIVE_HOLD_GM)] if drive.any() else []
         if kq:
-            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + ku + 4 * kl), np.tile(ties["m"], 2)], TIE_HOLD_M2))
+            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + ku + 4 * kl), np.tile(ties["m"], 2), np.zeros(2 * ka)], TIE_HOLD_M2))
         if ku:
             lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt), np.ones(ku), np.zeros(past_)], LIFT_HOLD_M))
         if kp:

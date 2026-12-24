@@ -1,6 +1,4 @@
 """grade3d.junctions: which stretch of each road an intersection holds, and the heights where it hands a road over (#791)."""
-from types import SimpleNamespace
-
 import numpy as np
 
 import linenet
@@ -38,7 +36,7 @@ def _posed(ms, elev=_hills):
 
 def _solve(ms, elev=_hills):
     net, sm, pr, js = _posed(ms, elev)
-    assert js.shape(np.ones(len(sm), bool), lambda _at: True)
+    assert js.extent(np.ones(len(sm), bool)).all()
     z = js.place()
     assert not js.failed, js.failed
     assert np.isfinite(z).all()
@@ -121,20 +119,11 @@ def _beside(a, b):
     return ms
 
 
-def test_bridges_over_one_place_of_a_street_are_tied_there_where_one_is_a_junction_s():
-    # (Yan'an: the two carriageways overhead cut at different places, the street between was in both junctions)
-    net, sm, _pr, js = _posed(_beside((-20.0, 20.0), (-180.0, 100.0)))
-    at = [(y0[1], y1[1]) for _j, y0, y1 in _stretches(js, sm, _path(net, "deckb"))]
-    assert any(y0 <= 0.0 <= y1 for y0, y1 in at), at
-    assert _holds(js, _path(net, "a0")) & _holds(js, _path(net, "deckb"))
-
-
-def test_a_street_under_two_junctions_bridges_makes_them_one():
-    # (neither bridge clears a height the other's junction can change; a's middle is north of the street, b's south of it)
-    net, _sm, _pr, js = _posed(_beside((-60.0, 100.0), (-100.0, 60.0)))
-    south, north = _holds(js, _path(net, "a0")), _holds(js, _path(net, "b1"))
-    assert south == north and south <= _holds(js, _path(net, "street"))
-    assert not south & (_holds(js, _path(net, "a1")) | _holds(js, _path(net, "b0")))
+def test_two_bridges_over_one_place_of_a_street_are_one_intersection():
+    # (Yan'an: the street under both carriageways; neither bridge clears a height the other's junction can change)
+    net, _sm, _pr, js = _posed(_beside((-20.0, 20.0), (-180.0, 100.0)))
+    both = _holds(js, _path(net, "decka")) & _holds(js, _path(net, "deckb")) & _holds(js, _path(net, "street"))
+    assert len(both) == 1
 
 
 def test_two_bridges_over_one_street_are_not_one_intersection_however_near():
@@ -150,8 +139,8 @@ def test_a_ramp_off_a_street_that_goes_on_over_it_is_one_intersection_with_it():
     ms = [_m("street", _line(-600, 0, 600, 0)), _m("ramp", np.r_[[[60.0, 0.0]], loop[:1], loop[1:30]]),
           _m("deck", np.r_[loop[29:30], [[200.0, 30.0], [200.0, -40.0]]], "deck", level=1.0), _m("down", _line(200, -40, 200, -500))]
     net, sm, pr, js, z = _solve(ms)
-    u, v = js.over[pr.under].T
-    assert len(u) and (js.node[u] == js.node[v]).any()
+    over = [c for c in pr.couplings if c[4] == "ge"]
+    assert over and all(js.of[js.core[js._flat(c[0], c[1])]] == js.of[js.core[js._flat(c[2], c[3])]] for c in over)
     _cleared(net, sm, pr, z)
 
 
@@ -190,15 +179,6 @@ def test_a_street_over_a_tunnel_is_in_the_tunnel_s_intersection_for_its_segment_
     _cleared(net, sm, pr, z)
 
 
-def test_the_room_s_couplings_come_after_the_clearances_over_the_streets():
-    # (plan.laws poses the room's after the problem's own, whose clearances over the streets are counted by place)
-    net, sm, pr, _js, _z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("side", _line(2, 0, 300, 90))] + _bridge(0.0, "a"))
-    pr.couplings.append((_path(net, "street"), 0, _path(net, "side"), 5, "within", 1.0))
-    pr.why.append(("room", (0, 1)))
-    js = junctions.Junctions(net, sm, pr)
-    assert len(js.under) == len(pr.couplings) and js.under.sum() == pr.under.sum() > 0
-
-
 def test_a_road_that_passes_under_itself_and_then_over_is_lifted_once():
     # (each time round, its bridge stood higher over its own approach, for ever: the walk never ended)
     turn = np.linspace(-0.5 * np.pi, np.pi, 40)
@@ -211,60 +191,85 @@ def test_a_road_that_passes_under_itself_and_then_over_is_lifted_once():
     pr = problem.pose(net, sm, laws.lay(net, sm, g, None, ground.over_tunnels(net, sm, _hills, g)))
     assert any(c[4] == "ge" and c[0] == c[2] for c in pr.couplings), "the road clears itself"
     far = np.hypot(*sm.xy.T) > 280.0
-    off = problem.off_ground(sm, pr.chains, pr.couplings, np.zeros(len(pr.couplings), bool))
+    off = problem.starts(sm, pr.chains, pr.couplings, np.zeros(len(pr.couplings), bool))[0]
     assert off.any() and not off[far].any()
     _net, _sm, _pr, _js, z = _solve(ms)
     _cleared(net, sm, pr, z)
 
 
-def test_a_junction_takes_in_the_link_that_does_not_meet_its_middle_alone(monkeypatch):
-    # (Dallas: one street with no room took all 47 bridge links of its junction in with it)
-    street, bridge = (junctions.Link(0, 0, 9, 5, 0, 1) for _ in range(2))
-    bridge.deck = True
-    js = junctions.Junctions.__new__(junctions.Junctions)
-    prog = SimpleNamespace(chains=[0, 1])
-    batch = SimpleNamespace(progs=[prog], shapes=[(np.zeros(1), [], {})], coffs=[{}], joins=[None],
-                            chains=[dict(ends=(None, street)), dict(ends=(bridge, None))])
-    monkeypatch.setattr(js, "_core", lambda *_a: None, raising=False)
-    result = SimpleNamespace(status="Infeasible", ray=np.array([2.0, 1.0]), groups=[("middle", 0, "tangent", 1), ("clear", 3)])
-    monkeypatch.setattr(js, "_fit", lambda *_a: (result, None, []), raising=False)
-    assert js._short(batch, 0) == [street]
+def _met(js, sm):
+    """The most a connector's height and grade are off its junctions' at its ends, read off the heights either side."""
+    dz, dq = [], []
+    for ln in js.all:
+        o, s = int(js.off[ln.path]), sm.s[sm.of(ln.path)]
+        for q, end, i, way in ((ln.a, 1, ln.i, 1), (ln.b, 0, ln.j, -1)):
+            z, grade, _lean = js.ends[q, end]
+            dz.append(abs(js.z[o + i] - z))
+            dq.append(abs((js.z[o + i + way] - js.z[o + i]) / (s[i + way] - s[i]) - grade))
+    return max(dz), max(dq)
 
 
-def test_a_street_segment_held_at_both_ends_has_the_curve_between_them_for_its_ground():
-    # (one piece between two held heights and grades is that curve: its ground's own fit, 0.24 m above it at Yan'an, was a
-    # floor it could not reach, no answer)
-    net, _sm, pr, _js, _z = _solve([_m("street", _line(-600, 0, 600, 0))] + _bridge(0.0, "a"), lambda xy: 10 + np.exp(-(xy[:, 0] / 25) ** 2))
-    whole = pr.chains[_path(net, "street")]
-    i, j = (int(np.abs(np.asarray(whole["xy"])[:, 0] - x).argmin()) for x in (-30.0, 30.0))
-    ends = [(0.0, 0, (10.2, 0.0)), (float(whole["s"][j] - whole["s"][i]), 1, (10.4, 0.01))]
-    ch = dict(problem.part(whole, i, j), line=None, segment=True, held=ends)
-    problem.shape([ch])
-    for s, _end, at in ends:
-        assert np.allclose([float((curves.basis(ch["curve"], [s], d) @ ch["tau"])[0]) for d in (0, 1)], at, atol=1e-6)
-    free = dict(problem.part(whole, i, j), line=None)
-    problem.shape([free])
-    assert not np.allclose(free["tau"], ch["tau"], atol=0.1)
+def _stack(gap):
+    """A road on a deck from x = 0 to gap, over three levels at the one end and over one at the other."""
+    ms = [_m("w", _line(-900, 0, -60, 0)), _m("up", _line(-60, 0, gap + 60, 0), "deck", level=3.0), _m("e", _line(gap + 60, 0, gap + 900, 0))]
+    for k, x, level in (("one", 0.0, 1.0), ("two", 0.0, 2.0), ("low", gap, 1.0)):
+        ms += [_m(k + "s", _line(x, -700, x, -60)), _m(k, _line(x, -60, x, 60), "deck", level=level), _m(k + "n", _line(x, 60, x, 700))]
+    # (three roads at one place: the two under it cross there at an angle)
+    ms[3:6] = [_m("ones", _line(-300, -700, -26, -60)), _m("one", _line(-26, -60, 26, 60), "deck", level=1.0), _m("onen", _line(26, 60, 300, 700))]
+    return ms
 
 
-def test_a_street_cut_on_a_bank_too_steep_for_it_is_held_there_within_its_laws():
+def test_a_deck_between_two_heights_is_one_junction_only_where_it_has_no_room_to_climb():
+    # (the user: "level 4 on one side level 1 in the other side ... a large jump to join")
+    for gap, apart in ((60.0, False), (600.0, True)):
+        net, sm, pr, js, z = _solve(_stack(gap), lambda xy: np.full(len(xy), 10.0))
+        a, b = _holds(js, _path(net, "two")), _holds(js, _path(net, "low"))
+        assert (not a & b) == apart, gap
+        _cleared(net, sm, pr, z)
+        assert not [q for q in js.past if q["g"] > 0.02], js.past
+
+
+def test_a_connector_starts_and_ends_at_its_junctions_heights_and_grades():
+    # (the user: "there is no space for jumps anywhere")
+    _net, sm, _pr, js, _z = _solve(_stack(600.0) + _bridge(-300.0, "a"))
+    dz, dq = _met(js, sm)
+    assert js.links and dz < 1e-9 and dq < 0.01, (dz, dq)
+
+
+def test_a_short_stretch_of_ground_between_two_bridges_is_in_their_junction():
+    # (the M1's railway: 13 to 74 m of ground between bridges, 300 to 800 m to come down and go up again)
+    def track(gap):
+        ms, x = [_m("t0", _line(-1500, 0, -20, 0), "rail")], 0.0
+        for k in ("a", "b"):
+            ms += [_m("b" + k, _line(x - 20, 0, x + 20, 0), "rail_deck", level=1.0), _m("low" + k, _line(x, -300, x, 300))]
+            x += gap
+        ms += [_m("t1", _line(20, 0, gap - 20, 0), "rail"), _m("t2", _line(gap + 20, 0, gap + 1500, 0), "rail")]
+        net, _sm, _pr, js, _z = _solve(ms, lambda xy: np.full(len(xy), 10.0))
+        return bool(_holds(js, _path(net, "lowa")) & _holds(js, _path(net, "lowb")))
+    assert track(90.0) and not track(1600.0)
+
+
+def test_what_is_asked_later_meets_what_was_solved():
+    # (one junction and its connectors alone, then the rest, its heights and cross slopes given: the same world)
+    ms = _stack(600.0) + _bridge(-300.0, "a")
+    net, sm, pr, js, z = _solve(ms)
+    want = np.abs(sm.xy[:, 0] - 600.0) < 80.0
+    js1 = junctions.Junctions(net, sm, pr)
+    ext = js1.extent(want)
+    z1 = js1.place()
+    assert ext[want].all() and not ext.all() and np.isfinite(z1[want]).all() and not js1.failed
+    js2 = junctions.Junctions(net, sm, pr, z1, np.where(np.isfinite(z1), js1.lean, np.nan))
+    js2.extent(np.ones(len(sm), bool))
+    z2 = js2.place()
+    got = np.where(np.isfinite(z1), z1, z2)
+    assert not js2.failed and np.isfinite(got).all() and np.abs(got - z).max() < 0.05
+
+
+def test_a_street_between_two_bridges_on_a_bank_too_steep_for_it_keeps_its_laws():
     # (the M1 at Dundalk: a motorway cut 50 m from its segment under a railway, on the heightmap's 4 m bank there, was held to
     # the bank's 12 % and went 1.7 g past its drive limit)
     street = _m("street", _line(-600, 0, 600, 0), cls="motorway")
     bank = lambda xy: 10.0 + 2.0 * np.tanh((xy[:, 0] - 150.0) / 12.0)
     net, sm, pr, js, z = _solve([street] + _bridge(0.0, "a") + _bridge(300.0, "b"), bank)
-    held = [ln for _i, lns in js.of_path.values() for ln in lns if ln.held]
-    assert any(abs(sm.xy[int(js.off[ln.path]) + ln.k][0] - 150.0) < 20.0 for ln in held)
     assert not [q for q in js.past if q["g"] > 0.06], js.past
     _cleared(net, sm, pr, z)
-
-
-def test_a_link_with_a_bridge_shorter_than_a_piece_of_curve_is_a_link_on_the_ground():
-    # (the M1's railway at Dundalk: over 60 culverts of 1 to 6 m, each on the track's own path)
-    def deck(length):
-        a, b = 150.0 - length / 2.0, 150.0 + length / 2.0
-        ms = [_m("w", _line(-600, 0, a, 0)), _m("culvert", _line(a, 0, b, 0), "deck", level=1.0), _m("e", _line(b, 0, 900, 0))]
-        _net, _sm, _pr, js, _z = _solve(ms + _bridge(0.0, "a") + _bridge(300.0, "b"))
-        return [ln.deck for _i, lns in js.of_path.values() for ln in lns
-                if js.sm.xy[int(js.off[ln.path]) + ln.i][0] < 150.0 < js.sm.xy[int(js.off[ln.path]) + ln.j][0]]
-    assert deck(4.0) == [False] and deck(40.0) == [True]

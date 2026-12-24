@@ -5,8 +5,8 @@
     solved(planner, cells) -> [Part]                            what has been solved, the cells' roads in it
     solved_at(planner, pts) -> [Part]                           what has been solved, the roads at the points in it
 
-A cell's roads are solved with every junction they are in (junctions), each junction whole and once a run. The tiles of
-the map read are the cell's and then those its junctions, and the junctions a link joins to them, run into, until they are
+A cell's roads are solved with every junction they are in or run between (junctions), each junction whole and once a run. The
+tiles of the map read are the cell's and then those these junctions and the roads between them run into, until they are
 inside what is read (_solve, _needs). What is solved is kept as a Part; a cell asked for later takes the roads in it as they are
 (junctions' given heights) and solves the rest. Where a height is known it is one height: every reader's is read off the
 same pieces.
@@ -130,9 +130,13 @@ def _leans(net, sm, z, lean):
 def lean_at(planner, homes, fid, xy):
     """(k,) the cross slope (m per m toward its left) of road fid's line xy (k, 2) as solved in the map cells homes; NaN where
     no part has it."""
-    xy = np.asarray(xy, np.float64)[:, :2]
+    return _lean(solved(planner, homes), fid, np.asarray(xy, np.float64)[:, :2])
+
+
+def _lean(parts, fid, xy):
+    """lean_at, of the parts."""
     tan, out = _tangents(xy), np.full((len(xy), 2), np.nan)
-    for part in solved(planner, homes):
+    for part in parts:
         on = np.flatnonzero(np.isnan(out[:, 0]))
         if not len(on):
             break
@@ -265,17 +269,17 @@ def _solve(planner, key, pts, got):
             got.area, posed = None, _posed(planner, read)
         _read, net, sm, pr = posed
         want = np.isfinite(tree.query(sm.xy, distance_upper_bound=NEAR_M)[0])
-        given = _given(net, sm, got.parts)
+        given, leans = _given(net, sm, got.parts)
 
         def inside(ask):
             more.update(_tiles_round(planner, *_needs(net, sm, ask)) - read)
             return not more
-        if got.area is None and inside(junctions.Junctions(net, sm, pr, given).extent(want)):
+        if got.area is None and inside(junctions.Junctions(net, sm, pr, given, leans).extent(want)):
             plan.laws(net, sm, pr)          # (after the junctions as the map ties them are inside what is read: it is dear)
             got.area = posed
         if not more:
-            js = junctions.Junctions(net, sm, pr, given)
-            if js.shape(want, inside):
+            js = junctions.Junctions(net, sm, pr, given, leans)
+            if inside(js.extent(want)):
                 break
         # (twice as far each round, a road of many km in few; another map cell only where a road asks for it)
         cells = {_cell_of(x) for x in read | more}
@@ -295,8 +299,8 @@ def _solve(planner, key, pts, got):
         mv = _moves(net, sm, pr, z, where(planner, pts))
     diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(given).sum()),
             "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
-            "entrances": [e for d in js.log for e in d["entrance"]], "cuts": len(js.cuts), "gap": max(js.cuts, default=0.0), "past": js.past, "merged": js.merged, "parted": js.parted,
-            "joined": max(js.joined, default=0.0), "joins": len(js.joined)}
+            "connectors": len(js.links), "past": js.past, "parted": js.parted, "joined": max(js.joined, default=0.0),
+            "joins": len(js.joined)}
     return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, mv, _leans(net, sm, z, js.lean))
 
 
@@ -316,8 +320,8 @@ def _known(planner, pts, parts):
 
 
 def _given(net, sm, parts):
-    """(N,): the samples' heights in the parts; NaN where none has one."""
-    out = np.full(len(sm), np.nan)
+    """(N,), (N,): the samples' heights in the parts, and their cross slopes (toward their paths' left); NaN where none has one."""
+    out, lean = np.full(len(sm), np.nan), np.full(len(sm), np.nan)
     have = {(str(f).partition("~lanes")[0], mode) for part in parts for f, mode in part.prof}
     for i, m in enumerate(net.members):
         fid, mode = outputs.fid_of(m), outputs.MODE[m.kind]
@@ -325,7 +329,9 @@ def _given(net, sm, parts):
             at = np.flatnonzero(sm.member == i)
             if len(at):
                 out[at] = heights(parts, fid, mode, sm.xy[at])[0]
-    return out
+                if m.kind == "ground":
+                    lean[at] = _lean(parts, fid, sm.xy[at])
+    return out, lean
 
 
 def where(planner, pts):

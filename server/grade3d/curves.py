@@ -240,18 +240,6 @@ def fit_all(curves, s, t, smooth=0.0):
     return out
 
 
-def fit_held(curve, s, t, at, smooth=0.0):
-    """fit's curve of all those that have the height and the grade at each of at [(station, (height, grade))]."""
-    B = np.vstack([basis(curve, [x], d).toarray() for x, _v in at for d in (0, 1)])
-    F = basis(curve, s).toarray()
-    D = np.diff(np.eye(curve.n_control), 2, axis=0)
-    H = F.T @ F + max(smooth, SMOOTH_MIN) * D.T @ D
-    k = len(B)
-    K = np.block([[H, B.T], [B, np.zeros((k, k))]])
-    y = np.r_[F.T @ np.asarray(t, np.float64), [v for _x, zg in at for v in zg]]
-    return np.linalg.lstsq(K, y, rcond=None)[0][:curve.n_control]
-
-
 def fit(curve, s, t, smooth=0.0):
     """The control heights (n_control,) of the curve nearest (least squares) the heights t at the stations s, the second
     differences of the control heights also asked to be 0: smooth (at least SMOOTH_MIN), squared m^-1 of height against each
