@@ -356,29 +356,29 @@ def unstacked(sm, reach):
     return [x for x in sm.shared if one(x)]
 
 
-def grounded(sm, z):
+def grounded(network, sm, z):
     """Reads off sm (its crossings, volumes and shared, in place) what the laws cannot reach with every road on the ground at
     its ground (AGENTS.md 3), z (N,) the ground's height at each sample:
-    - a clearance over a road at its ground, of a road that joins it on the ground too near there to have climbed the
-      clearance (reach.eased, level at both ends): the two run into each other side by side, none is over the other. Nanpu's
+    - a clearance over or under a road at its ground, of a road that joins it on the ground too near there to have climbed
+      the clearance (away): the two run into each other side by side, none is over the other. Nanpu's
       ramp e48b11a7, its bridge's end drawn over the lane of the street it joins 50 m on. Where their lines cross, and as
       far round it as the two overlap, the one is over the other whatever the join: that clearance stays (Prague's
       0dcf4de6, back over the road it left 73 m before);
     - a one-surface pair, one of its two clearing a road at its ground and the other at its own ground too near there. The
       same ramp comes down beside trunk 0b9cdf88, which clears that street until 16 m before the join: one surface as far as
       that, the junction stood 45 m up."""
-    if sm.runs is None:
-        return
-    level, reach = sm.runs[3], sm.reach
+    from .curves import MIN_KNOT_M
+    from .laws import law_of
+    level, reach = _levels(network, sm), sm.reach
 
     def climb(p, s0, s1):
         return 2.0 * reach.eased(p, s0, 0.5 * (s0 + s1))
-    ends = {}                               # ({(path, path): [(sample, sample)]}: their joins at the ground)
+    ends = {}                               # ({(path, path): [(the first's sample, the second's)]}: their joins on the ground)
     for pa, ia, pb, ib in sm.joins:
         a, b = (int(sm.off[p]) + i % int(sm.off[p + 1] - sm.off[p]) for p, i in ((pa, ia), (pb, ib)))
-        if level[a] == level[b] == 0:
-            ends.setdefault((pa, pb), []).append(a)
-            ends.setdefault((pb, pa), []).append(b)
+        if level[a] == 0 or level[b] == 0:
+            ends.setdefault((pa, pb), []).append((a, b))
+            ends.setdefault((pb, pa), []).append((b, a))
 
     met = {}                                # ({(path, path): the first's samples a clearance holds}, their lines' crossings among them)
     for pa, ia, pb, ib, lay in sm.crossings + sm.volumes:
@@ -396,6 +396,17 @@ def grounded(sm, z):
                         run.add(k)
                         k += d
 
+    def away(p, q, s0, s1):
+        """The most p climbs or falls from its join with q at s0 to s1: out of it level where the join carries q's grade on, its
+        curve's bend gone over its shortest piece, not at once (curves: |z''| from 1 / R to 0 over w costs w^2 / 24 R)."""
+        nodes = {n for _s, n in reach.at.get(q, ())}
+        tied = any(kind == "join" and m in nodes and ratio is not None for s, n in reach.at.get(p, ()) if abs(s - s0) < 1e-3
+                   for m, kind, ratio in reach.adj.get(n, ()))
+        if not tied:
+            return reach.ramp(p, s0, s1, None)[0]
+        _g, radius, _kmh, drive = law_of(network.members[int(sm.member[int(sm.off[p]) + int(np.searchsorted(sm.s[sm.of(p)], min(s0, s1)))])], False)
+        return reach.ramp(p, s0, s1, 0.0)[0] - MIN_KNOT_M ** 2 / (24.0 * max(radius, drive))
+
     def stands(x):
         """Whether the clearance x is round a crossing of the two lines, or has its height over the road at its ground from
         each join of the two."""
@@ -403,8 +414,13 @@ def grounded(sm, z):
         if lay.upper is None or (pa, pb) not in ends or int(ia) in cross.get((pa, pb), ()) or int(ib) in cross.get((pb, pa), ()):
             return True
         a, b = int(sm.off[pa]) + int(ia), int(sm.off[pb]) + int(ib)
-        p, k, q, r = (pa, a, pb, b) if lay.upper == "a" else (pb, b, pa, a)
-        return level[r] != 0 or all(float(z[r]) + lay.need - float(z[e]) <= climb(p, float(sm.s[k]), float(sm.s[e])) for e in ends[p, q])
+        for p, k, q, r, up in ((pa, a, pb, b, lay.upper == "a"), (pb, b, pa, a, lay.upper == "b")):
+            if level[r] == 0 and level[k] != 0:
+                for e, o in ends[p, q]:
+                    rise = float(z[r]) - float(z[o if level[o] == 0 else e])
+                    if (rise if up else -rise) + lay.need > away(p, q, float(sm.s[e]), float(sm.s[k])):
+                        return False
+        return True
     from dataclasses import replace
     for v in (sm.crossings, sm.volumes):
         v[:] = [x if stands(x) else x[:4] + (replace(x[4], upper=None, need=0.0, why="joined"),) for x in v]

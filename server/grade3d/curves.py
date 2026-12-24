@@ -262,12 +262,15 @@ def fit(curve, s, t, smooth=0.0):
 
 
 def _by_path(sm):
-    """({path: its samples at the joins and crossings}, {path: the volumes it is in}), made once for the samples: each
+    """({path: its samples at the joins and crossings}, {path: the volumes it is in}, {path: its samples at the joins}), made once for the samples: each
     path's events were found by running through every join, crossing and volume of the block."""
     lists = (sm.joins, sm.crossings, sm.volumes)
     got = sm.__dict__.get("_curves_by_path")
     if got is None or any(a is not b for a, b in zip(got[0], lists)) or got[1] != tuple(len(x) for x in lists):
-        ends, vols = {}, {}
+        ends, vols, joins = {}, {}, {}
+        for pa, ia, pb, ib in sm.joins:
+            joins.setdefault(pa, []).append(ia)
+            joins.setdefault(pb, []).append(ib)
         for pa, ia, pb, ib, *_ in sm.joins + sm.crossings:
             ends.setdefault(pa, []).append(ia)
             ends.setdefault(pb, []).append(ib)
@@ -275,34 +278,46 @@ def _by_path(sm):
             vols.setdefault(v[0], []).append(v)
             if v[2] != v[0]:
                 vols.setdefault(v[2], []).append(v)
-        got = sm.__dict__["_curves_by_path"] = (lists, tuple(len(x) for x in lists), ends, vols)
-    return got[2], got[3]
+        got = sm.__dict__["_curves_by_path"] = (lists, tuple(len(x) for x in lists), ends, vols, joins)
+    return got[2:]
 
 
 def _events(network, sm, p):
     """The stations of path p's events: each join and crossing, each part's start (a portal, a bridge end, a level change),
-    each end of a stretch where its volume meets another path's (a pair of volumes: the first and last of its run of
-    samples)."""
+    each end of a stretch where its volume meets another path's or one of the two clears the other (the first and last of
+    the pairs' run of samples), and on a structure the end of the vertical curve on which it leaves a join (its grade over its curvature: with
+    no breakpoint there a tunnel went 27 m and its street 9 m down to clear 5 m)."""
+    from .laws import law_of
     sl = sm.of(p)
     s = sm.s[sl]
     ev = [float(x) for x in network.paths[p].start[1:]]
-    ends, vols = _by_path(sm)
+    ends, vols, joins = _by_path(sm)
     ev += [float(s[k]) for k in ends.get(p, ())]
     runs = {}
-    for pa, ia, pb, ib, _lay in vols.get(p, ()):
+    for pa, ia, pb, ib, lay in vols.get(p, ()):
         # (a path's own pairs at two levels are its neighbours at a change of level, its part boundaries above, unless the
         # two places are a turn apart: a helix over itself)
         if pa == pb == p and abs(float(s[ia]) - float(s[ib])) < 2.0 * MIN_KNOT_M:
             continue
         for q, k, o in ((pa, ia, pb), (pb, ib, pa)):
             if q == p:
-                runs.setdefault(o, set()).add(int(k))
+                runs.setdefault((o, lay.upper is not None), set()).add(int(k))
     for ks in runs.values():
         ks = np.array(sorted(ks))
         cut = np.flatnonzero(np.diff(ks) > 1)
         first = np.r_[ks[0], ks[cut + 1]]
         last = np.r_[ks[cut], ks[-1]]
         ev += [float(s[k]) for k in np.r_[first, last]]
+    n = sl.stop - sl.start
+    for i in {int(k) % n for k in joins.get(p, ())}:
+        for step in (-1, 1):
+            if 0 <= i + step < n:
+                m = network.members[int(sm.member[sl.start + i + step])]
+                if m.kind not in ("ground", "rail"):
+                    grade, radius, _kmh, drive = law_of(m, False)
+                    x = float(s[i]) + step * grade * max(radius, drive)
+                    if 0.0 < x < float(s[-1]):
+                        ev.append(x)
     return np.asarray(sorted(ev), np.float64)
 
 

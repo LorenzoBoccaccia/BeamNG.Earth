@@ -186,7 +186,7 @@ def test_a_ramp_down_beside_a_bridge_leaves_its_surface_before_the_street_the_br
                          _m("ramp", np.array([[240.0, -5.0], [360.0, -5.0]])), _m("street", np.array([[60.0, -1.0], [200.0, -1.0], [360.0, -5.0]])),
                          _m("on", np.array([[360.0, -5.0], [700.0, -60.0]]))])
     sm = samples.sample(net, layers.order(net))
-    samples.grounded(sm, np.zeros(len(sm)))
+    samples.grounded(net, sm, np.zeros(len(sm)))
     name = [{net.members[int(m)].key for m in sm.member[sm.of(p)]} for p in range(len(net.paths))]
     trunk, ramp, street = (next(p for p, n in enumerate(name) if k in n) for k in ("trunk", "ramp", "street"))
 
@@ -198,20 +198,23 @@ def test_a_ramp_down_beside_a_bridge_leaves_its_surface_before_the_street_the_br
     assert one and max(one) < 340, "the ramp has left the trunk's surface where it must be down on the street"
 
 
-def test_a_ramp_s_bridge_drawn_over_the_lane_of_the_street_it_joins_is_over_it_as_far_as_its_own_grade_gets_it_there():
-    # (Nanpu's ramp e48b11a7: its bridge drawn over the lane of the street e56195a3 to 50 m from their join, the street on its
-    # ground: the two could be 6.35 m apart there only with the street dug down)
+def test_a_clearance_a_ramp_cannot_climb_from_its_join_with_the_street_at_its_ground_is_none():
+    # (Nanpu's ramp e48b11a7: its bridge drawn over the lane of the street e56195a3 to 50 m from their join, a clearance only
+    # with the street dug down)
     def m(key, line, kind="ground", level=0.0):
         return Member(key, np.asarray(line, np.float64), kind, "trunk_link", 50, level, 4.0, None, None, lane=4.0)
     net = network.build([m("ramp", _line(0, 0, 350, 0, 35), "deck", 1.0), m("ramp", _line(350, 0, 400, 0, 5)), m("on", _line(400, 0, 700, 0, 40)),
-                         m("street", [[0.0, 40.0], [150.0, 3.0], [392.0, 3.0], [400.0, 0.0]])])
+                         m("street", [[0.0, 40.0], [150.0, 3.0], [370.0, 3.0], [400.0, 0.0]])])
     sm = samples.sample(net, layers.order(net))
+    held = [c for c in sm.volumes if c[-1].upper is not None]
+    lay = held[0][-1]
+    sm.volumes = [c if c[0] == c[2] or c[-1].upper is not None or c[-1].why == "merge" else c[:4] + (lay,) for c in sm.volumes]
 
     def over():
-        return max(float(sm.xy[int(sm.off[p]) + i, 0]) for p, i, _q, _j, lay in sm.crossings + sm.volumes if lay.upper is not None)
-    assert over() > 310, "the two apart by both their grades"
-    samples.grounded(sm, np.zeros(len(sm)))
-    assert 250 < over() < 305, "the street at its ground, by the ramp's alone"
+        return max(float(sm.xy[int(sm.off[p]) + i, 0]) for p, i, _q, _j, x in sm.volumes if x.upper is not None)
+    assert over() > 340
+    samples.grounded(net, sm, np.zeros(len(sm)))
+    assert 300 < over() < 330
 
 
 def test_a_ramp_s_bridge_back_across_the_road_it_left_is_over_it_however_near_they_part():
@@ -226,5 +229,5 @@ def test_a_ramp_s_bridge_back_across_the_road_it_left_is_over_it_however_near_th
         return [c[:4] for c in sm.crossings if c[-1].upper is not None], {c[:4] for c in sm.volumes if c[-1].upper is not None}
     was = crossed()
     assert was[0], "the map has the bridge over the road"
-    samples.grounded(sm, np.zeros(len(sm)))
+    samples.grounded(net, sm, np.zeros(len(sm)))
     assert crossed() == was

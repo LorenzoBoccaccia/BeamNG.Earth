@@ -374,6 +374,8 @@ def lay(network, samples, ground, shore=None, over=None):
     """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4); shore (N,)
     bool: the samples by the sea (region.shore; None: none); over (N,): ground.over_tunnels (None: no
     tunnel)."""
+    from . import samples as _samples
+    _samples.grounded(network, samples, np.asarray(ground, np.float64))     # (what the laws cannot reach, the ground known)
     N = len(samples)
     urban = np.zeros(N, bool)
     grade, R, kmh, drive = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
