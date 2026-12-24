@@ -59,7 +59,12 @@ def _to_portals(net, sm, p, i):
         j = i
         while 0 <= j + step < len(mem) and _in_tube(net.members[int(mem[j + step])]):
             j += step
-        out.append(abs(float(s[j + step] + s[j]) / 2 - float(s[i])) if 0 <= j + step < len(mem) else np.inf)
+        if not 0 <= j + step < len(mem):
+            out.append(np.inf)
+            continue
+        lo, hi = sorted((float(s[j]), float(s[j + step])))
+        mouth = min((float(x) for x in net.paths[p].start if lo - 1e-6 <= x <= hi + 1e-6), key=lambda x: abs(x - float(s[j])))
+        out.append(abs(mouth - float(s[i])))
     return out[0], out[1]
 
 
