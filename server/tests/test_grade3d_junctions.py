@@ -3,7 +3,7 @@ import numpy as np
 
 import linenet
 from gradeshapes import Member, TRAIN_HALF_M
-from grade3d import curves, ground, junctions, laws, layers, network, problem, samples
+from grade3d import curves, ground, junctions, laws, layers, network, plan, problem, samples
 
 
 def _line(x0, y0, x1, y1, step=10.0):
@@ -30,6 +30,7 @@ def _solve(ms, elev=_hills):
     sm = samples.sample(net, lay)
     g = ground.smooth(sm, ground.read(elev, sm))
     pr = problem.pose(net, sm, laws.lay(net, sm, g, None, ground.over_tunnels(net, sm, elev, g)))
+    plan.laws(net, sm, pr)                                  # (as region poses it: the room's couplings after the map's)
     js = junctions.Junctions(net, sm, pr)
     assert js.shape(np.ones(len(sm), bool), lambda _at: True)
     z = js.place()
@@ -114,7 +115,7 @@ def test_a_bridge_far_down_the_road_does_not_change_the_intersection_under_this_
 
 def test_a_street_s_junction_under_a_bridge_is_not_the_bridge_s():
     # (Yan'an: carriageways side by side for km under an elevated road tied every bridge over them)
-    net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("side", _line(2, 0, 2, 300))] + _bridge(0.0, "a"))
+    net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("side", _line(2, 0, 300, 90))] + _bridge(0.0, "a"))
     assert _holds(js, _path(net, "side")) and not _holds(js, _path(net, "side")) & _holds(js, _path(net, "decka"))
     _cleared(net, sm, pr, z)
 
@@ -127,6 +128,15 @@ def test_a_street_over_a_tunnel_is_in_the_tunnel_s_intersection_for_its_segment_
     y = sm.xy[sm.of(p)][:, 1]
     assert abs(y[a]) < 15.0 and abs(y[b]) < 15.0
     _cleared(net, sm, pr, z)
+
+
+def test_the_room_s_couplings_come_after_the_clearances_solved_first():
+    # (plan.laws poses the room's after the problem's own, whose first clearances are counted by place)
+    net, sm, pr, _js, _z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("side", _line(2, 0, 300, 90))] + _bridge(0.0, "a"))
+    pr.couplings.append((_path(net, "street"), 0, _path(net, "side"), 5, "within", 1.0))
+    pr.why.append(("room", (0, 1)))
+    js = junctions.Junctions(net, sm, pr)
+    assert len(js.first) == len(pr.couplings) and js.first.sum() == pr.first.sum() > 0
 
 
 def test_a_road_that_passes_under_itself_and_then_over_is_lifted_once():

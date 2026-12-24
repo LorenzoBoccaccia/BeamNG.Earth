@@ -159,6 +159,7 @@ class Junctions:
         self.alone = {}                     # ({(path, i, j): the height and tangent of a link with a bridge in it, _middles})
         self.shaped = {}                    # ({junction (_key): (its batch, its place in it)})
         self.shut = []                      # ([(path, first, last)] of the links inside a junction)
+        self.first = np.r_[problem.first, np.zeros(len(problem.couplings) - len(problem.first), bool)]      # (plan.laws adds the room's)
         self.both = np.zeros(len(problem.couplings), bool)      # (the "first" clearances that tie: _circles)
         self.known = self.given.copy()      # (the heights the bridges over the roads clear: given, shaped, then placed)
         self.over = np.array([(self._flat(c[0], c[1]), self._flat(c[2], c[3])) for c in problem.couplings], np.int64).reshape(-1, 2)
@@ -184,7 +185,7 @@ class Junctions:
         level = ~held & ~self.deck          # (a road or a railway at its ground)
         firm = held.copy()                  # (the samples a whole junction holds: what is not a segment's)
         self.ties, touch, tied = [], {}, np.zeros(n, bool)
-        for c, wait in zip(self.pr.couplings, self.pr.first & ~self.both):
+        for c, wait in zip(self.pr.couplings, self.first & ~self.both):
             if wait:
                 continue
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
@@ -303,7 +304,7 @@ class Junctions:
                     bridge[n] = ln
                     waits += [(int(self.of[q]), n, -1) for q in (ln.a, ln.b) if int(self.of[q]) not in self.had]
                     n += 1
-        for k in np.flatnonzero(self.pr.first & ~self.both).tolist():
+        for k in np.flatnonzero(self.first & ~self.both).tolist():
             u, v = self.over[k]
             if up[u] not in self.had and node[u] not in self.had:
                 waits.append((int(up[u]), int(node[v]), k))
@@ -355,7 +356,7 @@ class Junctions:
         """(i1 - i0 + 1,): the least height of the samples i0 .. i1 of path p over the roads at their ground under its bridges, as
         those are known; -inf where it has none, and over the roads of the junction inside (its program holds those itself)."""
         if self._over is None:
-            k = np.flatnonzero(self.pr.first & ~self.both)
+            k = np.flatnonzero(self.first & ~self.both)
             k = k[np.argsort(self.over[k, 0], kind="stable")]
             self._over = k, self.over[k, 0]
         k, at = self._over
@@ -469,7 +470,7 @@ class Junctions:
             return next(((c, i - i0) for a, b, i0, i1, c in where.get(p, ())
                          if (i0 <= i <= i1 if whole else a <= i <= b)), None)
         cps, why = [], []
-        for c, w, wait in zip(self.pr.couplings, self.pr.why, self.pr.first & ~self.both):
+        for c, w, wait in zip(self.pr.couplings, self.pr.why, self.first & ~self.both):
             a = at(c[0], c[1], wait)
             b = None if a is None else at(c[2], c[3], wait)
             if b is not None and not (wait and chains[a[0]]["piece"] != chains[b[0]]["piece"]):
