@@ -136,3 +136,22 @@ def test_the_along_window_matches_the_whole_line_bit_for_bit():
         ref = np.stack([np.interp(q, scum, short[:, 0]), np.interp(q, scum, short[:, 1])], axis=1)
         assert np.array_equal(xy, ref)
         assert (mem == 0).all()
+
+
+def test_a_ramp_climbing_out_from_under_a_bridge_is_no_pavement_with_it():
+    # (a street under a viaduct goes on as a ramp beside it, a bridge of the same level after 40 m, the two never joined)
+    ramp = np.array([[200.0, 0.0], [220.0, -5.0], [240.0, -6.0]])
+    net = network.build([_m("viaduct", _line(-20, 0, 600, 0), "deck", 1.0), _m("street", _line(0, 0, 200, 0)), _m("ramp", ramp),
+                         _m("ramp", _line(240, -6, 400, -6), "deck", 1.0)])
+    sm = samples.sample(net, layers.order(net))
+    assert any(lay.upper is not None for *_p, lay in sm.volumes + sm.crossings), "the viaduct clears the street"
+    assert not sm.shared
+
+
+def test_a_ramp_out_from_under_a_bridge_is_one_pavement_with_it_where_it_joins_it():
+    deck = np.array([[-20.0, 0.0], [200.0, 0.0], [400.0, 0.0], [600.0, 0.0]])
+    net = network.build([_m("viaduct", deck, "deck", 1.0), _m("street", _line(0, -30, 200, -30)),
+                         _m("ramp", np.array([[200.0, -30.0], [240.0, -20.0]])),
+                         _m("ramp", np.array([[240.0, -20.0], [320.0, -5.0], [400.0, 0.0]]), "deck", 1.0)])
+    sm = samples.sample(net, layers.order(net))
+    assert sm.shared

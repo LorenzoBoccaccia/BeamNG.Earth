@@ -43,6 +43,8 @@ class Samples:
     crossings: list
     volumes: list = field(default_factory=list)
     shared: list = field(default_factory=list)      # (shared_ground: the roads on the ground that are one pavement)
+    runs: tuple = None      # (shared_ground's, for unstacked: every overlap of two carriageways, its stretch; the stretches that
+                            # run into a join; each sample's level)
 
     def of(self, p):
         """slice of path p's samples in the flat arrays."""
@@ -180,6 +182,7 @@ def sample(network, layers=()):
             if y.upper is None:
                 sm.crossings[k] = (pa, ia, pb, ib, replace(x, upper=None, need=0.0, why=y.why))
     sm.volumes = volumes(network, sm, reach)
+    sm.shared = unstacked(sm)
     return sm
 
 
@@ -258,6 +261,9 @@ def shared_ground(network, sm):
         return []
     stretch = _stretches(sm, pid, a, b)
     into = _merging(sm, a, b, stretch)
+    level = _levels(network, sm)
+    key, at = np.unique(a.astype(np.int64) * len(sm.h) + pid[b], return_index=True)
+    sm.runs = key, stretch[at], set(into), level
     ok = np.isin(stretch, np.fromiter(into, np.int64, len(into))) | (apart < lane[a] + lane[b])
     a, b, stretch = a[ok], b[ok], stretch[ok]
     if not len(a):
@@ -287,13 +293,33 @@ def shared_ground(network, sm):
     # surface whichever of them leads onto a deck (Prague's trunk a9b6b6ce off its bridge into 1450a42c). A ramp climbing out from under the street beside it cannot also be held to the street's
     # height: #691's rows held Vienna's ramp to within 0.1 m of a street it passes 3.95 m under, no answer, #708)
     foot = np.where(t > 0.5, np.minimum(j + 1, sm.off[pid[b] + 1] - 1), j)
-    level = _levels(network, sm)
     road = np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
     merging = np.isin(stretch, np.fromiter(into, np.int64, len(into))) & road[a] & road[foot] & (level[a] >= 0) & (level[foot] >= 0)
     ok = open_[foot] & ((level[a] == level[foot]) | merging)
     return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[y]), int(jj - sm.off[pid[y]]), float(tt), float(dd), int(c))
             for x, y, jj, tt, dd, c in zip(a[ok].tolist(), b[ok].tolist(), j[ok].tolist(), t[ok].tolist(),
                                            d[ok].tolist(), stretch[ok].tolist())]
+
+
+def unstacked(sm):
+    """sm.shared less the pairs on a structure or its approach (_levels) on a stretch where one of the two roads clears the
+    other (sm.crossings, sm.volumes), but where the stretch runs into a join of the two: a stretch holds one order (volumes).
+    Nanpu's ramp 3aaaea6f climbs out from under trunk 87d1cec7: its first metres past the clearance were held to the deck's
+    surface, 6.35 m up in 8 m of road, and the junction stood 3 km up on grades of 5 to do it."""
+    if sm.runs is None:
+        return sm.shared
+    key, stretch, into, level = sm.runs
+    over = set()
+    for pa, ia, pb, ib, lay in sm.crossings + sm.volumes:
+        if lay.upper is None or pa == pb:
+            continue
+        for p, i, q in ((pa, ia, pb), (pb, ib, pa)):
+            k = (int(sm.off[p]) + int(i)) * len(sm.h) + q
+            at = int(np.searchsorted(key, k))
+            if at < len(key) and int(key[at]) == k:
+                over.add(int(stretch[at]))
+    over -= into
+    return [x for x in sm.shared if x[6] not in over or level[int(sm.off[x[0]]) + x[1]] == 0]
 
 
 def approaches(network, sm):

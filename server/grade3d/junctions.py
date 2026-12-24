@@ -704,8 +704,8 @@ class Junctions:
         return node - nj if node >= nj else None
 
     def _short(self, b, n):
-        """[link] with a bridge in it whose half at the junction at place n of the batch b does not meet its middle under what is
-        asked of it on the way (step 2 has no answer, and names it)."""
+        """[link] whose half at the junction at place n of the batch b does not meet its middle under what is asked of it on
+        the way: the heaviest of those step 2 names where it has no answer. Asked of a junction with a bridge at a link."""
         prog, (x, links, d) = b.progs[n], b.shapes[n]
         decks = [ln for c in prog.chains for ln in b.chains[c]["ends"] if ln is not None and ln.deck]
         if x is None or links or not decks:
@@ -714,7 +714,7 @@ class Junctions:
         r, _x, _gone = self._fit(prog, b.chains, b.coffs[n], b.joins[n], self._core(prog, b.chains, b.coffs[n]), x)
         if r.status == "Optimal":
             return []
-        named = [ln for g in _why(r) if g[0] == "middle" for ln in [b.chains[g[1]]["ends"][g[3]]] if ln.deck][:1] or decks
+        named = [b.chains[g[1]]["ends"][g[3]] for g in _why(r) if g[0] == "middle"][:1]
         for ln in named:
             ln.why = "does not meet its middle"
         return named

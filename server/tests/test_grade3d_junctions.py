@@ -1,4 +1,6 @@
 """grade3d.junctions: which stretch of each road an intersection holds, and the heights where it hands a road over (#791)."""
+from types import SimpleNamespace
+
 import numpy as np
 
 import linenet
@@ -155,3 +157,18 @@ def test_a_road_that_passes_under_itself_and_then_over_is_lifted_once():
     assert off.any() and not off[far].any()
     _net, _sm, _pr, _js, z = _solve(ms)
     _cleared(net, sm, pr, z)
+
+
+def test_a_junction_takes_in_the_link_that_does_not_meet_its_middle_alone(monkeypatch):
+    # (Dallas: one street with no room took all 47 bridge links of its junction in with it)
+    street, bridge = (junctions.Link(0, 0, 9, 5, 0, 1) for _ in range(2))
+    bridge.deck = True
+    js = junctions.Junctions.__new__(junctions.Junctions)
+    prog = SimpleNamespace(chains=[0, 1])
+    batch = SimpleNamespace(progs=[prog], shapes=[(np.zeros(1), [], {})], coffs=[{}], joins=[None],
+                            chains=[dict(ends=(None, street)), dict(ends=(bridge, None))])
+    monkeypatch.setattr(js, "_middles", lambda _links: None, raising=False)
+    monkeypatch.setattr(js, "_core", lambda *_a: None, raising=False)
+    result = SimpleNamespace(status="Infeasible", ray=np.array([2.0, 1.0]), groups=[("middle", 0, "tangent", 1), ("clear", 3)])
+    monkeypatch.setattr(js, "_fit", lambda *_a: (result, None, []), raising=False)
+    assert js._short(batch, 0) == [street]
