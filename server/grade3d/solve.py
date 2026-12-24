@@ -527,7 +527,8 @@ def _tubes(c):
 def _lifts(chains, couplings, ab, at_tau, off):
     """[(flat samples (k,), the most height of each (k,))], one group a price in the first solve, where a tunnel has no room at
     its entrances' height:
-    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,));
+    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,)), or as
+      high as the tunnel at its own most needs them (the heightmap may read the tunnel's cutting under the line too);
     - under the ground over it (the chain's "most", laws.under_ground): the tunnel's own stretch, at most that.
     So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left."""
     tubes = [_tubes(c) for c in chains]
@@ -536,10 +537,12 @@ def _lifts(chains, couplings, ab, at_tau, off):
         j = c[3] % len(chains[c[2]]["t"])
         if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])] and chains[c[2]]["tube"][j]:
             top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
-            if at_tau[ab[k, 0]] - float(c[5]) < top:
-                over.setdefault((c[0], c[2]), set()).add(int(ab[k, 0]))
-    out = [np.array(sorted(v), np.int64) for _k, v in sorted(over.items())]
-    out = [(v, at_tau[v] + _curves.FIT_TOL_M) for v in out]
+            most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
+            z = max(at_tau[u] + _curves.FIT_TOL_M, most + float(c[5]) if np.isfinite(most) else -np.inf)
+            if z - float(c[5]) < top:
+                lines = over.setdefault((c[0], c[2]), {})
+                lines[u] = max(z, lines.get(u, -np.inf))
+    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(over.items())]
     for p, c in enumerate(chains):
         most = np.asarray(c["most"], np.float64)
         for a, b, top in tubes[p]:
