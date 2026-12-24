@@ -167,3 +167,14 @@ def test_a_ramp_that_crosses_under_a_bridge_and_joins_it_further_on_is_one_pavem
     x = [float(sm.xy[int(sm.off[a]) + i, 0]) for a, i, *_c in sm.shared]
     assert any(c[-1].upper is not None for c in sm.crossings), "the trunk clears the ramp where they cross"
     assert x and min(x) > 100 and max(x) > 280, "one pavement near the join, not where the ramp is still under it"
+
+
+def test_a_track_that_leaves_a_line_on_a_bridge_and_merges_into_it_further_on_is_held_over_it_by_no_crossing():
+    # (the M1's tracks 788 and 789: a bridge 4 m long whose end lies on the other track's line, the two merging 233 m on)
+    net = network.build([_m("line", _line(0, 0, 360, 0, 60), "rail"), _m("side", _line(123, 0, 127, 0.02, 60), "rail_deck", 1.0),
+                         _m("side", _line(127, 0.02, 360, 0, 60), "rail"), _m("on", _line(360, 0, 560, 4, 60), "rail")])
+    net.open_ends = {}      # (the map goes on past their ends)
+    sm = samples.sample(net, layers.order(net))
+    at = {(c[0], c[1], c[2], c[3]) for c in sm.volumes if c[-1].why == "merge"}
+    assert any(c[:4] in at for c in sm.crossings), "a crossing where the one merges into the other"
+    assert all(c[-1].upper is None for c in sm.crossings)
