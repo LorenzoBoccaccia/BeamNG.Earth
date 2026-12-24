@@ -8,7 +8,7 @@ and the clearances), every coupling a constraint.
   carriageway (the lower's samples within the upper's half width and CLEAR_PAD_M of the crossing, across the angle they
   cross at) and the upper over the lower's (over). A road crossing over itself (a car park's helix, #226) is held over
   its other pass where they stand over each other, never over a stretch of itself just before or after the crossing.
-  A road on the ground under it (not a structure's approach: samples.approaches) keeps its ground there: its chain's
+  A road at its ground under it (one nothing holds off it: off_ground) keeps its ground there: its chain's
   "road" samples, held by solve's "under" rows (AGENTS.md 3: it is not dug under its ground to make room for another
   structure; the upper's approaches rise from their landings instead, AGENTS.md 5; the coordinator, #716).
 - Where the volumes of two paths at two levels intersect (samples.volumes, #155): the upper over the lower by its need
@@ -26,10 +26,10 @@ Each chain carries its height's curve (curves.Curve, from curves.knots_of) and t
 fit its terrain (curves.fit): what the solve is made of; and ref, what a height that costs no earthwork is measured from
 (reference, #941)."""
 from dataclasses import dataclass, field
+import heapq
 
 import numpy as np
 
-import gradeshapes as _gsh
 import grading as _grading
 
 from . import curves as _curves, landings as _landings, surfaces as _surfaces
@@ -43,21 +43,19 @@ JUNCTION_GRADE = 0.04       # the lean of a junction's ground between two of its
                             # neighbour's ground across the strip between their lanes)
 MERGE_DEG = 30.0          # a join whose end meets the other's line this near straight on is one road going on
 
-_DECKS = frozenset(_gsh.STRUCTURES) - {"tunnel"}
-
 
 @dataclass
 class Problem:
     """chains: [dict] one per path (laws.chain, and curve, tau, ref, ground, starts, mouths); couplings: [(chain a, sample i, chain b,
     sample j, kind, value)], kind "eq" (z_a = z_b), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
-    value times b's: a road going on into another) or "over" (a bridge over a road at its ground: the road is held to its ground's
-    curve there, the chain's "hold", and the bridge over that by value, the chain's "floor"; each alone); why: [(what, index)] one per coupling: ("join", k) of
+    value times b's: a road going on into another); off: (N,) bool, the samples held off their ground (off_ground); why: [(what, index)] one per coupling: ("join", k) of
     samples.joins, ("clear", k) of samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b;
     names: one per path, what it is made of (a contradiction is named by them)."""
     chains: list
     couplings: list = field(default_factory=list)
     why: list = field(default_factory=list)
     names: list = field(default_factory=list)
+    off: np.ndarray = None
 
     def summary(self):
         kinds = {}
@@ -233,7 +231,7 @@ def shape(chains):
 def part(ch, i0, i1):
     """The chain of samples i0..i1 of chain ch alone, its arc lengths from its own first sample (shape makes its curve)."""
     s = np.asarray(ch["s"], np.float64)
-    out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "v", "kmh", "lo", "most", "tube", "land", "way", "ground", "floor", "hold",
+    out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "v", "kmh", "lo", "most", "tube", "land", "way", "ground",
                                                            "road", "beside", "lane", "tilt", "bank0", "leans", "ease")
            and v is not None}
     out.update(s=s[i0:i1 + 1] - s[i0], ds=ch["ds"][i0:i1], glim=ch["glim"][i0:i1], step=ch["step"],
@@ -241,6 +239,91 @@ def part(ch, i0, i1):
     for k in ("starts", "mouths", "events", "must"):
         v = np.asarray(ch[k], np.float64)
         out[k] = v[(v >= s[i0]) & (v <= s[i1])] - s[i0]
+    return out
+
+
+def _need(D, g, R):
+    """m of climb (grade x length) a road takes to change its height by D (m), level to level, on its vertical curves."""
+    if D <= 0:
+        return 0.0
+    return D + g * g * R if D >= g * g * R else 2.0 * g * float(np.sqrt(D * R))
+
+
+def off_ground(network, samples, chains, couplings):
+    """(N,) bool: the samples but tunnels' that are held off their ground (a bridge's off its landing line): up from the least
+    height a clearance leaves each upper, down from the most it and the ground over it leave each tunnel, and at a bridge's
+    height where the map joins a road to its span; from there along the roads and through the map's joins, until a road at its
+    grade has come back to its ground on its vertical curves. So it is read off the crossings and the slopes, never off how
+    far the road runs to its next join or bridge."""
+    off, n = np.asarray(samples.off, np.int64), len(samples)
+    line = np.concatenate([np.asarray(c["t"] if c["line"] is None else np.where(c["ground"], c["t"], c["line"]), np.float64)
+                           for c in chains])
+    s = np.concatenate([np.asarray(c["s"], np.float64) for c in chains])
+    most = np.concatenate([np.asarray(c["most"], np.float64) for c in chains])
+    ground = np.concatenate([np.asarray(c["ground"], bool) for c in chains])
+    tube = np.concatenate([np.asarray(c["tube"], bool) for c in chains])
+
+    def per(c, v):                          # (a segment's value as one a sample, the segment after it)
+        v = np.asarray(v, np.float64)
+        return np.r_[v, np.repeat(v[-1:] if len(v) else 0.0, max(0, len(c["t"]) - len(v)))][:len(c["t"])]
+    g = np.concatenate([per(c, c["glim"]) for c in chains])
+    g[g <= 0] = max(float(g.max(initial=0.0)), 0.01)
+    R = np.concatenate([np.maximum(np.asarray(c["R"], np.float64), np.asarray(c["drive"], np.float64)) for c in chains])
+    pid = np.repeat(np.arange(len(chains)), np.diff(off))
+
+    def flat(p, i):
+        return int(off[p]) + int(i) % int(off[p + 1] - off[p])
+    joins, ges, spans = {}, [], []
+    for c in couplings:
+        a, b = flat(c[0], c[1]), flat(c[2], c[3])
+        if c[4] == "eq":
+            joins.setdefault(a, []).append(b)
+            joins.setdefault(b, []).append(a)
+            for u, w in ((a, b), (b, a)):   # (u in its bridge's span: its neighbours on its path are the bridge's too)
+                if not ground[u] and not tube[u] and ground[w] and off[pid[u]] < u < off[pid[u] + 1] - 1 and not ground[u - 1:u + 2].any():
+                    spans.append((w, float(line[u])))
+        elif c[4] == "ge":
+            ges.append((a, b, float(c[5])))
+    out = np.zeros(n, bool)
+    for sign in (1.0, -1.0):
+        best, heap, over = np.full(n, -np.inf), [], {}
+
+        def push(v, H, U):                  # (H: its height where it is held, U: the climb since; both up along sign)
+            if H - U > best[v] + 0.01:
+                best[v] = H - U
+                heapq.heappush(heap, (-(H - U), v, H, U))
+        for w, z in spans:
+            push(w, sign * z, 0.0)
+        for u, lo, need in ges:
+            if sign > 0:
+                if tube[lo] and not tube[u]:
+                    continue                # (the tunnel gives way)
+                push(u, line[lo] + need, 0.0)
+                over.setdefault(lo, []).append((u, need))
+            elif tube[lo]:
+                push(lo, -(line[u] - need), 0.0)
+                if tube[u]:
+                    over.setdefault(u, []).append((lo, need))
+        if sign < 0:                        # (a tunnel under the ground over it)
+            for v in np.flatnonzero(tube & np.isfinite(most)).tolist():
+                push(v, -most[v], 0.0)
+        while heap:
+            h, v, H, U = heapq.heappop(heap)
+            if -h < best[v] - 1e-9:
+                continue
+            if not tube[v]:
+                if U >= _need(H - sign * line[v], g[v], R[v]):
+                    continue                # (it is back on its ground)
+                out[v] = True
+            for u, need in over.get(v, ()):
+                push(u, H - U + need, 0.0)
+            for w in joins.get(v, ()):
+                push(w, H, U)
+            p = pid[v]
+            if v + 1 < off[p + 1]:
+                push(v + 1, H, U + g[v] * (s[v + 1] - s[v]))
+            if v > off[p]:
+                push(v - 1, H, U + g[v - 1] * (s[v] - s[v - 1]))
     return out
 
 
@@ -255,8 +338,6 @@ def pose(network, samples, laws, lines=None):
     chains = []
     ground = np.array([m.kind in ("ground", "rail") for m in network.members])
     road = np.array([m.kind == "ground" for m in network.members])
-    from . import samples as _samples
-    approach = _samples.approaches(network, samples)
     tied = {p for j in samples.joins for p in (j[0], j[2])}
     for p in range(len(network.paths)):
         ch = laws.chain(samples, p)
@@ -265,9 +346,6 @@ def pose(network, samples, laws, lines=None):
             ch["R"] = np.zeros(len(ch["t"]))
             ch["drive"] = np.zeros(len(ch["t"]))
         ch["ground"] = ground[samples.member[samples.of(p)]]
-        # (a road on the ground, not on a structure's approach: under another's clearance it keeps its ground, solve's
-        # "under" rows, #716)
-        ch["road"] = road[samples.member[samples.of(p)]] & ~approach[samples.of(p)]
         ch["starts"] = np.asarray(network.paths[p].start[1:], np.float64)
         # (a tunnel the map joins to nothing: both its ends are entrances, no approach in its path to read them from)
         ends = network.open_ends.get(p, ())
@@ -318,9 +396,7 @@ def pose(network, samples, laws, lines=None):
         (pu, iu), (pl, il) = ((pa, ia), (pb, ib)) if lay.upper == "a" else ((pb, ib), (pa, ia))
         clear(pu, iu, pl, il, float(lay.need), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     for (pu, iu, pl, il), (need, why) in clears.items():
-        # (a bridge over a road at its ground: the road's height is known, so the two are not solved together, "over")
-        deck = network.members[int(samples.member[samples.of(pu)][iu])].kind in _DECKS
-        add((pu, iu, pl, il, "over" if deck and chains[pl]["road"][il] else "ge", need), why)
+        add((pu, iu, pl, il, "ge", need), why)
     held = set()
     for pu, iu, pl, il in set(clears) | beside:
         held.update(((pu, iu, pl), (pl, il, pu)))
@@ -333,14 +409,11 @@ def pose(network, samples, laws, lines=None):
     for p, ch in enumerate(chains):
         ch["events"] = _curves._events(network, samples, p)
         ch["line"] = reference(network, samples, p, ch, lines)
+    pr.off = off_ground(network, samples, chains, pr.couplings)
+    for p, ch in enumerate(chains):
+        # (a road at its ground: under another's clearance it keeps it, solve's "under" rows, #716)
+        ch["road"] = road[samples.member[samples.of(p)]] & ~pr.off[samples.of(p)]
     shape(chains)
-    for c in pr.couplings:
-        if c[4] == "over":
-            up, low = chains[c[0]], chains[c[2]]
-            z = float((_curves.basis(low["curve"], [low["s"][c[3]]]) @ low["tau"])[0])
-            low.setdefault("hold", np.full(len(low["t"]), np.nan))[c[3]] = z
-            floor = up.setdefault("floor", np.full(len(up["t"]), -np.inf))
-            floor[c[1]] = max(floor[c[1]], z + _curves.FIT_TOL_M + c[5])
     return pr
 
 

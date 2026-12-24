@@ -16,10 +16,15 @@ this step the road the road midpoint and it's tangent is the hard constraint, fo
 the conneting road midpoint and tangent allow to have a hard contour where effect at distance ends".
 
 - A junction is every road tied by a coupling of the problem (a join, a clearance, one pavement, the room of a wall), each
-  until it touches the ground: its decks and tunnels whole, and its road on the ground as far as a clearance holds it off its
-  ground, by its class's grade and vertical curve (_off_ground), and on to where its shape has it back on its ground, height
-  and tangent (_touch). On each road it is a core, a stretch of its samples.
-- A bridge over a road at its ground does not tie the two (problem's "over"), and a bridge nothing ties is a link's.
+  until it touches the ground: its tunnels whole, its bridges where they are tied, and its road on the ground as far as it is
+  held off its ground (problem.off_ground), and on to where its shape has it back on its ground, height and tangent (_touch).
+  On each road it is a core, a stretch of its samples. A bridge nothing ties is a link's.
+- A road at its ground under a bridge or over a tunnel is in the junction for its segment there alone, the samples the
+  clearance holds. The user, 2026-12-24: "if a road is ground level, only road segment under the bridge or over a tunnel are
+  part of the intersection". Its height is solved with the bridge or the tunnel, their clearance hard; the rest of the road is
+  its links, never the junction's, however near the next one is: a link at a segment is cut (_cut) and held there from step 1
+  on. Two nearer than a piece of a curve (KNOT_M) are one. The segment is no part of the piece step 2 moves: it stays at its
+  ground, and the bridge moves over it.
 - A link is the road between two cores, on the ground or a bridge. It is cut at its middle, where its height and its tangent
   are its own terrain's (its terrain's curve, fitted to the link alone), or, with a bridge in it, those it has solved alone:
   nothing on one side of it reaches the other. One too
@@ -35,7 +40,6 @@ the conneting road midpoint and tangent allow to have a hard contour where effec
   end). The earth the junction's move and the half links move and their g are weighed. No entrance goes further off its
   height than step 1 left it (invariant 1); where a middle forces one, it is said (self.log "entrance")."""
 from concurrent.futures import ThreadPoolExecutor
-import heapq
 import time
 
 import numpy as np
@@ -57,6 +61,7 @@ class Link:
 
     def __init__(self, path, i, j, k, a, b):
         self.path, self.i, self.j, self.k, self.a, self.b, self.at, self.deck = path, i, j, k, a, b, None, False
+        self.held = False                                       # (step 1 holds its middle: one at a segment)
         self.why = "not back on its ground by the middle"       # (where it is inside a junction)
 
 
@@ -66,13 +71,6 @@ class _Program:
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
-
-
-def _need(D, g, R):
-    """m of climb (grade x length) a road takes to change its height by D (m), level to level, on its vertical curves."""
-    if D <= 0:
-        return 0.0
-    return D + g * g * R if D >= g * g * R else 2.0 * g * float(np.sqrt(D * R))
 
 
 def _length(D, q0, q1, g, R):
@@ -107,6 +105,19 @@ def _middle(s, i, j):
     """The sample nearest the middle of i .. j."""
     d = np.abs(s[i:j + 1] - 0.5 * (s[i] + s[j]))
     return int(np.flatnonzero(d <= d.min() + 0.01)[0]) + i      # (the first of two as near)
+
+
+def _cut(s, i, j, a, b):
+    """The sample a link i .. j is cut at: its middle; one at a segment (a: at i; b: at j) no nearer than HALF_M to the junction
+    at its other end, up to the segment itself."""
+    k = _middle(s, i, j)
+    if a != b:
+        far = np.flatnonzero((s[j] - s[i:j + 1] if a else s[i:j + 1] - s[i]) >= HALF_M) + i
+        if a:
+            k = min(k, int(far[-1])) if len(far) else i
+        else:
+            k = max(k, int(far[0])) if len(far) else j
+    return k
 
 
 def _halves(s, i, j):
@@ -152,92 +163,29 @@ class Junctions:
     def _flat(self, p, i):
         return int(self.off[p]) + int(i) % int(self.off[p + 1] - self.off[p])
 
-    def _off_ground(self, ties, tube):
-        """(N,) bool: the samples but tunnels' a clearance holds off their ground, a bridge's off its landing line: up from each
-        upper's least height, or down from each tunnel's most (under what crosses it and under its ground), along the roads and through the map's joins, until a road at
-        its grade has come back to it on its vertical curves."""
-        ch, n = self.pr.chains, len(self.sm)
-        t = np.concatenate([np.maximum(np.asarray(c["t"] if c["line"] is None else np.where(c["ground"], c["t"], c["line"]), np.float64),
-                                       c.get("floor", -np.inf)) for c in ch])
-        s = np.concatenate([np.asarray(c["s"], np.float64) for c in ch])
-        most = np.concatenate([np.asarray(c["most"], np.float64) for c in ch])
-
-        def per(c, v):                      # (a segment's value as one a sample, the segment after it)
-            v = np.asarray(v, np.float64)
-            return np.r_[v, np.repeat(v[-1:] if len(v) else 0.0, max(0, len(c["t"]) - len(v)))][:len(c["t"])]
-        g = np.concatenate([per(c, c["glim"]) for c in ch])
-        g[g <= 0] = max(float(g.max(initial=0.0)), 0.01)
-        R = np.concatenate([np.maximum(np.asarray(c["R"], np.float64), np.asarray(c["drive"], np.float64)) for c in ch])
-        pid = np.repeat(np.arange(len(ch)), np.diff(self.off))
-        joins, ges = {}, []
-        for a, b, kind, v in ties:
-            if kind == "eq":
-                joins.setdefault(a, []).append(b)
-                joins.setdefault(b, []).append(a)
-            elif kind == "ge":
-                ges.append((a, b, v))
-        out = np.zeros(n, bool)
-        for sign in (1.0, -1.0):
-            best, heap, over = np.full(n, -np.inf), [], {}
-
-            def push(v, H, U):              # (H: its height where it is held, U: the climb since; both up along sign)
-                if H - U > best[v] + 0.01:
-                    best[v] = H - U
-                    heapq.heappush(heap, (-(H - U), v, H, U))
-            for u, lo, need in ges:
-                if sign > 0:
-                    if tube[lo] and not tube[u]:
-                        continue            # (the tunnel gives way)
-                    push(u, t[lo] + need, 0.0)
-                    over.setdefault(lo, []).append((u, need))
-                elif tube[lo]:
-                    push(lo, -(t[u] - need), 0.0)
-                    if tube[u]:
-                        over.setdefault(u, []).append((lo, need))
-            if sign < 0:                    # (a tunnel under the ground over it)
-                for v in np.flatnonzero(tube & np.isfinite(most)).tolist():
-                    push(v, -most[v], 0.0)
-            while heap:
-                h, v, H, U = heapq.heappop(heap)
-                if -h < best[v] - 1e-9:
-                    continue
-                if not tube[v]:
-                    if U >= _need(H - sign * t[v], g[v], R[v]):
-                        continue            # (it is back on its ground)
-                    out[v] = True
-                for u, need in over.get(v, ()):
-                    push(u, H - U + need, 0.0)
-                for w in joins.get(v, ()):
-                    push(w, H, U)
-                p = pid[v]
-                if v + 1 < self.off[p + 1]:
-                    push(v + 1, H, U + g[v] * (s[v + 1] - s[v]))
-                if v > self.off[p]:
-                    push(v - 1, H, U + g[v - 1] * (s[v] - s[v - 1]))
-        return out
-
     def _cores(self):
         """self.cores [(path, first, last)], self.of (their junctions), self.of_path {path: ([core], [Link])}, in order along
         it."""
         n, off = len(self.sm), self.off
         pid = np.repeat(np.arange(len(off) - 1), np.diff(off))
-        ties = []
-        for c in self.pr.couplings:
-            if c[4] == "over":
-                continue
-            a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
-            ties.append((a, b, c[4], float(c[5])))
-            if len(c) > 6 and c[6] > 0:     # (a foot between two samples is on both)
-                ties.append((a, min(b + 1, int(off[c[2] + 1]) - 1), c[4], float(c[5])))
         kind = np.array([m.kind for m in self.net.members], dtype=object)[self.sm.member]
         tube = kind == "tunnel"
         self.deck = np.isin(kind, _gsh.STRUCTURES) & ~tube
-        tied, touch = np.zeros(n, bool), {}
-        for a, b, _k, _v in ties:
-            tied[a] = tied[b] = True
-            touch.setdefault(a, set()).add(int(pid[b]))
-            touch.setdefault(b, set()).add(int(pid[a]))
-        held = tube | self._off_ground(ties, tube)
+        held = tube | self.pr.off
+        level = ~held & ~self.deck          # (a road or a railway at its ground)
+        firm = held.copy()                  # (the samples a whole junction holds: what is not a segment's)
+        self.ties, touch, tied = [], {}, np.zeros(n, bool)
+        for c in self.pr.couplings:
+            a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
+            at = [(a, b)]
+            if len(c) > 6 and c[6] > 0:     # (a foot between two samples is on both)
+                at.append((a, min(b + 1, int(off[c[2] + 1]) - 1)))
+            for a, b in at:
+                self.ties.append((a, b))
+                for v, w in ((a, b), (b, a)):
+                    tied[v] = True
+                    firm[v] |= c[4] != "ge" or not level[v]
+                    touch.setdefault(v, set()).add(int(pid[w]))
         step = np.zeros(n, bool)            # (step[v]: v and the next sample of its path are in one core)
         step[:-1] = held[:-1] | held[1:]    # (a tunnel ends on a sample of the ground)
         for v, others in touch.items():
@@ -246,8 +194,7 @@ class Junctions:
         step[off[1:] - 1] = False
         inside = tied | step
         inside[1:] |= step[:-1]
-        self.ties = [(a, b) for a, b, _k, _v in ties]
-        self.runs = []                      # ([[first, last]] of each path's cores)
+        self.runs = []                      # ([[first, last, whether it is a segment]] of each path's cores)
         for p in range(len(off) - 1):
             o, s = int(off[p]), self.sm.s[self.sm.of(p)]
             runs = []
@@ -258,26 +205,42 @@ class Junctions:
                     runs.append([i, i])
             mine = []
             for a, b in runs:
-                a, b = _pieces(s, a, b)
-                if mine and (a <= mine[-1][1] or min(_halves(s, mine[-1][1], a)) < HALF_M):
-                    mine[-1] = list(_pieces(s, mine[-1][0], max(b, mine[-1][1])))
+                seg = not firm[o + a:o + b + 1].any()
+                if not seg:
+                    a, b = _pieces(s, a, b)
+                elif s[a] < KNOT_M or s[-1] - s[b] < KNOT_M:    # (no piece of a road is left past it)
+                    a, b = 0 if s[a] < KNOT_M else a, len(s) - 1 if s[-1] - s[b] < KNOT_M else b
+                if mine and self._one(o, s, mine[-1], a, seg):
+                    a, b, seg = mine[-1][0], max(b, mine[-1][1]), seg and mine[-1][2]
+                    mine[-1] = [a, b, seg] if seg else [*_pieces(s, a, b), seg]
                 else:
-                    mine.append([a, b])
+                    mine.append([a, b, seg])
             self.runs.append(mine)
         self._group()
+
+    def _one(self, o, s, last, a, seg):
+        """Whether the core last ([first, last, segment]) of a path (its samples from o, at s) and the next, from its sample a,
+        are one: no room for a link between them."""
+        i = last[1]
+        if a <= i:
+            return True
+        if (seg or last[2]) and not self.deck[o + i:o + a + 1].any():
+            return s[a] - s[i] < KNOT_M
+        return min(_halves(s, i, a)) < HALF_M
 
     def _group(self):
         """self.cores, self.of and self.of_path of self.runs."""
         n, off, ties = len(self.sm), self.off, self.ties
-        self.cores, self.of_path, core_of = [], {}, np.full(n, -1, np.int64)
+        self.cores, self.seg, self.of_path, core_of = [], [], {}, np.full(n, -1, np.int64)
         for p, mine in enumerate(self.runs):
             o, s = int(off[p]), self.sm.s[self.sm.of(p)]
             ids = list(range(len(self.cores), len(self.cores) + len(mine)))
-            for q, (a, b) in zip(ids, mine):
+            for q, (a, b, seg) in zip(ids, mine):
                 core_of[o + a:o + b + 1] = q
                 self.cores.append((p, a, b))
+                self.seg.append(seg)
             links = []
-            for (q, (_a, i)), (r, (j, _b)) in zip(zip(ids, mine), zip(ids[1:], mine[1:])):
+            for (q, (_a, i, _s)), (r, (j, _b, _t)) in zip(zip(ids, mine), zip(ids[1:], mine[1:])):
                 links.append(self._link(p, s, i, j, q, r))
             self.of_path[p] = (ids, links)
         m = len(self.cores)
@@ -289,14 +252,17 @@ class Junctions:
 
     def _link(self, p, s, i, j, a, b):
         """The Link between samples i and j of path p (s): cut at its middle, or where the heights given on it begin."""
+        deck = bool(self.deck[self.sm.of(p)][i:j + 1].any())
+        held = (self.seg[a] or self.seg[b]) and not deck
+        cut = _cut(s, i, j, self.seg[a], self.seg[b]) if held else _middle(s, i, j)
         z = self.given[self.sm.of(p)][i:j + 1]
         on = np.flatnonzero(np.isfinite(z))
         ahead = len(on) > 0 and not np.isfinite(z[0])       # (the solved junction is the one at j)
         k = int(on[0] if ahead else on[-1]) if len(on) else -1
-        # (heights that begin at the middle were cut there: it is found as it was then)
-        if not len(on) or len(on) == len(z) or i + k == _middle(s, i, j):
-            ln = Link(p, i, j, _middle(s, i, j), a, b)
-            ln.deck = bool(self.deck[self.sm.of(p)][i:j + 1].any())
+        # (heights that begin at the cut were cut there: it is found as it was then)
+        if not len(on) or len(on) == len(z) or i + k == cut:
+            ln = Link(p, i, j, cut, a, b)
+            ln.deck, ln.held = deck, held
             return ln
         n = int(np.clip(k + (1 if ahead else -1), on[0], on[-1]))
         ln = Link(p, i, j, i + k, a, b)
@@ -388,9 +354,10 @@ class Junctions:
                 s = ch["s"]                 # (each half is two pieces of its curve at least: an event near their ends is there)
                 more = ([0.5 * s[core[0]], s[core[0]]] if a else []) + ([s[core[1]], 0.5 * (s[core[1]] + s[-1])] if b else [])
                 ev = np.asarray(ch["events"], np.float64)
+                more = more if not self.seg[q] else []      # (a segment's curve is its road's own)
                 if more:
                     ev = ev[np.abs(ev[:, None] - np.array(more)).min(axis=1) >= KNOT_M]
-                ch.update(cut=(a is not None, b is not None), piece=n, path=p, first=i0, core=core, ends=(a, b), name=self.pr.names[p],
+                ch.update(cut=(a is not None, b is not None), segment=self.seg[q], piece=n, path=p, first=i0, core=core, ends=(a, b), name=self.pr.names[p],
                           events=np.sort(np.r_[ev, more]))
                 where.setdefault(p, []).append((*self.cores[q][1:], i0, len(chains)))
                 chains.append(ch)
@@ -400,8 +367,6 @@ class Junctions:
             return next(((c, i - i0) for a, b, i0, c in where.get(p, ()) if a <= i <= b), None)
         cps, why = [], []
         for c, w in zip(self.pr.couplings, self.pr.why):
-            if c[4] == "over":
-                continue
             a = at(c[0], c[1])
             b = None if a is None else at(c[2], c[3])
             if b is not None:
@@ -430,6 +395,7 @@ class Junctions:
             if len(on):
                 d = np.gradient(ch["xy"], axis=0)[on]
                 X[coff[c] + ch["curve"].n_control + np.arange(len(on))] = np.c_[-d[:, 1], d[:, 0]] / np.hypot(*d.T)[:, None]
+        X[~core] = 0.0
         return X / reach
 
     @staticmethod
@@ -441,10 +407,13 @@ class Junctions:
         return out
 
     def _core(self, prog, chains, coff):
-        """(prog.n,) bool: the control heights the cores are drawn by, and the cross slopes."""
+        """(prog.n,) bool: the control heights the cores are drawn by, and their cross slopes; a segment's are not among them."""
         core = self._sloped(prog, chains, coff)
         for c in prog.chains:
             ch = chains[c]
+            if ch["segment"]:
+                core[coff[c]:coff[c] + _solve.width(ch)] = False
+                continue
             s = np.asarray(ch["s"][ch["core"][0]:ch["core"][1] + 1])
             s = np.unique(np.r_[s, 0.5 * (s[1:] + s[:-1])])
             core[coff[c] + np.unique(sp.csr_matrix(_curves.basis(ch["curve"], s)).indices)] = True
@@ -460,7 +429,7 @@ class Junctions:
         up &= np.abs(np.asarray(_curves.basis(ch["curve"], ch["s"], 1) @ off).ravel()) * KNOT_M <= _curves.FIT_TOL_M
         core, shut = list(ch["core"]), []
         for end, ln in enumerate(ch["ends"]):
-            if ln is None:
+            if ln is None or ln.held:
                 continue
             i = core[end]
             if ln.deck:
@@ -495,7 +464,9 @@ class Junctions:
         """(Result, x, [entrance columns let go]): step 2, from the shape x1. move: the junction may move (False: what its
         move gains is measured against)."""
         n, ncol = prog.n, len(prog.cols)
-        T = np.c_[(core & ~self._sloped(prog, chains, coff)).astype(np.float64), self._rigid(prog, chains, coff, joins, core)] if move else np.zeros((n, 0))
+        heights = core & ~self._sloped(prog, chains, coff)
+        move = move and heights.any()                   # (segments alone: nothing to move)
+        T = np.c_[heights.astype(np.float64), self._rigid(prog, chains, coff, joins, core)] if move else np.zeros((n, 0))
         k = T.shape[1]
         rest = np.r_[np.flatnonzero(~core), np.arange(n, ncol)]
         base = np.zeros(ncol)
@@ -504,6 +475,7 @@ class Junctions:
         law = np.array([g is not None for g in prog.groups], bool)
         alone = np.asarray(abs(prog.A[:, n:]) @ np.ones(ncol - n)).ravel() == 0
         keep = ~(only & law & (prog.lo == prog.hi))     # (a join inside it moves as one, _rigid)
+        keep &= np.array([g is None or g[0] != "middle" for g in prog.groups], bool)       # (every middle is held, below)
         at = np.asarray(prog.A @ base).ravel()
         lo, hi = prog.lo - at, prog.hi - at
         inside = only & law & alone                     # (what step 1 holds to its tolerance, it holds)
@@ -556,7 +528,12 @@ class Junctions:
         if r.status != "Optimal":
             r.groups = prog.groups
             d["why"] = _why(r)
-            return None, [], d
+            shut = []                       # (a held middle in the contradiction: its half has no room for it)
+            for g in d["why"]:
+                if g[0] == "middle" and chains[g[1]]["ends"][g[3]] not in shut:
+                    shut.append(chains[g[1]]["ends"][g[3]])
+                    shut[-1].why = "no room to meet its middle"
+            return None, shut, d
         return r.x, [ln for c in prog.chains
                      for ln in self._touch(chains[c], r.x[coff[c]:coff[c] + chains[c]["curve"].n_control])], d
 
@@ -593,7 +570,8 @@ class Junctions:
                 shut |= {(ln.path, ln.i) for ln in links}
             for p, i in sorted(shut, reverse=True):         # (the two junctions at the link are one)
                 k = next(k for k, run in enumerate(self.runs[p]) if run[1] == i)
-                self.runs[p][k:k + 2] = [[self.runs[p][k][0], self.runs[p][k + 1][1]]]
+                a, b = self.runs[p][k:k + 2]
+                self.runs[p][k:k + 2] = [[a[0], b[1], a[2] and b[2]]]
             if shut:
                 self._group()
         return False
@@ -760,7 +738,9 @@ class _Batch:
 
     def __init__(self, js, roots):
         chains, cps, why = js._batch(roots)
-        js._middles([ln for ch in chains for ln in ch["ends"] if ln is not None and ln.deck])
+        js._middles([ln for ch in chains for ln in ch["ends"] if ln is not None and (ln.deck or ln.held)])
+        for ch in chains:
+            ch["held"] = [(float(ch["s"][-1 if end else 0]), end, ln.at) for end, ln in enumerate(ch["ends"]) if ln is not None and ln.held]
         _problem.shape(chains)
         plan = [_curves.fit_all([ch["curve"] for ch in chains], [ch["s"] for ch in chains], [ch["xy"][:, d] for ch in chains],
                                 smooth=1e-9) for d in (0, 1)]
