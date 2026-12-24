@@ -48,7 +48,8 @@ MERGE_DEG = 30.0          # a join whose end meets the other's line this near st
 class Problem:
     """chains: [dict] one per path (laws.chain, and curve, tau, ref, ground, starts, mouths); couplings: [(chain a, sample i, chain b,
     sample j, kind, value)], kind "eq" (z_a = z_b), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
-    value times b's: a road going on into another); off: (N,) bool, the samples held off their ground (off_ground); why: [(what, index)] one per coupling: ("join", k) of
+    value times b's: a road going on into another); off: (N,) bool, the samples held off their ground (off_ground); first:
+    (len(couplings),) bool, the clearances of a bridge over a road at its ground, whose height is solved before the bridge's; why: [(what, index)] one per coupling: ("join", k) of
     samples.joins, ("clear", k) of samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b;
     names: one per path, what it is made of (a contradiction is named by them)."""
     chains: list
@@ -56,6 +57,7 @@ class Problem:
     why: list = field(default_factory=list)
     names: list = field(default_factory=list)
     off: np.ndarray = None
+    first: np.ndarray = None
 
     def summary(self):
         kinds = {}
@@ -249,13 +251,14 @@ def _need(D, g, R):
     return D + g * g * R if D >= g * g * R else 2.0 * g * float(np.sqrt(D * R))
 
 
-def off_ground(network, samples, chains, couplings):
+def off_ground(samples, chains, couplings, first):
     """(N,) bool: the samples but tunnels' that are held off their ground (a bridge's off its landing line): up from the least
     height a clearance leaves each upper, down from the most it and the ground over it leave each tunnel, and at a bridge's
     height where the map joins a road to its span; from there along the roads and through the map's joins, until a road at its
     grade has come back to its ground on its vertical curves. A height goes on over another road once a pair of roads: a road
     under itself and then over would lift itself for ever. So it is read off the crossings and the slopes, never off how
-    far the road runs to its next join or bridge."""
+    far the road runs to its next join or bridge. first (one a coupling): the clearances that lift a bridge's own line, as its
+    landings do, and hold nothing off it."""
     off, n = np.asarray(samples.off, np.int64), len(samples)
     line = np.concatenate([np.asarray(c["t"] if c["line"] is None else np.where(c["ground"], c["t"], c["line"]), np.float64)
                            for c in chains])
@@ -274,9 +277,14 @@ def off_ground(network, samples, chains, couplings):
 
     def flat(p, i):
         return int(off[p]) + int(i) % int(off[p + 1] - off[p])
+    ends = [(flat(c[0], c[1]), flat(c[2], c[3])) for c in couplings]
+    for c, (a, b), f in zip(couplings, ends, first):
+        if f:
+            line[a] = max(line[a], line[b] + float(c[5]))
     joins, ges, spans = {}, [], []
-    for c in couplings:
-        a, b = flat(c[0], c[1]), flat(c[2], c[3])
+    for c, (a, b), f in zip(couplings, ends, first):
+        if f:
+            continue
         if c[4] == "eq":
             joins.setdefault(a, []).append(b)
             joins.setdefault(b, []).append(a)
@@ -411,7 +419,13 @@ def pose(network, samples, laws, lines=None):
     for p, ch in enumerate(chains):
         ch["events"] = _curves._events(network, samples, p)
         ch["line"] = reference(network, samples, p, ch, lines)
-    pr.off = off_ground(network, samples, chains, pr.couplings)
+    at = [(int(samples.off[a]) + i % len(chains[a]["t"]), int(samples.off[b]) + j % len(chains[b]["t"])) for a, i, b, j, *_v in pr.couplings]
+    earth = np.concatenate([ch["ground"] for ch in chains]) if chains else np.zeros(0, bool)
+    deck = ~earth & ~np.concatenate([np.asarray(ch["tube"], bool) for ch in chains]) if chains else earth
+    bridged = np.array([c[4] == "ge" and deck[a] and earth[b] for c, (a, b) in zip(pr.couplings, at)], bool)
+    held = off_ground(samples, chains, pr.couplings, bridged)
+    pr.first = np.array([f and not held[b] for f, (_a, b) in zip(bridged, at)], bool)
+    pr.off = off_ground(samples, chains, pr.couplings, pr.first)
     for p, ch in enumerate(chains):
         # (a road at its ground: under another's clearance it keeps it, solve's "under" rows, #716)
         ch["road"] = road[samples.member[samples.of(p)]] & ~pr.off[samples.of(p)]

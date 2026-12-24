@@ -930,6 +930,11 @@ def program(problem):
         rows.add(-sample_rows(ab[g, 0], ab[g, 1]), [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
     for p, idx in _under(chains, couplings).items():
         rows.add(-Zc[off[p] + idx], -(Z[off[p] + idx] @ tau - _curves.FIT_TOL_M), ("under", p))
+    for p, c in enumerate(chains):      # (a bridge over a road solved before it: that road's height and its clearance)
+        z = np.asarray(c.get("floor", ()), np.float64)
+        fin = np.flatnonzero(np.isfinite(z))
+        if len(fin):
+            rows.add(-Zc[off[p] + fin], -z[fin], ("over", p))
     for p, c in enumerate(chains):      # (a road held where it goes on past the program: its height and its grade there)
         for s, end, at in c.get("held", ()):
             for d, what in enumerate(("height", "tangent")):
@@ -1038,6 +1043,7 @@ def _named(chains, couplings, why, names, core):
                 ("sea floor") if g[0] == "floor" else \
                 ("its lean's easing") if g[0] == "ease" else \
                 ("its ground under another's clearance") if g[0] == "under" else \
+                ("its clearance over a road at its ground") if g[0] == "over" else \
                 ("the %s of its middle at its %s" % (g[2], "end" if g[3] else "start")) if g[0] == "middle" else \
                 ("drive %.2f g over a %.0f m chord (%.0f m)" % (_laws.DRIVE_LIFT_G, 2 * _laws.DRIVE_CHORD_M,
                                                                float(np.max(c["drive"]))))
