@@ -19,11 +19,15 @@ the conneting road midpoint and tangent allow to have a hard contour where effec
   until it touches the ground: its decks and tunnels whole, and its road on the ground as far as a clearance holds it off its
   ground, by its class's grade and vertical curve (_off_ground), and on to where its shape has it back on its ground, height
   and tangent (_touch). On each road it is a core, a stretch of its samples.
-- A link is the road between two cores, always on the ground. It is cut at its middle, where its height and its tangent are
-  its own terrain's (its terrain's curve, fitted to the link alone): nothing on one side of it reaches the other. One too
+- A bridge over a road at its ground does not tie the two (problem's "over"), and a bridge nothing ties is a link's.
+- A link is the road between two cores, on the ground or a bridge. It is cut at its middle, where its height and its tangent
+  are its own terrain's (its terrain's curve, fitted to the link alone), or, with a bridge in it, those it has solved alone:
+  nothing on one side of it reaches the other. One too
   short for two halves of two curve pieces each (HALF_M) is inside its junction, and so is one whose road is not back on
   its ground before the middle: the junctions at its ends are one. A junction already solved is not solved again: the
   link to it is held where its heights begin, at them.
+  One with a bridge in it is, where a half is shorter than its road needs to get from the core's end to the middle's height
+  and tangent on its grade and its vertical curve (_length).
 - Step 1, the shape: the junction's roads and its half links, their middles free, one linear program (solve.program): its
   clearances and joins hold, the g past a law and the earth moved are weighed.
 - Step 2, the fit: one program of the junction as one rigid piece (its height and two tilts) and the curves of all its half
@@ -52,7 +56,8 @@ class Link:
     path) at k."""
 
     def __init__(self, path, i, j, k, a, b):
-        self.path, self.i, self.j, self.k, self.a, self.b, self.at = path, i, j, k, a, b, None
+        self.path, self.i, self.j, self.k, self.a, self.b, self.at, self.deck = path, i, j, k, a, b, None, False
+        self.why = "not back on its ground by the middle"       # (where it is inside a junction)
 
 
 class _Program:
@@ -68,6 +73,19 @@ def _need(D, g, R):
     if D <= 0:
         return 0.0
     return D + g * g * R if D >= g * g * R else 2.0 * g * float(np.sqrt(D * R))
+
+
+def _length(D, q0, q1, g, R):
+    """m of road that takes a road D (m) up from a grade of q0 to one of q1, its grade g at most and its vertical curves'
+    radius R at least."""
+    if R <= 0:
+        return abs(D) / g
+    up = 1.0 if D >= (q1 * q1 - q0 * q0) / 2.0 * R * np.sign(q1 - q0) else -1.0
+    D, q0, q1 = up * D, up * q0, up * q1
+    top = float(np.sqrt(max(D / R + (q0 * q0 + q1 * q1) / 2.0, 0.0)))
+    if top <= g:
+        return max(2.0 * top - q0 - q1, 0.0) * R
+    return (2.0 * g - q0 - q1) * R + (D - (g * g - (q0 * q0 + q1 * q1) / 2.0) * R) / g
 
 
 def _pieces(s, a, b):
@@ -120,8 +138,10 @@ class Junctions:
         self.joined = []                    # ((m, m/m): how far each joining road is off the surface it joins)
         self.log = []                       # ([dict] one per junction solved)
         self.past, self.parted = [], []     # (solve.past, solve.parted of the junctions solved)
+        self.merged = []                    # ([(road, (x, y), why)] of the links inside a junction)
         self.failed = []                    # ((samples (k,), why) of each junction and lone road with no answer)
         self.cuts = []                      # (m between the two sides' heights at each cut both have)
+        self.alone = {}                     # ({(path, i, j): the height and tangent of a link with a bridge in it, _middles})
         self.shaped = {}                    # ({junction (_keys): (its batch, its place in it)})
         self.want = np.zeros(len(samples), bool)
         self._cores()
@@ -131,12 +151,13 @@ class Junctions:
     def _flat(self, p, i):
         return int(self.off[p]) + int(i) % int(self.off[p + 1] - self.off[p])
 
-    def _off_ground(self, ties, struct, tube):
-        """(N,) bool: the samples on the ground a clearance holds off it: up from each upper's least height, or down from each
-        tunnel's most, along the roads and through the map's joins, until a road at its grade has come back to its ground
-        on its vertical curves."""
+    def _off_ground(self, ties, tube):
+        """(N,) bool: the samples but tunnels' a clearance holds off their ground, a bridge's off its landing line: up from each
+        upper's least height, or down from each tunnel's most, along the roads and through the map's joins, until a road at
+        its grade has come back to it on its vertical curves."""
         ch, n = self.pr.chains, len(self.sm)
-        t = np.concatenate([np.asarray(c["t"], np.float64) for c in ch])
+        t = np.concatenate([np.maximum(np.asarray(c["t"] if c["line"] is None else np.where(c["ground"], c["t"], c["line"]), np.float64),
+                                       c.get("floor", -np.inf)) for c in ch])
         s = np.concatenate([np.asarray(c["s"], np.float64) for c in ch])
 
         def per(c, v):                      # (a segment's value as one a sample, the segment after it)
@@ -175,7 +196,7 @@ class Junctions:
                 h, v, H, U = heapq.heappop(heap)
                 if -h < best[v] - 1e-9:
                     continue
-                if not struct[v]:
+                if not tube[v]:
                     if U >= _need(H - sign * t[v], g[v], R[v]):
                         continue            # (it is back on its ground)
                     out[v] = True
@@ -197,20 +218,23 @@ class Junctions:
         pid = np.repeat(np.arange(len(off) - 1), np.diff(off))
         ties = []
         for c in self.pr.couplings:
+            if c[4] == "over":
+                continue
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
             ties.append((a, b, c[4], float(c[5])))
             if len(c) > 6 and c[6] > 0:     # (a foot between two samples is on both)
                 ties.append((a, min(b + 1, int(off[c[2] + 1]) - 1), c[4], float(c[5])))
         kind = np.array([m.kind for m in self.net.members], dtype=object)[self.sm.member]
-        struct, tube = np.isin(kind, _gsh.STRUCTURES), kind == "tunnel"
+        tube = kind == "tunnel"
+        self.deck = np.isin(kind, _gsh.STRUCTURES) & ~tube
         tied, touch = np.zeros(n, bool), {}
         for a, b, _k, _v in ties:
             tied[a] = tied[b] = True
             touch.setdefault(a, set()).add(int(pid[b]))
             touch.setdefault(b, set()).add(int(pid[a]))
-        held = struct | self._off_ground(ties, struct, tube)
+        held = tube | self._off_ground(ties, tube)
         step = np.zeros(n, bool)            # (step[v]: v and the next sample of its path are in one core)
-        step[:-1] = held[:-1] | held[1:]    # (a structure lands on a sample of the ground)
+        step[:-1] = held[:-1] | held[1:]    # (a tunnel ends on a sample of the ground)
         for v, others in touch.items():
             if v + 1 < n and others & touch.get(v + 1, set()):
                 step[v] = True
@@ -263,7 +287,9 @@ class Junctions:
         z = self.given[self.sm.of(p)][i:j + 1]
         on = np.flatnonzero(np.isfinite(z))
         if not len(on) or len(on) == len(z):
-            return Link(p, i, j, _middle(s, i, j), a, b)
+            ln = Link(p, i, j, _middle(s, i, j), a, b)
+            ln.deck = bool(self.deck[self.sm.of(p)][i:j + 1].any())
+            return ln
         ahead = not np.isfinite(z[0])       # (the solved junction is the one at j)
         k = int(on[0] if ahead else on[-1])
         n = int(np.clip(k + (1 if ahead else -1), on[0], on[-1]))
@@ -280,8 +306,20 @@ class Junctions:
         return [(a.k if a else 0, b.k if b else last, q, a, b) for q, a, b in zip(ids, [None] + links, links + [None])]
 
     def _middles(self, links):
-        """Each link's height and tangent at its middle: its terrain's own curve there, fitted to the link alone."""
+        """Each link's height and tangent at its middle: its terrain's own curve there, fitted to the link alone; one with a
+        bridge in it solved alone (step 1's program), and None where it has no answer."""
         links = [ln for ln in links if ln.at is None]
+        todo = list({(ln.path, ln.i, ln.j): ln for ln in links if ln.deck and (ln.path, ln.i, ln.j) not in self.alone}.values())
+        if todo:
+            chains = [dict(_problem.part(self.pr.chains[ln.path], ln.i, ln.j), piece=n) for n, ln in enumerate(todo)]
+            for ln, ch, z in zip(todo, chains, self._alone(chains, [self.pr.names[ln.path] for ln in todo])):
+                at = float(ch["s"][ln.k - ln.i])
+                self.alone[ln.path, ln.i, ln.j] = None if z is None else \
+                    tuple(float((_curves.basis(ch["curve"], [at], d) @ z)[0]) for d in (0, 1))
+        for ln in links:
+            if ln.deck:
+                ln.at = self.alone[ln.path, ln.i, ln.j]
+        links = [ln for ln in links if not ln.deck]
         chains = [dict(_problem.part(self.pr.chains[ln.path], ln.i, ln.j), line=None) for ln in links]
         if chains:
             _problem.shape(chains)
@@ -356,6 +394,8 @@ class Junctions:
             return next(((c, i - i0) for a, b, i0, c in where.get(p, ()) if a <= i <= b), None)
         cps, why = [], []
         for c, w in zip(self.pr.couplings, self.pr.why):
+            if c[4] == "over":
+                continue
             a = at(c[0], c[1])
             b = None if a is None else at(c[2], c[3])
             if b is not None:
@@ -417,6 +457,19 @@ class Junctions:
             if ln is None:
                 continue
             i = core[end]
+            if ln.deck:
+                at, s = [i, len(up) - 1 if end else 0], ch["s"]
+                (z0, z1), (q0, q1) = ((np.asarray(_curves.basis(ch["curve"], s[at], d) @ c)) for d in (0, 1))
+                on = slice(min(at), max(at) + 1)
+                half = float(abs(s[at[1]] - s[at[0]]))
+                need = np.inf if ln.at is None else _length(np.sign(ln.at[0] - z0) * max(abs(ln.at[0] - z0) - _curves.FIT_TOL_M, 0.0), *((q0, ln.at[1]) if end else (-q0, -ln.at[1])),
+                                                            float(np.min(ch["glim"][min(at):max(at)])),
+                                                            float(max(np.max(ch["R"][on]), np.max(ch["drive"][on]))))
+                if need > half:
+                    ln.why = "needs %.0f m of its %.0f to rise %.2f m from a grade of %.3f to %.3f" % (
+                        need, half, (ln.at or (np.nan,))[0] - z0, q0, (ln.at or (0, np.nan))[1])
+                    shut.append(ln)
+                continue
             step = 1 if end else -1
             while 0 <= i < len(up) and not up[i]:
                 i += step
@@ -527,13 +580,33 @@ class Junctions:
             b, shut = _Batch(self, new), set()
             for n, (r, (_x, links, _d)) in enumerate(zip(new, b.shapes)):
                 self.shaped[keys[r]] = (b, n)
-                shut |= {(ln.path, ln.i) for ln in links if not {int(self.of[ln.a]), int(self.of[ln.b])} & self.had}
+                links = links + self._short(b, n)
+                links = [ln for ln in links if not {int(self.of[ln.a]), int(self.of[ln.b])} & self.had]
+                self.merged += [(self.pr.names[ln.path], tuple(self.sm.xy[int(self.off[ln.path]) + ln.k].round(0).tolist()), ln.why)
+                                for ln in links if (ln.path, ln.i) not in shut]
+                shut |= {(ln.path, ln.i) for ln in links}
             for p, i in sorted(shut, reverse=True):         # (the two junctions at the link are one)
                 k = next(k for k, run in enumerate(self.runs[p]) if run[1] == i)
                 self.runs[p][k:k + 2] = [[self.runs[p][k][0], self.runs[p][k + 1][1]]]
             if shut:
                 self._group()
         return False
+
+    def _short(self, b, n):
+        """[link] with a bridge in it whose half at the junction at place n of the batch b does not meet its middle under what is
+        asked of it on the way (step 2 has no answer, and names it)."""
+        prog, (x, links, d) = b.progs[n], b.shapes[n]
+        decks = [ln for c in prog.chains for ln in b.chains[c]["ends"] if ln is not None and ln.deck]
+        if x is None or links or not decks:
+            return []
+        self._middles([ln for c in prog.chains for ln in b.chains[c]["ends"] if ln is not None])
+        r, _x, _gone = self._fit(prog, b.chains, b.coffs[n], b.joins[n], self._core(prog, b.chains, b.coffs[n]), x)
+        if r.status == "Optimal":
+            return []
+        named = [ln for g in _why(r) if g[0] == "middle" for ln in [b.chains[g[1]]["ends"][g[3]]] if ln.deck][:1] or decks
+        for ln in named:
+            ln.why = "does not meet its middle"
+        return named
 
     def extent(self, want):
         """The module's docstring."""
@@ -652,15 +725,19 @@ class Junctions:
             return
         chains = [dict(_problem.part(self.pr.chains[p], 0, int(self.off[p + 1] - self.off[p]) - 1), piece=n)
                   for n, p in enumerate(lone)]
-        _problem.shape(chains)
-        _lp, progs = self._split(_problem.Problem(chains, names=[self.pr.names[p] for p in lone]), len(lone))
-        got = _map(lambda g: self._run(g.cost, g.A, g.lo, g.hi, g.col_lo, g.col_hi, g.first, g.held), progs)
-        for p, ch, prog, r in zip(lone, chains, progs, got):
-            if r.status == "Optimal":
-                self.z[self.sm.of(p)] = np.asarray(_curves.basis(ch["curve"], ch["s"]) @ r.x[:prog.n]).ravel()
+        for p, ch, z in zip(lone, chains, self._alone(chains, [self.pr.names[p] for p in lone])):
+            if z is not None:
+                self.z[self.sm.of(p)] = np.asarray(_curves.basis(ch["curve"], ch["s"]) @ z).ravel()
             else:
-                self.failed.append((np.arange(self.off[p], self.off[p + 1]),
-                                    "the road %s alone has no answer (HiGHS %s)" % (self.pr.names[p], r.status)))
+                self.failed.append((np.arange(self.off[p], self.off[p + 1]), "the road %s alone has no answer" % self.pr.names[p]))
+
+    def _alone(self, chains, names):
+        """Each chain's control heights, solved by itself (its "piece" its place); None where it has no answer. Their curves are
+        made here."""
+        _problem.shape(chains)
+        _lp, progs = self._split(_problem.Problem(chains, names=names), len(chains))
+        got = _map(lambda g: self._run(g.cost, g.A, g.lo, g.hi, g.col_lo, g.col_hi, g.first, g.held), progs)
+        return [r.x[:ch["curve"].n_control] if r.status == "Optimal" else None for ch, r in zip(chains, got)]
 
 
 def _map(f, items):
@@ -677,6 +754,7 @@ class _Batch:
 
     def __init__(self, js, roots):
         chains, cps, why = js._batch(roots)
+        js._middles([ln for ch in chains for ln in ch["ends"] if ln is not None and ln.deck])
         _problem.shape(chains)
         plan = [_curves.fit_all([ch["curve"] for ch in chains], [ch["s"] for ch in chains], [ch["xy"][:, d] for ch in chains],
                                 smooth=1e-9) for d in (0, 1)]

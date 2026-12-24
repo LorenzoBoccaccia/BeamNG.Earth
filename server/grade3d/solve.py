@@ -841,7 +841,9 @@ def program(problem):
     kt = Rt.shape[0]
     laws = _law_rows(chains, coff, N, bp_at, Dd, span)
     kl = len(laws["lim"])
-    base = N + 2 * m + 2 * K + 2 * kp + 2 * kt
+    hold = [(p, i, float(c["hold"][i])) for p, c in enumerate(chains) if "hold" in c for i in np.flatnonzero(np.isfinite(c["hold"])).tolist()]
+    kh = len(hold)
+    base = N + 2 * m + 2 * K + 2 * kp + 2 * kt + kh
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
     ease, level = _ease_rows(chains, off, E)
     if ease["M"]:
@@ -878,7 +880,18 @@ def program(problem):
         g = np.asarray(ge)
         rows.add(-sample_rows(ab[g, 0], ab[g, 1]), [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
     for p, idx in _under(chains, couplings).items():
+        idx = idx[~np.isfinite(chains[p]["hold"][idx])] if "hold" in chains[p] else idx
         rows.add(-Zc[off[p] + idx], -(Z[off[p] + idx] @ tau - _curves.FIT_TOL_M), ("under", p))
+    for p, c in enumerate(chains):      # (problem's "over": the road at its ground, the bridge over that)
+        for key, tol in (("hold", _curves.FIT_TOL_M), ("floor", 0.0)):
+            v = np.asarray(c.get(key, ()), np.float64)
+            fin = np.flatnonzero(np.isfinite(v))
+            if len(fin):
+                rows.add(-Zc[off[p] + fin], -(v[fin] - tol), ("under" if key == "hold" else "over", p))
+    if kh:      # (... and no higher, but at a price: what a surface it shares or a road it joins asks of it past that)
+        at_ = np.array([off[p] + i for p, i, _z in hold])
+        rows.add(Zc[at_] - sp.csr_matrix((np.ones(kh), (np.arange(kh), base - kh + np.arange(kh))), shape=(kh, ncol)),
+                 np.array([z + _curves.FIT_TOL_M for _p, _i, z in hold]), [("under", p) for p, _i, _z in hold])
     for p, c in enumerate(chains):
         lo = np.asarray(c["lo"], np.float64)
         fin = np.flatnonzero(np.isfinite(lo))
@@ -894,23 +907,23 @@ def program(problem):
     # (the costs' parts, never relaxed)
     if m:   # (c - P + Q = ref: tau where it costs earthwork)
         rows.eq(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
-                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt + past_))], format="csr"), ref[mw], None)
+                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt + kh + past_))], format="csr"), ref[mw], None)
     if K:   # (z'' = VP - VQ)
-        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt + past_))],
+        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt + kh + past_))],
                           format="csr"), 0.0, None)
     if kp:  # (z at the entrance - PP + PQ = the approach's line)
         rows.eq(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp),
-                           sp.csr_matrix((kp, 2 * kt + past_))], format="csr"), np.array([h for _p, _s, h in portals]), None)
+                           sp.csr_matrix((kp, 2 * kt + kh + past_))], format="csr"), np.array([h for _p, _s, h in portals]), None)
     if kt:  # (z at the tube's stations - its profile = TP - TQ)
         rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt),
-                           sp.csr_matrix((kt, past_))],
+                           sp.csr_matrix((kt, kh + past_))],
                           format="csr"), 0.0, None)
     lam = LAMBDA * span * (np.repeat(unit[[p for p, _u in bp_at]], [len(u) for _p, u in bp_at]) if bp_at else 1.0)
     wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
     wl = LAW_W * laws["m"] * (unit[[g[1] for g in laws["group"]]] if kl else 1.0)
     first = np.where([g[0] == "curve" for g in laws["group"]], CURVE_SHARE, 1.0) if kl else 1.0
-    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.tile(np.r_[first * wl, LAW_RISE * wl], 2), np.zeros(2 * kq)]
-    lay = dict(E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
+    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, LAW_W * np.array([sl[off[p] + i] * unit[p] for p, i, _z in hold]), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), np.zeros(2 * kq)]
+    lay = dict(hold=hold, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
     hi = np.full(ncol, np.inf)
     hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G
     lo = np.r_[np.full(N, -np.inf), np.zeros(ncol - N)]
@@ -929,14 +942,14 @@ def program(problem):
         dw = np.where(drive, laws["m"], 0.0)
         excess = np.tile(np.r_[dw, LAW_RISE * dw], 2)
         zero = np.zeros(N + 2 * m + 2 * K)
-        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt),
+        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + kh),
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
                          TIE_FIRST * np.tile(ties["m"], 2)]
-        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt), excess, np.zeros(2 * kq)], DRIVE_HOLD_GM)] if drive.any() else []
+        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + kh), excess, np.zeros(2 * kq)], DRIVE_HOLD_GM)] if drive.any() else []
         if kq:
-            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + 4 * kl), np.tile(ties["m"], 2)], TIE_HOLD_M2))
+            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + kh + 4 * kl), np.tile(ties["m"], 2)], TIE_HOLD_M2))
         if kp:
-            lp.held.append((np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + past_)], PORTAL_HOLD_M))
+            lp.held.append((np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + kh + past_)], PORTAL_HOLD_M))
     return lp
 
 

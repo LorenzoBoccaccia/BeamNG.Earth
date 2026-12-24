@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+import gradeshapes as _gsh
 import grading as _grading
 
 from . import curves as _curves, landings as _landings, surfaces as _surfaces
@@ -42,12 +43,15 @@ JUNCTION_GRADE = 0.04       # the lean of a junction's ground between two of its
                             # neighbour's ground across the strip between their lanes)
 MERGE_DEG = 30.0          # a join whose end meets the other's line this near straight on is one road going on
 
+_DECKS = frozenset(_gsh.STRUCTURES) - {"tunnel"}
+
 
 @dataclass
 class Problem:
     """chains: [dict] one per path (laws.chain, and curve, tau, ref, ground, starts, mouths); couplings: [(chain a, sample i, chain b,
     sample j, kind, value)], kind "eq" (z_a = z_b), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
-    value times b's: a road going on into another); why: [(what, index)] one per coupling: ("join", k) of
+    value times b's: a road going on into another) or "over" (a bridge over a road at its ground: the road is held to its ground's
+    curve there, the chain's "hold", and the bridge over that by value, the chain's "floor"; each alone); why: [(what, index)] one per coupling: ("join", k) of
     samples.joins, ("clear", k) of samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b;
     names: one per path, what it is made of (a contradiction is named by them)."""
     chains: list
@@ -229,7 +233,7 @@ def shape(chains):
 def part(ch, i0, i1):
     """The chain of samples i0..i1 of chain ch alone, its arc lengths from its own first sample (shape makes its curve)."""
     s = np.asarray(ch["s"], np.float64)
-    out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "v", "kmh", "lo", "tube", "land", "way", "ground",
+    out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "v", "kmh", "lo", "tube", "land", "way", "ground", "floor", "hold",
                                                            "road", "beside", "lane", "tilt", "bank0", "leans", "ease")
            and v is not None}
     out.update(s=s[i0:i1 + 1] - s[i0], ds=ch["ds"][i0:i1], glim=ch["glim"][i0:i1], step=ch["step"],
@@ -314,7 +318,9 @@ def pose(network, samples, laws, lines=None):
         (pu, iu), (pl, il) = ((pa, ia), (pb, ib)) if lay.upper == "a" else ((pb, ib), (pa, ia))
         clear(pu, iu, pl, il, float(lay.need), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     for (pu, iu, pl, il), (need, why) in clears.items():
-        add((pu, iu, pl, il, "ge", need), why)
+        # (a bridge over a road at its ground: the road's height is known, so the two are not solved together, "over")
+        deck = network.members[int(samples.member[samples.of(pu)][iu])].kind in _DECKS
+        add((pu, iu, pl, il, "over" if deck and chains[pl]["road"][il] else "ge", need), why)
     held = set()
     for pu, iu, pl, il in set(clears) | beside:
         held.update(((pu, iu, pl), (pl, il, pu)))
@@ -328,6 +334,13 @@ def pose(network, samples, laws, lines=None):
         ch["events"] = _curves._events(network, samples, p)
         ch["line"] = reference(network, samples, p, ch, lines)
     shape(chains)
+    for c in pr.couplings:
+        if c[4] == "over":
+            up, low = chains[c[0]], chains[c[2]]
+            z = float((_curves.basis(low["curve"], [low["s"][c[3]]]) @ low["tau"])[0])
+            low.setdefault("hold", np.full(len(low["t"]), np.nan))[c[3]] = z
+            floor = up.setdefault("floor", np.full(len(up["t"]), -np.inf))
+            floor[c[1]] = max(floor[c[1]], z + _curves.FIT_TOL_M + c[5])
     return pr
 
 

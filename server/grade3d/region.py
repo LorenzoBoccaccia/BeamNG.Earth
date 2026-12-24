@@ -293,7 +293,7 @@ def _solve(planner, key, pts, got):
         mv = _moves(net, sm, pr, z, where(planner, pts))
     diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(given).sum()),
             "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
-            "entrances": [e for d in js.log for e in d["entrance"]], "cuts": len(js.cuts), "gap": max(js.cuts, default=0.0), "past": js.past, "parted": js.parted,
+            "entrances": [e for d in js.log for e in d["entrance"]], "cuts": len(js.cuts), "gap": max(js.cuts, default=0.0), "past": js.past, "merged": js.merged, "parted": js.parted,
             "joined": max(js.joined, default=0.0), "joins": len(js.joined)}
     return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, mv, _leans(net, sm, z, js.lean))
 
