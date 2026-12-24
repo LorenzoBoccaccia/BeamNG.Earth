@@ -523,6 +523,12 @@ def test_the_hill_over_a_tunnel_is_no_ground_of_the_road_before_its_mouth():
     assert np.allclose(g[~inside], 10.0, atol=1e-6)
     assert g[inside].max() > 29.0, "the hill is the tunnel's own ground"
     assert ground.smooth(sm, raw)[~inside].max() > 11.0, "it does reach the road where the two are smoothed as one"
+    # (nor is the hillside the heightmap reads just before the mouth; an approach going down to it keeps its own ground)
+    x = sm.xy[:, 0]
+    face = np.where((x > -10.0) & (x <= 0.0), 14.0, raw)
+    assert np.allclose(ground.smooth(sm, face, inside)[~inside], 10.0, atol=1e-6)
+    down = np.where(x <= 0.0, 10.0 - 0.05 * np.clip(x + 100.0, 0.0, None), raw)
+    assert ground.smooth(sm, down, inside)[(x > -9.0) & (x <= 0.0) & ~inside].max() < 5.8
 
 
 def test_a_viaduct_with_one_ramp_to_the_ground_does_not_float():

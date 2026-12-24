@@ -18,6 +18,8 @@ import grading as _grading
 
 MEDIAN_M = 12.0
 SIGMA_M = 6.0
+FACE_M = 10.0               # m before a tunnel's mouth where the heightmap may read the hillside: of 109 mouths at 7 sites a quarter
+                            # stand over 0.5 m above their approach's line at the mouth, 8 % of them 12 m out (#791)
 
 
 def planner_elev(planner):
@@ -113,9 +115,9 @@ def over_tunnels(network, samples, elev, ground):
 
 def smooth(samples, raw, off=None, median_m=MEDIAN_M, sigma_m=SIGMA_M):
     """Each path's raw ground, its running median over median_m, then a Gaussian of sigma_m (paths of fewer than 5
-    samples as they are). off (N,) bool: the samples not on their ground (in a tunnel). A road's ground is
-    smoothed with its own alone, straight on over them: the hill over a tunnel came out onto the road before its mouth
-    (Vienna's A23, 159.4 m for 156.5), and the entrance and the road with it."""
+    samples as they are). off (N,) bool: the samples not on their ground (in a tunnel). A road's ground is smoothed with
+    its own alone, straight on over them; within FACE_M of them it is no higher than that line from farther out (AGENTS.md
+    1: the approach's line, not the hillside the portal is cut into)."""
     raw = np.asarray(raw, np.float64)
     out = raw.copy()
 
@@ -127,6 +129,11 @@ def smooth(samples, raw, off=None, median_m=MEDIAN_M, sigma_m=SIGMA_M):
             out[sl] = smoothed(raw[sl], h)
             on = np.zeros(0, bool) if off is None else ~off[sl]
             if on.any() and not on.all():
-                s = samples.s[sl]
-                out[sl] = np.where(on, smoothed(np.interp(s, s[on], raw[sl][on]), h), out[sl])
+                s, z = samples.s[sl], raw[sl]
+                edge = np.flatnonzero(on[1:] != on[:-1])
+                mouth = np.where(on[edge], s[edge], s[edge + 1])
+                far = on & (np.abs(s[:, None] - mouth).min(1) > FACE_M)
+                if far.any():
+                    z = np.where(on & ~far, np.minimum(z, np.interp(s, s[far], z[far])), z)
+                out[sl] = np.where(on, smoothed(np.interp(s, s[on], z[on]), h), out[sl])
     return out
