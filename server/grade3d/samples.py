@@ -2,9 +2,9 @@
 
     sample(network, layers) -> Samples
 
-A path of length L has n = max(1, round(L / STEP_M)) intervals of h = L / n, its samples at s = 0, h, ..., L, each on
-the member the path is on there (its kind: a deck's samples are the deck's), with a sample exactly at each join and
-crossing (grid: the nearest moved there, or one put in; the spacing then uneven, the kernel's ds). A join or a crossing
+Each part of a path, L m of one member, has n = max(1, round(L / STEP_M)) even intervals, its samples on that member (a
+deck's samples are the deck's) and at the same places of it however much of the map the path is chained over, with a sample
+exactly at each join and crossing (grid: the nearest moved there, or one put in; the spacing is uneven, the kernel's ds). A join or a crossing
 is that sample of each path; a crossing's samples carry its Layer. The samples of every path are also one flat array (off[p]: path p's first), as the ground is read for
 them in one call.
 
@@ -29,7 +29,7 @@ MIN_GAP = 0.25              # of the step: a sample moved to an event keeps this
 @dataclass
 class Samples:
     """xy (N, 2) of every path's samples, path after path; off (P + 1,): path p's are off[p]:off[p + 1]; s (N,) each one's
-    arc length on its path; h (P,) each path's step; member (N,) the member each is on; joins [(path a, sample a, path b,
+    arc length on its path; h (P,) each path's step (STEP_M, a shorter path's length); member (N,) the member each is on; joins [(path a, sample a, path b,
     sample b)] (the sample indices within their paths); crossings [(path a, sample a, path b, sample b, Layer)];
     volumes [(path a, sample a, path b, sample b, Layer)]: where two paths' volumes at two levels intersect (volumes);
     shared [(path a, sample a, path b, sample j, t, d, stretch)]: where two roads on the ground are one pavement
@@ -98,20 +98,27 @@ def locate(network, path_s, i, s):
     return p, k
 
 
-def grid(length, events, step=STEP_M):
-    """The arc lengths of a path's samples: an even step (intervals), with a sample exactly at each event (a join's or
+def grid(length, events, step=STEP_M, starts=()):
+    """The arc lengths of a path's samples: an even step (intervals) along each of its parts (starts: where each but the first
+    begins), so a part's samples are its own whatever the path goes on into, with a sample exactly at each event (a join's or
     a crossing's place on it): the nearest even sample moved there where that keeps it more than MIN_GAP of the step
     from its neighbours, else one put in (events within EVENT_MERGE_M of each other are one)."""
-    n, h = intervals(length, step)
-    s = np.linspace(0.0, length, n + 1) if length > 0 else np.zeros(1)
-    if length <= 0 or not len(events):
+    if length <= 0:
+        return np.zeros(1)
+    ends = np.unique(np.clip(np.r_[0.0, np.asarray(starts, np.float64), length], 0.0, length))
+    ends = ends[np.r_[True, np.diff(ends) > EVENT_MERGE_M]]
+    ends[-1] = length
+    s = np.unique(np.concatenate([np.linspace(a, b, intervals(b - a, step)[0] + 1) for a, b in zip(ends, ends[1:])]))
+    n, h = len(s) - 1, step
+    if not len(events):
         return s
     ev = np.unique(np.clip(np.asarray(events, np.float64), 0.0, length))
     ev = ev[np.r_[True, np.diff(ev) > EVENT_MERGE_M]]
-    moved = np.zeros(len(s), bool)
+    moved = np.isin(s, ends)
     extra = []
     for e in ev.tolist():
-        k = int(round(e / h))
+        k = int(np.clip(np.searchsorted(s, e), 1, n))
+        k -= e - s[k - 1] <= s[k] - e
         if abs(s[k] - e) <= EVENT_MERGE_M:
             moved[k] = True
             continue
@@ -143,13 +150,13 @@ def sample(network, layers=()):
             events[p].append(sp)
     xys, ss, mems, hs, off = [], [], [], [], [0]
     for path, ev in zip(network.paths, events):
-        n, h = intervals(path.length)
-        s = grid(path.length, ev)
+        h = min(float(path.length), STEP_M)
+        s = grid(path.length, ev, starts=path.start[1:])
         xy, mem = _along(net, path, s)
         xys.append(xy)
         ss.append(s)
         mems.append(mem)
-        hs.append(h if path.length > 0 else 0.0)
+        hs.append(h)
         off.append(off[-1] + len(s))
     h = np.asarray(hs, np.float64)
     joins = []

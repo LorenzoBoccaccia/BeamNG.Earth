@@ -383,7 +383,8 @@ def through(net, ends):
 def chain(net, rel, no_chain=(), box=None):
     """[Path] of the members of net chained where exactly two ends of one family meet and nothing else touches, and
     through a fork or merge where two of its ends go on straight (through): rel is relations(net). A ring of such
-    meetings is one closed path, walked from its member of the least key. no_chain: the member pairs (i, j) whose join is
+    meetings is one closed path, walked from its member of the least key; any other runs the way most of its length is
+    drawn, whichever of its ends was read first. no_chain: the member pairs (i, j) whose join is
     not chained (the two pieces of a cut at a cell's edge, cut_at_edges): each ends its path there. box (points (k, 2) ->
     (k,) bool): the area the members were read over; an end outside it is chained to nothing. What meets there was read only where it
     reaches into the box, so the ends seen there are not the node's in the map (invariant 12: ways chain only through
@@ -471,6 +472,8 @@ def chain(net, rel, no_chain=(), box=None):
     out = []
     for n_, parts in sorted(enumerate(paths), key=lambda t: min((key[i], i) for i, _f in t[1])):
         lens = np.array([float(net.L[i]) if len(net.lines[i]) >= 2 else 0.0 for i, _f in parts])
+        if n_ not in closed and sum(d if f else -d for d, (_i, f) in zip(lens, parts)) < 0:
+            parts, lens = [(i, not f) for i, f in reversed(parts)], lens[::-1]
         start = np.r_[0.0, np.cumsum(lens)[:-1]]
         out.append(Path(parts, start, float(lens.sum()), n_ in closed))
     return out

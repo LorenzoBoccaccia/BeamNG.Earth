@@ -80,6 +80,8 @@ TIE_HOLD_M2 = 1.0e-5        # m2: the ties' least excess (the first solve's) is 
 TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a height that costs no earthwork, off its reference
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
                             # dipped 11 cm short between two stations at Popoli's A25)
+COST_MAX = 1.0e5            # the largest cost HiGHS is given, the objective in units that make it so: at 6e6 (m2 of earth times a
+                            # law's price) its simplex stopped on Prague's trunk fork, its dual values too large, "Not Set"
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -110,6 +112,13 @@ class Result:
     first_s: float = None
 
 
+def _scaled(cost):
+    """(cost over k, k): its largest COST_MAX at most."""
+    cost = np.asarray(cost, np.float64)
+    k = max(1.0, float(np.abs(cost).max(initial=0.0)) / COST_MAX)
+    return cost / k, k
+
+
 def _run(lp, options):
     import highspy
     h = highspy.Highs()
@@ -120,7 +129,7 @@ def _run(lp, options):
     m = highspy.HighsLp()
     A = sp.csc_matrix(lp.A)
     m.num_col_, m.num_row_ = int(A.shape[1]), int(A.shape[0])
-    m.col_cost_ = np.asarray(lp.cost, np.float64)
+    m.col_cost_ = _scaled(lp.cost)[0]
     m.col_lower_, m.col_upper_, m.row_lower_, m.row_upper_ = (np.clip(np.asarray(v, np.float64), -inf, inf)
                                                               for v in (lp.col_lo, lp.col_hi, lp.lo, lp.hi))
     m.a_matrix_.format_ = highspy.MatrixFormat.kColwise
@@ -132,7 +141,7 @@ def _run(lp, options):
     if lp.first is not None:
         # (the first of an order of solves: its own costs; then the LP's, with what it reached held by a row more each,
         # from its basis)
-        m.col_cost_ = np.asarray(lp.first, np.float64)
+        m.col_cost_ = _scaled(lp.first)[0]
     h.passModel(m)
     t0 = time.perf_counter()
     h.run()
@@ -146,17 +155,17 @@ def _run(lp, options):
             idx = np.flatnonzero(held).astype(np.int32)
             h.addRow(-inf, float(held @ x) + slack, len(idx), idx, np.asarray(held, np.float64)[idx])
         n = int(A.shape[1])
-        h.changeColsCost(n, np.arange(n, dtype=np.int32), np.asarray(lp.cost, np.float64))
+        h.changeColsCost(n, np.arange(n, dtype=np.int32), _scaled(lp.cost)[0])
         h.run()
         status = h.modelStatusToString(h.getModelStatus())
-    sol, info = h.getSolution(), h.getInfo()
+    sol, info, k = h.getSolution(), h.getInfo(), _scaled(lp.cost)[1]
     nit = nit0 + int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
     ray = None
     if status == "Infeasible":
         _st, has, vals = h.getDualRay()
         ray = np.asarray(vals, np.float64)[:A.shape[0]] if has else None
-    return Result(status, np.asarray(sol.col_value, np.float64), float(info.objective_function_value),
-                  np.asarray(sol.row_dual, np.float64)[:A.shape[0]], nit, ray=ray, first_s=first_s)
+    return Result(status, np.asarray(sol.col_value, np.float64), k * float(info.objective_function_value),
+                  k * np.asarray(sol.row_dual, np.float64)[:A.shape[0]], nit, ray=ray, first_s=first_s)
 
 
 def _highs_worker():

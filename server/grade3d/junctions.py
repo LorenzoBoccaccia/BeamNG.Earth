@@ -105,7 +105,8 @@ def _pieces(s, a, b):
 
 def _middle(s, i, j):
     """The sample nearest the middle of i .. j."""
-    return int(np.abs(s[i:j + 1] - 0.5 * (s[i] + s[j])).argmin()) + i
+    d = np.abs(s[i:j + 1] - 0.5 * (s[i] + s[j]))
+    return int(np.flatnonzero(d <= d.min() + 0.01)[0]) + i      # (the first of two as near)
 
 
 def _halves(s, i, j):
@@ -286,12 +287,13 @@ class Junctions:
         """The Link between samples i and j of path p (s): cut at its middle, or where the heights given on it begin."""
         z = self.given[self.sm.of(p)][i:j + 1]
         on = np.flatnonzero(np.isfinite(z))
-        if not len(on) or len(on) == len(z):
+        ahead = len(on) > 0 and not np.isfinite(z[0])       # (the solved junction is the one at j)
+        k = int(on[0] if ahead else on[-1]) if len(on) else -1
+        # (heights that begin at the middle were cut there: it is found as it was then)
+        if not len(on) or len(on) == len(z) or i + k == _middle(s, i, j):
             ln = Link(p, i, j, _middle(s, i, j), a, b)
             ln.deck = bool(self.deck[self.sm.of(p)][i:j + 1].any())
             return ln
-        ahead = not np.isfinite(z[0])       # (the solved junction is the one at j)
-        k = int(on[0] if ahead else on[-1])
         n = int(np.clip(k + (1 if ahead else -1), on[0], on[-1]))
         ln = Link(p, i, j, i + k, a, b)
         if n != k:
