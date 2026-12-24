@@ -3750,7 +3750,7 @@ class _Planner:
                 spec = rs[i] if rs[i] is not None else ts[i]
                 if spec is None:
                     continue
-                tly = roadsmod.tunnel_layered(f, i)
+                tly, tun = roadsmod.tunnel_layered(f, i), roadsmod.tunnel_under(f, i)
                 for n, ring in enumerate(roadsmod.tunnel_parts(f, i)):
                     ring = np.asarray(ring, np.float64)
                     if len(ring) < 2:
@@ -3768,7 +3768,7 @@ class _Planner:
                                            node_xy=at, lane=roadsmod.travel_width(spec) / 2,
                                            park=roadsmod.car_park_road(line, lims),
                                            ramp=roadsmod.car_park_ramp(line, lims),
-                                           layered=n < len(tly) and bool(tly[n])))
+                                           layered=n < len(tly) and bool(tly[n]), under=n < len(tun) and bool(tun[n])))
         with self.lock:
             if len(memo) > 256:
                 memo.clear()

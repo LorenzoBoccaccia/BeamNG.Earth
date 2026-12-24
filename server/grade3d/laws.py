@@ -79,7 +79,8 @@ class Laws:
     city): grade (its steepest), R (its vertical curve's least radius, m), kmh; t (its terrain), w (what a metre off it
     costs; 0: nothing), glim (the class's grade allowed from it to the next sample of its path; 0 at a path's last);
     drive (the radius, m, its drive law reads a chord's change of grade at, drive_radius; 0: none), lo (the least height
-    it may have, the sea's floor; -inf: none); tube (in a tunnel: its terrain is the hill over it, not its ground,
+    it may have, the sea's floor; -inf: none); most (the most, a tunnel's under the ground over it, under_ground; inf:
+    none); tube (in a tunnel: its terrain is the hill over it, not its ground,
     solve._tube_line); land (on the ground and not stacked: where the road may follow its own terrain's curve); v (m/s, the
     speed the g of a grade or a curve past its law is read at: its posted limit, its class's where none is posted, no more
     than the map's corner there allows, the user, 2026-12-23, #791)."""
@@ -95,6 +96,7 @@ class Laws:
     tube: np.ndarray = None
     land: np.ndarray = None
     v: np.ndarray = None
+    most: np.ndarray = None
 
     def chain(self, samples, p):
         """Path p's law as the solve reads it: s (its samples' arc lengths), t, w, xy (its samples' places), ds (m between
@@ -103,7 +105,8 @@ class Laws:
         ds = np.maximum(np.diff(samples.s[sl]), 1e-3)
         tube = np.zeros(sl.stop - sl.start, bool) if self.tube is None else self.tube[sl]
         land = np.zeros(sl.stop - sl.start, bool) if self.land is None else self.land[sl]
-        return dict(s=samples.s[sl], t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
+        most = np.full(sl.stop - sl.start, np.inf) if self.most is None else self.most[sl]
+        return dict(s=samples.s[sl], most=most, t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
                     R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube, land=land, v=self.v[sl], kmh=self.kmh[sl],
                     step=float(samples.h[p]))
 
@@ -339,9 +342,38 @@ def landings(network, samples, grade, glim):
             glim[near & ~last] = np.minimum(glim[near & ~last], _gsh.CAR_PARK_LANDING_GRADE)
 
 
-def lay(network, samples, ground, shore=None):
+def under_ground(network, samples, t, glim, earth, over):
+    """(N,) the most height of each sample of a tunnel the map has under the ground, inf elsewhere: the ground over it (over,
+    ground.over_tunnels) less its headroom and roof (gradeshapes.headroom, COVER_M). The user, 2026-12-24: "the road is
+    marked as tunnel so has to be under the ground level".
+
+    Where the heightmap falls away steeper than the tunnel's grade can follow from its road's ground, it reads the cliff
+    outside the tunnel and not the ground over it (Casagranda's galleries, 120 m of air under their line): the ground is
+    then no lower than the line that comes down to it at the road's grade, its terrain's own where the road is on land."""
+    most = np.full(len(samples), np.inf)
+    for p in range(len(network.paths)):
+        sl = samples.of(p)
+        i = np.flatnonzero(np.isfinite(over[sl]))
+        if not len(i):
+            continue
+        ds, on = np.diff(samples.s[sl]), earth[sl]
+        fall = glim[sl][:len(ds)] * ds
+        fall = np.where(on[:-1] & on[1:], np.maximum(fall, np.abs(np.diff(t[sl]))), fall)
+        line = np.where(on, t[sl], -np.inf)
+        for k in range(1, len(line)):
+            line[k] = max(line[k], line[k - 1] - fall[k - 1])
+        for k in range(len(line) - 2, -1, -1):
+            line[k] = max(line[k], line[k + 1] - fall[k])
+        need = np.array([_gsh.headroom(network.members[int(m)], tuple(q)) for m, q in
+                         zip(samples.member[sl][i], samples.xy[sl][i])]) + _gsh.COVER_M
+        most[sl.start + i] = np.maximum(over[sl][i], line[i]) - need
+    return most
+
+
+def lay(network, samples, ground, shore=None, over=None):
     """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4); shore (N,)
-    bool: the samples by the sea (region.shore; None: none)."""
+    bool: the samples by the sea (region.shore; None: none); over (N,): ground.over_tunnels (None: no
+    tunnel)."""
     N = len(samples)
     urban = np.zeros(N, bool)
     grade, R, kmh, drive = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
@@ -387,7 +419,8 @@ def lay(network, samples, ground, shore=None):
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
     dry &= np.zeros(N, bool) if shore is None else np.asarray(shore, bool)
     lo[dry] = np.minimum(t[dry], _seatiles.SEA_E + _grading.UNDER_SEA_M)
-    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel", earth, v)
+    most = np.full(N, np.inf) if over is None else under_ground(network, samples, t, glim, earth, over)
+    return Laws(grade, R, kmh, urban, t, w, glim, drive, lo, kind[samples.member] == "tunnel", earth, v, most)
 
 
 def summary(laws):

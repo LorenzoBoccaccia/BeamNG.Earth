@@ -27,7 +27,7 @@ def _pose(ms, elev=lambda xy: np.full(len(xy), 10.0), planner=None):
     lay = layers.order(net)
     sm = samples.sample(net, lay)
     g = ground.smooth(sm, ground.read(elev, sm))
-    lw = laws.lay(net, sm, g, None if planner is None else region.shore(planner, net, sm, g))
+    lw = laws.lay(net, sm, g, None if planner is None else region.shore(planner, net, sm, g), ground.over_tunnels(net, sm, elev, g))
     return net, sm, lw, problem.pose(net, sm, lw)
 
 
@@ -240,7 +240,7 @@ def _chain(t, xy, R, glim, w, ground=True):
     curve = curves.Curve([0.0, float(s_[-1])]) if s_[-1] > 0 else curves.Curve([0.0, 0.0])
     t = np.asarray(t, np.float64)
     return dict(s=s_, t=t, w=np.full(len(t), float(w)), xy=xy, R=np.full(len(t), float(R)), drive=np.zeros(len(t)), v=np.full(len(t), 10.0),
-                ds=np.diff(s_), glim=np.full(len(t) - 1, float(glim)), lo=np.full(len(t), -np.inf),
+                ds=np.diff(s_), glim=np.full(len(t) - 1, float(glim)), lo=np.full(len(t), -np.inf), most=np.full(len(t), np.inf),
                 tube=np.zeros(len(t), bool), ground=np.full(len(t), ground), starts=np.zeros(0), mouths=np.zeros(0), step=10.0,
                 curve=curve, **dict.fromkeys(("tau", "ref"), curves.fit(curve, s_, t)))
 
@@ -461,6 +461,43 @@ def test_a_track_over_a_tunnel_takes_only_what_its_approaches_cannot_reach():
     mouth, rail = _z(net, sm, sol, "e", x=8.0), _z(net, sm, sol, "rail", y=0.0)
     assert floor - 1e-6 <= mouth < floor + 0.2, mouth
     assert 3.0 + 0.5 < rail < 3.0 + need - 1.0, rail
+
+
+def _alone_in_a_tunnel(elev, under=True, length=60.0):
+    """(net, sm, sol): a road in a tunnel, nothing over it, its approaches 400 m long."""
+    h = length / 2.0
+    ms = [_m("tube", _line(-h, 0, h, 0, 13), "tunnel", level=-1.0)._replace(under=under),
+          _m("w", _line(-400 - h, 0, -h, 0, 41)), _m("e", _line(h, 0, 400 + h, 0, 41))]
+    net, sm, _lw, _pr, sol, _got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    return net, sm, sol
+
+
+NEED = gsh.HEADROOM_M + gsh.HEADROOM_MARGIN_M + gsh.COVER_M
+
+
+def test_a_tunnel_on_flat_ground_goes_down_with_its_entrances_until_its_roof_is_under_it():
+    # (the user, 2026-12-24: "the road is marked as tunnel so has to be under the ground level")
+    net, sm, sol = _alone_in_a_tunnel(lambda xy: np.full(len(xy), 10.0))
+    for x in (-30.0, 0.0, 30.0):
+        assert _z(net, sm, sol, "tube", x=x) < 10.0 - NEED + 0.2
+    assert abs(_z(net, sm, sol, "w", x=-400.0) - 10.0) < 0.1          # (the approach is back on its ground)
+
+
+def test_a_passage_through_a_building_stays_on_the_ground():
+    # (OSM's tunnel=building_passage: a tunnel to Overture, at no layer under 0)
+    net, sm, sol = _alone_in_a_tunnel(lambda xy: np.full(len(xy), 10.0), under=False)
+    assert abs(_z(net, sm, sol, "tube", x=0.0) - 10.0) < 0.05
+
+
+def test_a_tunnel_into_a_hill_or_in_a_cutting_the_heightmap_shows_keeps_its_entrances():
+    # (a hill over it, 1 in 2 from its mouths; a hillside on one side alone, a snow shed's; and its own cutting 6 m deep,
+    # the heightmap read with the lid off)
+    for elev in (lambda xy: 10.0 + np.clip((30.0 - np.abs(xy[:, 0])) * 0.5, 0.0, 12.0),
+                 lambda xy: 10.0 + np.clip((xy[:, 1] - 6.0) * 0.8, 0.0, 30.0),
+                 lambda xy: np.where(np.abs(xy[:, 1]) < 9.0, 10.0, 16.0)):
+        net, sm, sol = _alone_in_a_tunnel(elev)
+        assert np.allclose(sol.z, _alone_in_a_tunnel(elev, under=False)[2].z, atol=0.02)
 
 
 def _viaduct(ms, elev):

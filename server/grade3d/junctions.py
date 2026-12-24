@@ -154,12 +154,13 @@ class Junctions:
 
     def _off_ground(self, ties, tube):
         """(N,) bool: the samples but tunnels' a clearance holds off their ground, a bridge's off its landing line: up from each
-        upper's least height, or down from each tunnel's most, along the roads and through the map's joins, until a road at
+        upper's least height, or down from each tunnel's most (under what crosses it and under its ground), along the roads and through the map's joins, until a road at
         its grade has come back to it on its vertical curves."""
         ch, n = self.pr.chains, len(self.sm)
         t = np.concatenate([np.maximum(np.asarray(c["t"] if c["line"] is None else np.where(c["ground"], c["t"], c["line"]), np.float64),
                                        c.get("floor", -np.inf)) for c in ch])
         s = np.concatenate([np.asarray(c["s"], np.float64) for c in ch])
+        most = np.concatenate([np.asarray(c["most"], np.float64) for c in ch])
 
         def per(c, v):                      # (a segment's value as one a sample, the segment after it)
             v = np.asarray(v, np.float64)
@@ -193,6 +194,9 @@ class Junctions:
                     push(lo, -(t[u] - need), 0.0)
                     if tube[u]:
                         over.setdefault(u, []).append((lo, need))
+            if sign < 0:                    # (a tunnel under the ground over it)
+                for v in np.flatnonzero(tube & np.isfinite(most)).tolist():
+                    push(v, -most[v], 0.0)
             while heap:
                 h, v, H, U = heapq.heappop(heap)
                 if -h < best[v] - 1e-9:

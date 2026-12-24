@@ -233,7 +233,7 @@ def shape(chains):
 def part(ch, i0, i1):
     """The chain of samples i0..i1 of chain ch alone, its arc lengths from its own first sample (shape makes its curve)."""
     s = np.asarray(ch["s"], np.float64)
-    out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "v", "kmh", "lo", "tube", "land", "way", "ground", "floor", "hold",
+    out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "v", "kmh", "lo", "most", "tube", "land", "way", "ground", "floor", "hold",
                                                            "road", "beside", "lane", "tilt", "bank0", "leans", "ease")
            and v is not None}
     out.update(s=s[i0:i1 + 1] - s[i0], ds=ch["ds"][i0:i1], glim=ch["glim"][i0:i1], step=ch["step"],

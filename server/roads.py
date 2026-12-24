@@ -1968,14 +1968,10 @@ def bridge_levels(feats, i):
     return lv * rings
 
 
-def _layered(feats, i, want, spans):
-    """Whether each (start, end) span of feature i's off-ground range of kind want ("bridge" | "tunnel") is OSM's layer
-    alone: a level rule of its sign (layer above or below 0) overlaps it and no flag of that kind (OSM's bridge / tunnel
-    tag, Overture's is_bridge / is_tunnel) does. Such a range is never a structure: no clearance at all, shared node or
-    crossing in plan, unless it is a car park's road or ramp (grade3d.layers; the coordinator on #803 and #878: Porte
-    Maillot's westbound Avenue du General de Gaulle, layer 1 with no bridge tag over the tunnels under it, was held
-    6.35 m over its own eastbound carriageway beside it, the two at one node 20 m away, and its block had no answer). A
-    range of neither (the lidar's elevated stretch) is a structure."""
+def _tagged(feats, i, want, spans):
+    """[(a flag of that kind, a level rule of its sign)] of each (start, end) span of feature i's off-ground range of kind
+    want ("bridge" | "tunnel"): whether OSM's bridge / tunnel tag (Overture's is_bridge / is_tunnel) overlaps it, and
+    whether its layer (above or below 0) does."""
     memo = feats.__dict__.get("_layer_rule_rows")
     if memo is None:
         memo = feats.__dict__["_layer_rule_rows"] = (_tag_rule_rows(feats.rules.get("flags"), "flags"),
@@ -1984,7 +1980,18 @@ def _layered(feats, i, want, spans):
     (ff, fa, fb, fk), (lf, la, lb, lk) = memo
     fs, ls = (ff == i) & (fk == k), (lf == i) & (lk == k)
     fa, fb, la, lb = fa[fs], fb[fs], la[ls], lb[ls]
-    return [bool(np.any((la < e) & (lb > s))) and not bool(np.any((fa < e) & (fb > s))) for s, e in spans]
+    return [(bool(np.any((fa < e) & (fb > s))), bool(np.any((la < e) & (lb > s)))) for s, e in spans]
+
+
+def _layered(feats, i, want, spans):
+    """Whether each (start, end) span of feature i's off-ground range of kind want ("bridge" | "tunnel") is OSM's layer
+    alone: a level rule of its sign (layer above or below 0) overlaps it and no flag of that kind (OSM's bridge / tunnel
+    tag, Overture's is_bridge / is_tunnel) does. Such a range is never a structure: no clearance at all, shared node or
+    crossing in plan, unless it is a car park's road or ramp (grade3d.layers; the coordinator on #803 and #878: Porte
+    Maillot's westbound Avenue du General de Gaulle, layer 1 with no bridge tag over the tunnels under it, was held
+    6.35 m over its own eastbound carriageway beside it, the two at one node 20 m away, and its block had no answer). A
+    range of neither (the lidar's elevated stretch) is a structure."""
+    return [layer and not flag for flag, layer in _tagged(feats, i, want, spans)]
 
 
 def bridge_layered(feats, i):
@@ -1993,11 +2000,24 @@ def bridge_layered(feats, i):
     return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
 
 
-def tunnel_layered(feats, i):
-    """Whether each tunnel_parts(feats, i) is OSM's layer alone (_layered), in the same ring/part order."""
+def _tunnel_spans(feats, i):
     rngs = level_ranges(feats, i)
     floor = part_floor(feats, i, rngs)
-    got = _layered(feats, i, "tunnel", [(a, b) for a, b, k in rngs if k == "tunnel" and b - a > floor])
+    return [(a, b) for a, b, k in rngs if k == "tunnel" and b - a > floor]
+
+
+def tunnel_layered(feats, i):
+    """Whether each tunnel_parts(feats, i) is OSM's layer alone (_layered), in the same ring/part order."""
+    got = _layered(feats, i, "tunnel", _tunnel_spans(feats, i))
+    return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
+
+
+def tunnel_under(feats, i):
+    """Whether the map has each tunnel_parts(feats, i) under the ground, in the same ring/part order: tagged a tunnel, at a
+    layer below 0. Overture's is_tunnel is any tunnel=*, a building's passage (tunnel=building_passage) too, which is on the
+    ground: OSM gives it no layer (of the 205 tunnel ways of the drivability sites on 2026-12-24, 149 of 154 with tunnel=yes
+    have a layer below 0, 45 of 50 passages none)."""
+    got = [flag and layer for flag, layer in _tagged(feats, i, "tunnel", _tunnel_spans(feats, i))]
     return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
 
 

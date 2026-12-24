@@ -2,6 +2,7 @@
 
     read(elev, samples) -> raw (N,)       the elevation at every sample, in one call (NaN filled along the path)
     under_decks(network, samples, raw)    a road's or a track's ground where a deck crosses over it, read beside the deck
+    over_tunnels(network, samples, elev, ground) -> over (N,)   the ground over each sample of a tunnel, inf elsewhere
     smooth(samples, raw) -> ground (N,)   each path's running median over MEDIAN_M, then a Gaussian of SIGMA_M
 
 The median takes out what a road is not laid on (a wall, a tree, a car on the DEM: narrower than MEDIAN_M / 2), the
@@ -74,6 +75,40 @@ def under_decks(network, samples, raw):
         capped = np.asarray(_grading.deck_capped(samples.xy[sl], z, decks), np.float64)
         out[sl] = np.where(on, np.minimum(capped, z), z)
     return out
+
+
+BESIDE_M = (2.0, 5.0, 10.0, 15.0)   # m past a tunnel's edge, either side, where the ground over it is read, and along it: the
+                            # cut slope over a mouth (1 in 2.5) rises the depth of a tube and its roof within the last
+
+
+def over_tunnels(network, samples, elev, ground):
+    """(N,) the ground over each sample of a tunnel the map has under the ground (Member.under), inf elsewhere: what its
+    roof stays under (laws.under_ground).
+
+    It is the highest within BESIDE_M of the tube, on either side or along it. The heightmap over the
+    line itself may read the tunnel's own cutting, its lid taken off (Vienna's Suedtiroler Platz: 5.5 m short over the line,
+    0.8 m to spare beside it), and at a mouth in a hillside the ground has not risen yet."""
+    over = np.full(len(samples), np.inf)
+    on = np.array([m.kind == "tunnel" and m.under for m in network.members], bool)[samples.member]
+    if not on.any():
+        return over
+    half = np.array([float(m.half) for m in network.members])[samples.member]
+    for p in range(len(samples.h)):
+        sl = samples.of(p)
+        i = np.flatnonzero(on[sl])
+        if not len(i):
+            continue
+        xy, s = samples.xy[sl], samples.s[sl]
+        t = np.gradient(xy, axis=0) if len(xy) > 1 else np.zeros((1, 2))
+        t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+        side = np.c_[-t[:, 1], t[:, 0]][i]
+        at = np.concatenate([xy[i] + sign * (half[sl][i] + d)[:, None] * side for sign in (-1.0, 1.0) for d in BESIDE_M])
+        z = np.nanmax(np.vstack([np.asarray(elev(at), np.float64).reshape(-1, len(i)), ground[sl][i]]), axis=0)
+        for run in np.split(np.arange(len(i)), np.flatnonzero(np.diff(i) > 1) + 1):
+            sr = s[i[run]]
+            a, b = np.searchsorted(sr, sr - BESIDE_M[-1] - 1e-9), np.searchsorted(sr, sr + BESIDE_M[-1] + 1e-9)
+            over[sl.start + i[run]] = [z[run][j:k].max() for j, k in zip(a.tolist(), b.tolist())]
+    return over
 
 
 def smooth(samples, raw, median_m=MEDIAN_M, sigma_m=SIGMA_M):

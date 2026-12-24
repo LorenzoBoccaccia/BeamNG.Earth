@@ -241,8 +241,10 @@ def _posed(planner, read):
     area = np.array(sorted(read), np.int64)
     net = network.build(_members(planner, read), _linenet.Network(), lambda q: np.isin(_tiles(planner, q), area))
     sm = samples.sample(net, layers.order(net))
-    g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(ground.planner_elev(planner), sm)))
-    pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)), landings.of_planner(planner))
+    elev = ground.planner_elev(planner)
+    g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(elev, sm)))
+    lw = laws.lay(net, sm, g, shore(planner, net, sm, g), ground.over_tunnels(net, sm, elev, g))
+    pr = problem.pose(net, sm, lw, landings.of_planner(planner))
     return read, net, sm, pr
 
 
