@@ -361,7 +361,9 @@ def grounded(sm, z):
     its ground (AGENTS.md 3), z (N,) the ground's height at each sample:
     - a clearance over a road at its ground, of a road that joins it on the ground too near there to have climbed the
       clearance (reach.eased, level at both ends): the two run into each other side by side, none is over the other. Nanpu's
-      ramp e48b11a7, its bridge's end drawn over the lane of the street it joins 50 m on;
+      ramp e48b11a7, its bridge's end drawn over the lane of the street it joins 50 m on. Where their lines cross, and as
+      far round it as the two overlap, the one is over the other whatever the join: that clearance stays (Prague's
+      0dcf4de6, back over the road it left 73 m before);
     - a one-surface pair, one of its two clearing a road at its ground and the other at its own ground too near there. The
       same ramp comes down beside trunk 0b9cdf88, which clears that street until 16 m before the join: one surface as far as
       that, the junction stood 45 m up."""
@@ -378,10 +380,27 @@ def grounded(sm, z):
             ends.setdefault((pa, pb), []).append(a)
             ends.setdefault((pb, pa), []).append(b)
 
+    met = {}                                # ({(path, path): the first's samples a clearance holds}, their lines' crossings among them)
+    for pa, ia, pb, ib, lay in sm.crossings + sm.volumes:
+        if lay.upper is not None:
+            met.setdefault((pa, pb), set()).add(int(ia))
+            met.setdefault((pb, pa), set()).add(int(ib))
+    cross = {}
+    for pa, ia, pb, ib, lay in sm.crossings:
+        if lay.upper is not None:
+            for p, q, i in ((pa, pb, int(ia)), (pb, pa, int(ib))):
+                run, held = cross.setdefault((p, q), set()), met[p, q]
+                for d in (1, -1):
+                    k = i
+                    while k in held or k + d in held:       # (a sample the other's step skips is no gap)
+                        run.add(k)
+                        k += d
+
     def stands(x):
-        """Whether the clearance x has its height over the road at its ground from each join of the two."""
+        """Whether the clearance x is round a crossing of the two lines, or has its height over the road at its ground from
+        each join of the two."""
         pa, ia, pb, ib, lay = x
-        if lay.upper is None or (pa, pb) not in ends:
+        if lay.upper is None or (pa, pb) not in ends or int(ia) in cross.get((pa, pb), ()) or int(ib) in cross.get((pb, pa), ()):
             return True
         a, b = int(sm.off[pa]) + int(ia), int(sm.off[pb]) + int(ib)
         p, k, q, r = (pa, a, pb, b) if lay.upper == "a" else (pb, b, pa, a)
