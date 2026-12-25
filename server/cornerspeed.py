@@ -23,6 +23,7 @@ MIN_MS = 10 / 3.6           # m/s: a car creeping round the tightest corner
 TOP_MS = 36.0               # m/s: the fastest a road is read at (a motorway's, drivability.SPEED_MS)
 SLOW_M = TOP_MS * TOP_MS / (2 * BRAKE_ACCEL)        # m along the road a corner can slow a car from
 STEP_M = 2.0                # m between the places along a road its radius is read at
+ARC_M = 2.0 ** -20           # m: the step arc lengths are read to in radii, a millionth of a metre
 END_M = 0.6                 # m: a join this near a line's end is at it
 HEAD_M = 8.0                # m of a line its heading at a join is read over
 
@@ -37,20 +38,28 @@ def _longest(w):
     return np.sqrt(2.0 * TOP_MS * TOP_MS / CURVE_ACCEL * w) + 1.0
 
 
+def _whole(s):
+    """Arc lengths s to the nearest ARC_M."""
+    return np.round(s / ARC_M) * ARC_M
+
+
 def radii(lines, spans, width):
     """[(arc (n,), radius (n,))] of each polyline (k, 2): the stations of its span (from, to: arc lengths m), its vertices
     there and every STEP_M, and the radius (m) a car drives at each on a road width (m) wide; inf where the line does not
-    cut across it, or ends first. Read together: one pass over the chord's lengths for them all."""
-    S = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(x, axis=0).T))] for x in lines]
-    at = [np.unique(np.r_[a, s[(s > a) & (s < b)], np.arange(a, b, STEP_M), b]) for s, (a, b) in zip(S, spans)]
+    cut across it, or ends first. Read together: one pass over the chord's lengths for them all, and a line's the same to
+    the bit whichever lines are read with it."""
+    S = [_whole(np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(x, axis=0).T))]) for x in lines]
+    at = [np.unique(np.r_[a, s[(s > a) & (s < b)], np.arange(a, b, STEP_M), b])
+          for s, (a, b) in zip(S, _whole(np.array(spans, np.float64).reshape(-1, 2)).tolist())]
     n = [len(x) for x in at]
     if not n:
         return []
-    # (the lines end to end on one arc, 1 m between them: a chord stays on its own line)
-    off = np.r_[0.0, np.cumsum([s[-1] + 1.0 for s in S])]
+    # (the lines end to end on one arc, 1 m between them: a chord stays on its own line. Every length on it is a whole
+    # number of ARC_M's and every line starts at a whole metre: sums without rounding, wherever a line lies on it)
+    off = np.r_[0.0, np.cumsum([np.ceil(s[-1]) + 1.0 for s in S])]
     s, xy = np.concatenate([a + o for a, o in zip(S, off)]), np.concatenate(lines)
     q = np.concatenate([a + o for a, o in zip(at, off)])
-    lo, hi, w = (np.repeat(v, n) for v in (off[:-1], off[1:] - 1.0, np.asarray(width, np.float64)))
+    lo, hi, w = (np.repeat(v, n) for v in (off[:-1], off[:-1] + [a[-1] for a in S], np.asarray(width, np.float64)))
     r, most = np.full(len(q), np.inf), np.minimum(np.minimum(q - lo, hi - q), _longest(w))
 
     def on(v):
@@ -71,6 +80,23 @@ def radii(lines, spans, width):
         todo = todo[~cut]
     k = np.cumsum(n)[:-1]
     return list(zip(at, np.split(r, k)))
+
+
+KEPT_LINES = 40000          # lines whose radii are kept: a map read of Dallas's stack has 7,600 roads
+_KEPT = {}
+
+
+def _kept_radii(lines, spans, width):
+    """radii, each line's kept from one map read to the next: a wider read has the same roads and more."""
+    keys = [(x.tobytes(), a, b, w) for x, (a, b), w in zip(lines, spans, width)]
+    new = {k: i for i, k in enumerate(keys) if k not in _KEPT}
+    at = list(new.values())
+    got = dict(zip(new, radii([lines[i] for i in at], [spans[i] for i in at], [width[i] for i in at])))
+    out = [got[k] if k in got else _KEPT[k] for k in keys]
+    if len(_KEPT) + len(got) > KEPT_LINES:
+        _KEPT.clear()
+    _KEPT.update(got)
+    return out
 
 
 def _clean(xy):
@@ -150,7 +176,7 @@ class caps:
             starts.append(zero)
             spans.append((max(zero - w, 0.0), min(end + w, float(np.sum(dnp.hypot(*np.diff(lines[-1], axis=0).T))))))
         self.bends, k = {}, 2 * BRAKE_ACCEL
-        for i, zero, (arc, r) in zip(ids, starts, radii(lines, spans, [2.0 * self.half[i] for i in ids])):
+        for i, zero, (arc, r) in zip(ids, starts, _kept_radii(lines, spans, [2.0 * self.half[i] for i in ids])):
             on = np.isfinite(r)
             arc, v2 = arc[on] - zero, corner_speed2(r[on])
             # (the least, at each, of every bend's speed spread along the road: from those before it, from those after)

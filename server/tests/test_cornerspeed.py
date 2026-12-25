@@ -55,3 +55,17 @@ def test_a_road_goes_on_into_the_one_ahead_though_their_lines_stand_apart():
     loop = np.c_[100.0 + 40.0 * np.sin(a), 1.8 - 40.0 + 40.0 * np.cos(a)]
     lines = [np.array([[0.0, 0.0], [100.0, 0.0]]), np.array([[100.0, 1.8], [400.0, 1.8]]), loop]
     assert np.isinf(cs.caps(lines, [5.6] * 3, [(0, 100.0, 1, 0.0), (0, 100.0, 2, 0.0)])(0, np.array([50.0, 100.0]))).all()
+
+
+def test_a_line_s_radii_are_the_same_to_the_bit_whatever_is_read_with_it():
+    # (kept from one map read to the next: what a road was first read with is not to show in its speeds)
+    rng = np.random.default_rng(1)
+    lines = [np.cumsum(rng.normal(0.0, 9.0, (n, 2)), axis=0) + rng.uniform(-9e3, 9e3, 2) for n in rng.integers(2, 40, 60)]
+    spans = [(0.0, float(np.hypot(*np.diff(x, axis=0).T).sum())) for x in lines]
+    width = list(rng.uniform(4.0, 14.0, len(lines)))
+    together = cs.radii(lines, spans, width)
+    assert any(np.isfinite(r).any() for _at, r in together)
+    cs._KEPT.clear()
+    cs._kept_radii(lines[40:], spans[40:], width[40:])
+    for got in ([cs.radii([x], [s], [w])[0] for x, s, w in zip(lines, spans, width)], cs._kept_radii(lines, spans, width)):
+        assert all(np.array_equal(a, c) and np.array_equal(b, d) for (a, b), (c, d) in zip(together, got))
