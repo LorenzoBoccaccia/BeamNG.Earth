@@ -206,8 +206,9 @@ def measure(name, threads=1, approach=None, plans_format=None):
         structures = [s for fid, spec, xy, z, _lon in bridges.parts(cells, box)
                       for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
                       if s is not None] + _tunnel_chains(tunnels, cells, box, ground)
+        lines = road_lines(cells, site.frame, roads)
         for st in structures:
-            _measure_structure(report, st, structures, ground, nodes, corner)
+            _measure_structure(report, st, structures, ground, nodes, corner, lines)
     return {"site": name, **report.result()}
 
 
@@ -409,6 +410,24 @@ def _arcs(line, xy):
     return s[k] + t[n, k] * (s[k + 1] - s[k])
 
 
+def _owned_first(cells, roads):
+    """[(cell, index, spec)] of every road, the copies the cells own before their neighbours'."""
+    return [(f, i, sp) for owned in (True, False) for f in cells for i, sp in enumerate(roads.road_specs(f))
+            if sp is not None and (f.own is None or bool(f.own[i])) == owned]
+
+
+def road_lines(cells, frame, roads):
+    """{feature id: its whole line (k, 2)}, where the road is solved, graded and drawn (its placement)."""
+    placement, out = roads.placement_context(cells), {}
+    for f, i, spec in _owned_first(cells, roads):
+        fid = str(f.ids[i])
+        rings = [r for part in f.parts(i) for r in part if len(r) >= 2]
+        if fid not in out and rings:
+            ring = placement.ring(frame, f, i, np.asarray(rings[0], np.float64), spec, fid)
+            out[fid] = np.c_[mapgeom.enu_xy(f, frame, ring)].astype(np.float64)
+    return out
+
+
 def _measure_ground(report, cells, frame, ground, roads, corner):
     """Every road on the ground near the place along three wheel tracks."""
     seen = set()
@@ -418,11 +437,7 @@ def _measure_ground(report, cells, frame, ground, roads, corner):
     # (a road as the cell that owns it has it, the copy its road tile draws, before a neighbour's: a neighbour's copy
     # may lack its tags, a61's motorway b62acf67 3 lanes wide in 14/8509/5512 with no lane count where its own cell
     # and seven others have its 2 lanes, its wheel track measured 2 m out on the batter, #778)
-    for feats, i, spec in [(f, i, sp) for owned in (True, False) for f in cells
-                           for i, sp in enumerate(roads.road_specs(f))
-                           if (f.own is None or bool(f.own[i])) == owned]:
-        if spec is None:
-            continue
+    for feats, i, spec in _owned_first(cells, roads):
         fid = str(feats.ids[i])
         for j, ring in enumerate(roads.ground_parts(feats, i)):
             if (fid, j) in seen:
@@ -531,9 +546,9 @@ def _joined_at(a, b, end, nodes):
     return any(c in at_a and math.hypot(x - end[0], y - end[1]) <= JOIN_SAME_M for c, x, y in nodes.get(b, ()))
 
 
-def _lead(st, start, structures, ground, nodes):
+def _lead(st, start, structures, ground, nodes, lines):
     """(xy, z) of LEAD_M before (start) or after st, ordered along the drive: on the nearest deck or tunnel that joins st
-    there and goes on outwards, else on the ground straight on. Another road's deck or tunnel joins st only where the map
+    there and goes on outwards, else on the ground along its own road (_along). Another road's deck or tunnel joins st only where the map
     joins the two roads (a map node of both at st's end: _joined_at, nodes from map_nodes), the same road's next part
     where it lies (#143): a structure's end lying within JOIN_M of another's in plan, at any height, was taken for its
     road going on. Paris's deck over the Porte Maillot went on into a tube 8 m under it, a spike no car drives, and
@@ -568,15 +583,40 @@ def _lead(st, start, structures, ground, nodes):
     elif _dead_end(feature, end, nodes):
         xy, z = np.zeros((0, 2)), np.zeros(0)
     else:
-        xy = end + np.arange(1, LEAD_M + 1)[:, None] * out
+        xy = _along(lines.get(feature), end, out)
         z = ground(xy)
     return (xy[::-1], z[::-1]) if start else (xy, z)        # (from the joined end outwards: reversed before st)
+
+
+def _along(line, end, out):
+    """(LEAD_M, 2) every metre on from a structure's end, outwards (out: its direction there): along its road's line
+    (road_lines; None: straight on), and straight on past the line's own end. Straight on from the end of the deck over
+    the Porte Maillot's tunnel, the lead left its 5.5 m wide road where that bends, and measured the bank beside it as
+    a 0.33 m step in the road."""
+    step = np.arange(1, LEAD_M + 1.0)
+    if line is None:
+        return end + step[:, None] * out
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+    at = float(_arcs(line, end[None])[0])
+    k = min(max(int(np.searchsorted(s, at, side="right")) - 1, 0), len(line) - 2)
+    if float(np.dot(line[k + 1] - line[k], out)) < 0:
+        line, at = line[::-1], s[-1] - at
+        s = s[-1] - s[::-1]
+    left = s[-1] - at               # (m of the road's own line past the end)
+    on = step[step <= left]
+    path = np.c_[dnp.interp(at + on, s, line[:, 0]), dnp.interp(at + on, s, line[:, 1])]
+    if len(on) == LEAD_M:
+        return path
+    if not len(on):                 # (a deck is built up to ~3 m past its road's map end)
+        return end + step[:, None] * out
+    d = line[-1] - line[-2]
+    return np.concatenate([path, line[-1] + (step[len(on):] - left)[:, None] * d / dnp.hypot(*d)])
 
 
 def _dead_end(feature, end, nodes):
     """Whether the map continues no road past a structure's end: its road's own map node there (within JOIN_SAME_M) is
     no other road's. A map's road has a node at each of its ends and where another road joins it, which that road holds
-    too: a node of its own alone is where it stops. No car drives past it, and its lead (the ground straight on) measured
+    too: a node of its own alone is where it stops. No car drives past it, and its lead (the ground past it) measured
     terrain no road is on: the mountain over the Galleria Adige-Garda's mapped end at Torbole, the cliff past an 11 m
     gallery off the Galleria Casagranda (#481). A road going on past the structure with no node there keeps its lead.
     Its node there is the nearest of its own: the 11 m gallery's other end, the junction, lies 10 m off too."""
@@ -593,9 +633,10 @@ def _every_metre(xy, z):
     return np.c_[dnp.interp(ss, s, xy[:, 0]), dnp.interp(ss, s, xy[:, 1])], dnp.interp(ss, s, z)
 
 
-def _measure_structure(report, st, structures, ground, nodes, corner):
-    """A bridge deck or a tunnel floor on its profile, with LEAD_M of what joins it before and after (nodes: map_nodes)."""
-    (bxy, bz), (axy, az) = _lead(st, True, structures, ground, nodes), _lead(st, False, structures, ground, nodes)
+def _measure_structure(report, st, structures, ground, nodes, corner, lines):
+    """A bridge deck or a tunnel floor on its profile, with LEAD_M of what joins it before and after (nodes: map_nodes, lines:
+    road_lines)."""
+    (bxy, bz), (axy, az) = (_lead(st, start, structures, ground, nodes, lines) for start in (True, False))
     path, profile = _every_metre(np.concatenate([bxy, st.xy, axy]), np.concatenate([bz, st.z, az]))
     report.add({"part": st.fid, "class": st.spec.cls, "surface": st.surface}, path, profile, _inside(path), centre=True,
                cap=corner(_feature(st.fid), path))
