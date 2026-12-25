@@ -455,3 +455,15 @@ def test_two_carriageways_along_each_other_are_one_surface_between_their_interse
         b1 = min(b + 1, int(js.off[pb + 1]) - 1)
         off.append(abs(z[a] - (1 - t) * (z[b] + d * js.lean[b]) - t * (z[b1] + d * js.lean[b1])))
     assert max(off) < 0.02, max(off)
+
+def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
+    # (Tamar, Silistra, Vienna's Kennedybruecke: an inside wheel climbed 0.11 to 0.18 m from the one leg to the other in a metre)
+    line = np.concatenate([_line(-300, 0, 0, 0)[:-1], _line(0, 0, 0, 300)])
+    net, sm, pr, js, z = _solve([_m("bend", line, cls="residential"), _m("side", _line(-200, 300, 200, 300), cls="residential")],
+                                lambda xy: 10.0 + 0.08 * xy[:, 0])
+    p = _path(net, "bend")
+    (a, b, d), = pr.chains[p]["corners"]
+    s, k = sm.s[sm.of(p)], sm.of(p)
+    assert abs(b - a - 8.0) < 0.6 and abs(d) == 4.0
+    edge = np.interp([a, b], s, z[k]) + d * np.interp([a, b], s, js.lean[k])
+    assert abs(edge[0] - edge[1]) < 0.03, edge

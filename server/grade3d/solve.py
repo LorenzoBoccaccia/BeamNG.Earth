@@ -868,6 +868,30 @@ def _near_rows(chains, off, Z, E, bank0, sl, under):
     return dict(M=M, lo=[v for v, _w in lim], hi=[w for _v, w in lim], m=m, k=k)
 
 
+def _corner_rows(chains, off, coff, N, E, bank0, unit):
+    """{as _near_rows', "cost" what a m of its excess costs}: the two legs of a corner tighter than its lanes at one height at their inside edge
+    (surfaces.corners). A step there is a metre of road bent by so much, and is weighed against the earth as a vertical
+    curve is (CURVE_SHARE of LAW_W up to LAW_KNEE_G, all of it past that), not before it (m 0: _tie_rows' order): before it, 3 cm
+    at a kink of Compiegne's ring lifted a primary 0.9 m."""
+    M, lo, hi, cost, k = [], [], [], [], []
+    for p, c in enumerate(chains):
+        s = np.asarray(c["s"], np.float64)
+        for a, b, d in c.get("corners", ()):
+            row, bank = sp.csr_matrix((1, N)), 0.0
+            for at, sign in ((a, 1.0), (b, -1.0)):
+                j = int(np.clip(np.searchsorted(s, at, side="right") - 1, 0, len(s) - 2))
+                t, i = (at - s[j]) / (s[j + 1] - s[j]), int(off[p]) + j
+                row = row + sign * (_shift(_curves.basis(c["curve"], [at]), int(coff[p]), N) + d * ((1.0 - t) * E[i] + t * E[i + 1]))
+                bank += sign * d * ((1.0 - t) * bank0[i] + t * bank0[i + 1])
+            for free, share in ((0.0, CURVE_SHARE), (LAW_KNEE_G, 1.0 - CURVE_SHARE)):
+                M.append(row)
+                lo.append(-bank - free)
+                hi.append(-bank + free)
+                cost.append(share * LAW_W * unit[p])
+                k.append(-1 - p)
+    return dict(M=M, lo=lo, hi=hi, m=[0.0] * len(M), k=k, cost=cost)
+
+
 def _taus(chains):
     """(N,) the chains' tau, 0 at their cross slopes' columns."""
     return np.concatenate([np.r_[np.asarray(c["tau"], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
@@ -932,10 +956,15 @@ def program(problem):
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
     under = _under(chains, couplings)
     ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
+    corner = _corner_rows(chains, off, coff, N, E, bank0, unit)
+    price = corner.pop("cost")
+    for name, more in corner.items():
+        near[name] = near[name] + more
     if ease["M"] or near["M"]:
         ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"], np.zeros(len(near["M"]))],
                     m=np.r_[ties["m"], ease["m"], near["m"]], k=ties["k"] + ease["k"] + near["k"])
     kq = len(ties["lim"])
+    wq = np.r_[np.zeros(kq - len(price)), price]
     own = ties["lim"][:kq - len(near["M"])]
     ties["lo"], ties["hi"] = np.r_[-own, near["lo"]], np.r_[own, near["hi"]]
     aims = [(p, *a) for p, c in enumerate(chains) for a in c.get("aim", ())]
@@ -1018,7 +1047,7 @@ def program(problem):
     wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
     wl = LAW_W * laws["m"] * (unit[[g[1] for g in laws["group"]]] if kl else 1.0)
     first = np.where([g[0] == "curve" for g in laws["group"]], CURVE_SHARE, 1.0) if kl else 1.0
-    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), np.zeros(2 * kq), wa, wa]
+    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), wq, wq, wa, wa]
     lay = dict(lifts=lifts, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
     hi = np.full(ncol, np.inf)
     hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G

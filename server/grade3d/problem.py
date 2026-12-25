@@ -250,6 +250,7 @@ def part(ch, i0, i1):
            and v is not None}
     out.update(s=s[i0:i1 + 1] - s[i0], ds=ch["ds"][i0:i1], glim=ch["glim"][i0:i1], step=ch["step"],
                line=None if ch["line"] is None else ch["line"][i0:i1 + 1])
+    out["corners"] = [(a - s[i0], b - s[i0], d) for a, b, d in ch["corners"] if a >= s[i0] and b <= s[i1]]
     for k in ("starts", "mouths", "events", "must"):
         v = np.asarray(ch[k], np.float64)
         out[k] = v[(v >= s[i0]) & (v <= s[i1])] - s[i0]
