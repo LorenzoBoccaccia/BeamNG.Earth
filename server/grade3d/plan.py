@@ -56,6 +56,7 @@ from . import laws as _laws, outputs, problem as _problem, shoulders
 
 TOL_M = 0.01                # m of shortfall that is none
 TIE = 1.0e-4                # (laws: the moves' cost against a metre of room, between equal answers)
+PRICE_TOL = 1.0e-7          # (alone: a sample's reduced cost that is none, HiGHS's own dual tolerance)
 REACH_M = 400.0             # m round a shortfall the roads that may move lie within (speed_taper_m's longest taper)
 BESIDE_SIN = _problem.MIN_SIN   # the sine of the angle two roads beside each other run at, at most (a crossing beyond)
 SLACK_COST = 1.0e6          # (no answer's diagnosis: a metre left short costs this many times the dearest metre moved)
@@ -262,10 +263,11 @@ def nodes(samples):
 
 class _Program:
     """The moves of the paths within REACH_M of the points at (reach) as one linear program (the module's laws): columns
-    p, q (n each: each sample's move d = p - q, + to its path's left), (vx, vy) per free node, then extra (the caller's);
-    rows <= (taper, the shortfalls) and = (the nodes)."""
+    p, q (n each: each sample's move d = p - q, + to its path's left), (vx, vy) per free node; rows <= (taper, the
+    shortfalls) and = (the nodes). The same taper and node rows over the moves themselves, two-sided: rows, lo, hi
+    (columns d, then (vx, vy) per free node: alone's)."""
 
-    def __init__(self, network, samples, c, at, extra=0):
+    def __init__(self, network, samples, c, at):
         mem = network.members
         self.c, self.samples = c, samples
         self.sign = _sign_of(c)
@@ -311,33 +313,34 @@ class _Program:
                 if (p, i) not in tied:
                     held[self.base[p] + i] = True
         self.held = held
-        self.X = 2 * n + 2 * len(self.free)         # (the first extra column)
-        self.N = self.X + extra
+        self.N = 2 * n + 2 * len(self.free)
+        self.first, self.weight = self._places()
         self.ub = ([], [], [], [])
         self.eq = ([], [], [], [])
-        self.frozen = (0, 0, sp.csr_matrix((0, self.N)))     # (freeze's)
         self.cost = np.maximum(span, 1e-3) * half * (kmh / _laws.REF_KMH) ** 2
-        lim = {}
-
-        def limits(v):
-            if v not in lim:
-                lim[v] = taper_limits(v)
-            return lim[v]
-        for p in self.paths:                # the taper: each path's move's slope and bend
-            s, b0 = samples.s[samples.of(p)], self.base[p]
-            for i in range(len(s) - 1):
-                h = float(s[i + 1] - s[i])
-                if h > 0:
-                    rate = limits(max(kmh[b0 + i], kmh[b0 + i + 1]))[0] * h
-                    self.le([(b0 + i + 1, 1.0), (b0 + i, -1.0)], rate)
-                    self.le([(b0 + i + 1, -1.0), (b0 + i, 1.0)], rate)
-            for i in range(1, len(s) - 1):
-                h0, h1 = float(s[i] - s[i - 1]), float(s[i + 1] - s[i])
-                if h0 > 0 and h1 > 0:
-                    bend = limits(max(kmh[b0 + i - 1:b0 + i + 2]))[1] * (h0 + h1) / 2
-                    w = [(b0 + i + 1, 1.0 / h1), (b0 + i, -1.0 / h1 - 1.0 / h0), (b0 + i - 1, 1.0 / h0)]
-                    self.le(w, bend)
-                    self.le([(j, -v) for j, v in w], bend)
+        # the taper: each path's move's slope and bend, two rows each (<= and >=), path after path, its slopes first
+        self.of = np.repeat(self.paths, [samples.of(p).stop - samples.of(p).start for p in self.paths]).astype(np.int64)
+        self.s = samples.s[fj]
+        fastest, at_v = np.unique(kmh, return_inverse=True)
+        lim = np.array([taper_limits(v) for v in fastest]).reshape(-1, 2)
+        self.slope, self.bend = lim[at_v, 0], lim[at_v, 1]
+        h = np.diff(self.s)
+        run = (self.of[1:] == self.of[:-1]) & (h > 0)       # (sample j and the next: one path's, apart)
+        a = np.flatnonzero(run)
+        b = np.flatnonzero(run[:-1] & run[1:]) + 1
+        h0, h1 = h[b - 1], h[b]
+        r = np.r_[np.tile(np.arange(len(a)), 2), np.tile(len(a) + np.arange(len(b)), 3)]
+        cc = np.r_[a + 1, a, b + 1, b, b - 1]
+        v = np.r_[np.ones(len(a)), -np.ones(len(a)), 1.0 / h1, -1.0 / h1 - 1.0 / h0, 1.0 / h0]
+        most = np.r_[lim[np.maximum(at_v[a], at_v[a + 1]), 0] * h[a],
+                     lim[np.maximum(np.maximum(at_v[b - 1], at_v[b]), at_v[b + 1]), 1] * (h0 + h1) / 2]
+        order = np.lexsort((np.r_[a, b], np.repeat([0, 1], [len(a), len(b)]), np.r_[self.of[a], self.of[b]]))
+        D = sp.csr_matrix((v, (r, cc)), shape=(len(most), n))[order]
+        most = most[order]
+        both = np.arange(2 * len(most)).reshape(2, -1).T.ravel()        # (each row, then its negative)
+        self.taper = sp.hstack([sp.vstack([D, -D], format="csr")[both], sp.vstack([-D, D], format="csr")[both],
+                                sp.csr_matrix((2 * len(most), self.N - 2 * n))], format="csr")
+        self.most = np.repeat(most, 2)
         for g, members in enumerate(self.free):    # a free node: each path's move there the node's along its left
             for p, i in members:
                 j = self.base[p] + i
@@ -347,33 +350,48 @@ class _Program:
                 cc.extend((j, n + j, 2 * n + 2 * g, 2 * n + 2 * g + 1))
                 v.extend((1.0, -1.0, -float(nrm[j, 0]), -float(nrm[j, 1])))
                 bb.append(0.0)
+        r, cc, v, bb = self.eq
+        E = sp.csr_matrix((v, (r, cc)), shape=(len(bb), self.N))
+        self.rows = sp.vstack([sp.hstack([D, sp.csr_matrix((len(most), self.N - 2 * n))]),
+                               sp.hstack([E[:, :n], E[:, 2 * n:]])], format="csr")
+        self.rows.eliminate_zeros()
+        self.lo, self.hi = np.r_[-most, np.zeros(len(bb))], np.r_[most, np.zeros(len(bb))]
 
-    def le(self, terms, b, extra=()):
-        """sum(w d_j) (+ sum(w x_col) over extra [(column, w)]) <= b, over terms [(j, w)]: a row's index."""
+    def le(self, terms, b):
+        """sum(w d_j) <= b, over terms [(j, w)]: a row's index (solve's, past the taper's)."""
         r, cc, v, bb = self.ub
         row = len(bb)
         for j, w in terms:
             r.extend((row, row))
             cc.extend((j, self.n + j))
             v.extend((w, -w))
-        for j, w in extra:
-            r.append(row)
-            cc.append(j)
-            v.append(w)
         bb.append(b)
-        return row
+        return self.taper.shape[0] + row
 
     def at_s(self, k):
         """[(column, weight)] of the move of path PA[k] at point k's arc length (its two samples round it)."""
+        j, w = self.first[k], self.weight[k]
+        return [(j, 1.0)] if w is None else [(j, 1.0 - w), (j + 1, w)]
+
+    def _places(self):
+        """(first, weight) per point of the contacts: the column of the sample before it on its path and the next one's
+        weight there (None: a path of one sample; a path not in the program: no column)."""
         c, samples = self.c, self.samples
-        p = int(c.PA[k])
-        s = samples.s[samples.of(p)]
-        if len(s) < 2:
-            return [(self.base[p], 1.0)]
-        x = float(c.S[k])
-        i = int(np.clip(np.searchsorted(s, x) - 1, 0, len(s) - 2))
-        t = float(np.clip((x - s[i]) / max(float(s[i + 1] - s[i]), 1e-9), 0.0, 1.0))
-        return [(self.base[p] + i, 1.0 - t), (self.base[p] + i + 1, t)]
+        first, weight = [None] * len(c.S), [None] * len(c.S)
+        by = np.argsort(c.PA, kind="stable")
+        for ks in np.split(by, np.flatnonzero(np.diff(c.PA[by])) + 1):
+            p = int(c.PA[ks[0]]) if len(ks) else None
+            if p not in self.base:
+                continue
+            s, x = samples.s[samples.of(p)], c.S[ks]
+            if len(s) < 2:
+                at, w = np.zeros(len(ks), np.int64), [None] * len(ks)
+            else:
+                at = np.clip(np.searchsorted(s, x) - 1, 0, len(s) - 2)
+                w = np.clip((x - s[at]) / np.maximum(s[at + 1] - s[at], 1e-9), 0.0, 1.0).tolist()
+            for k, j, v in zip(ks.tolist(), (self.base[p] + at).tolist(), w):
+                first[k], weight[k] = j, v
+        return first, weight
 
     def apart(self, row):
         """[(j, w)]: minus the two moves apart along a shortfall's ray (row: shortfalls'), so that apart <= -short
@@ -385,25 +403,94 @@ class _Program:
         wb = float(self.sign[a] * (c.N[a] @ ray))
         return [(j, wa * w) for j, w in self.at_s(k)] + [(j, -wb * w) for j, w in self.at_s(a if t <= 0.5 else b)]
 
-    def freeze(self):
-        """Builds the <= rows so far once, for a program solved round after round with a few rows more each (laws'):
-        solve builds only the rows added since. The rows past them are the ones a round may take back."""
-        r, cc, v, bb = self.ub
-        self.frozen = (len(r), len(bb), sp.csr_matrix((v, (r, cc)), shape=(len(bb), self.N)))
+    def alone(self, asks):
+        """[room (len(rows),)] per ask [rows (shortfalls')]: the most room (m) the moves give an ask's rows with no
+        other ask's beside them, the earth moved (cost, TIE's) between equal answers.
+
+        Each is solved over the samples round its rows alone, the moves past them 0. The answer is the whole program's
+        where no sample past them is worth moving at the rows' prices (row_dual: its reduced cost, no more than its own
+        earth's); where one is, the road round it is taken in and the ask solved again."""
+        from .solve import LP, NotSolved, highs
+        n, base = self.n, np.array([self.base[p] for p in self.paths], np.int64)
+        end = np.r_[base[1:], n]
+        by_col, first_node = self.rows.tocsc(), self.rows.shape[0] - len(self.eq[3])
+        cost = self.cost * (TIE / max(float(self.cost.max()), 1e-9))
+        place = np.full(self.rows.shape[1], -1, np.int64)       # (a column's place in the program at hand)
+
+        def entries(m, lines):
+            """(line's place in lines, minor index, value) of a compressed matrix's major lines."""
+            k = m.indptr[lines + 1] - m.indptr[lines]
+            at = np.repeat(m.indptr[lines] - (np.cumsum(k) - k), k) + np.arange(int(k.sum()))
+            return np.repeat(np.arange(len(lines)), k), m.indices[at], m.data[at]
+
+        def take_in(js, much):
+            """The free samples of js' paths within much times a road's reach (m along it) of js, on."""
+            which = np.searchsorted(self.paths, self.of[js])
+            for j, w in zip(js.tolist(), which.tolist()):
+                a, b = base[w], end[w]
+                r = much * (short.max() / self.slope[j] + self.slope[j] / self.bend[j])
+                i0, i1 = np.searchsorted(self.s[a:b], (self.s[j] - r, self.s[j] + r))
+                at = slice(a + i0, min(a + i1 + 1, b))
+                on[at] = ~self.held[at]
+            return np.unique(np.concatenate([ds] + [np.arange(base[w], end[w]) for w in np.unique(which)]))
+        out, on = [], np.zeros(n, bool)
+        for rows in asks:
+            k, terms = len(rows), [self.apart(row) for row in rows]
+            short = np.array([row[5] for row in rows])
+            ri = np.repeat(np.arange(k), [len(x) for x in terms])
+            rj = np.array([j for x in terms for j, _w in x], np.int64)
+            rw = np.array([w for x in terms for _j, w in x])
+            if self.held[rj].all():
+                out.append(np.zeros(k))
+                continue
+            # (the length a road takes to move the shortfall aside and straighten)
+            much, ds = 1.0, np.zeros(0, np.int64)
+            ds = take_in(np.unique(rj), much)
+            while True:
+                ds = ds[on[ds]]
+                law = np.unique(entries(by_col, ds)[1])
+                node = np.unique(entries(self.rows, law[law >= first_node])[1])
+                node = node[node >= n]                  # (a node those samples meet: every road's row there)
+                law = np.union1d(law, entries(by_col, node)[1])
+                m, w, g = len(law), len(ds), len(node)
+                place[ds], place[node] = np.arange(w), 2 * w + np.arange(g)
+                li, lj, lv = entries(self.rows, law)
+                at, rat = place[lj], place[rj]
+                place[ds] = place[node] = -1
+                d, v, a = (at >= 0) & (lj < n), (at >= 0) & (lj >= n), rat >= 0
+                A = sp.csr_matrix((np.r_[lv[d], -lv[d], lv[v], rw[a], -rw[a], np.ones(k)],
+                                   (np.r_[li[d], li[d], li[v], m + ri[a], m + ri[a], m + np.arange(k)],
+                                    np.r_[at[d], w + at[d], at[v], rat[a], w + rat[a], 2 * w + g + np.arange(k)])),
+                                  shape=(m + k, 2 * w + g + k))
+                res = highs(LP(np.r_[cost[ds], cost[ds], np.zeros(g), -np.ones(k)], A,
+                               np.r_[self.lo[law], np.full(k, -np.inf)], np.r_[self.hi[law], np.zeros(k)],
+                               np.r_[np.zeros(2 * w), np.full(g, -np.inf), np.zeros(k)],
+                               np.r_[np.full(2 * w + g, np.inf), short], []))
+                if res.status != "Optimal":
+                    raise NotSolved("grade3d: the room between roads beside each other not solved (#319): HiGHS %s" % res.status)
+                past = lj < n
+                js, at = np.unique(np.r_[lj[past], rj], return_inverse=True)
+                worth = np.bincount(at, np.r_[lv[past] * res.row_dual[:m][li[past]], rw * res.row_dual[m:][ri]])
+                more = js[(np.abs(worth) > cost[js] + PRICE_TOL) & ~on[js] & ~self.held[js]]
+                if not len(more):
+                    break
+                much *= 1.5
+                ds = take_in(more, much)
+            on[ds] = False
+            out.append(res.x[2 * w + g:])
+        return out
 
     def solve(self, cvec, bounds):
         from .solve import highs, lp_of
         r, cc, v, bb = self.ub
-        n0, m0, A0 = self.frozen
-        A1 = sp.csr_matrix((v[n0:], (np.asarray(r[n0:], np.int64) - m0, cc[n0:])), shape=(len(bb) - m0, self.N))
-        A = sp.vstack([A0, A1], format="csr")
+        A = sp.vstack([self.taper, sp.csr_matrix((v, (r, cc)), shape=(len(bb), self.N))], format="csr")
         r, cc, v, be = self.eq
         E = sp.csr_matrix((v, (r, cc)), shape=(len(be), self.N)) if be else None
-        self.A, self.b_ub, self.E, self.b_eq = A, np.asarray(bb, np.float64), E, (np.asarray(be) if be else None)
+        self.A, self.b_ub, self.E, self.b_eq = A, np.r_[self.most, bb], E, (np.asarray(be) if be else None)
         return highs(lp_of(cvec, A_ub=A, b_ub=self.b_ub, A_eq=E, b_eq=self.b_eq, bounds=bounds))
 
     def bounds(self):
-        return [(0.0, 0.0) if h else (0.0, None) for h in self.held] * 2 + [(None, None)] * (self.X - 2 * self.n)
+        return [(0.0, 0.0) if h else (0.0, None) for h in self.held] * 2 + [(None, None)] * (self.N - 2 * self.n)
 
 
 def _sign_of(c):
@@ -419,9 +506,8 @@ def _sign_of(c):
 def laws(network, samples, problem):
     """The room's law, before the heights (region step 6): of every two roads on the ground beside each other short of
     the wall's room, whatever their heights (shortfalls, walled=False), each pair of paths is asked alone whether a move
-    aside in plan gives it that room: the module's one program over every shortfall's reach (moves' own), its room rows
-    those of pairs that share no path, round after round (pairs that share no path do not compete: the coordinator's
-    ruling on #764), the most room in all, the earth moved only between equal answers. Holds what the heights cannot change (_Program's held: a bridge, a tunnel,
+    aside in plan gives it that room (_Program.alone: the module's one program over every shortfall's reach, moves' own,
+    its room rows the pair's), the most room in all, the earth moved only between equal answers. Holds what the heights cannot change (_Program's held: a bridge, a tunnel,
     a track, the nodes those meet, a road's end that meets nothing). Where no move gives a pair its room even alone (short
     by more than TOL_M), the height program gets the room's law there: the two within grading.WALL_CUT_M of each other
     (couplings "within", why ("room", (path a, path b))): one level, the earth between them a slope, no wall. Asked
@@ -433,7 +519,6 @@ def laws(network, samples, problem):
     plan_cost (s, the pairs' programs' time). The number of "within" couplings added."""
     import time
     import grading
-    from .solve import NotSolved
     problem.plan_reach, problem.plan_short, problem.plan_cost = np.zeros((0, 2)), set(), 0.0
     plain = _plain_contacts(network, samples, problem)
     if plain is None:
@@ -451,35 +536,9 @@ def laws(network, samples, problem):
     t0 = time.perf_counter()
     order = sorted(pairs)
     flat = [row for pair in order for row in pairs[pair]]
-    col = np.cumsum([0] + [len(pairs[pair]) for pair in order])      # (each pair's first room column, past pr.X)
-    rounds = []                             # [(paths used, [pair index])]: pairs that share no path, asked together
-    for i, pair in enumerate(order):
-        for used, members in rounds:
-            if not used & set(pair):
-                used.update(pair)
-                members.append(i)
-                break
-        else:
-            rounds.append((set(pair), [i]))
-    pr = _Program(network, samples, c, problem.plan_reach, extra=len(flat))
-    unit = TIE / max(float(pr.cost.max()), 1e-9)
-    cvec = np.r_[pr.cost * unit, pr.cost * unit, np.zeros(pr.X - 2 * pr.n), -np.ones(len(flat))]
-    base, ub0 = pr.bounds(), [len(x) for x in pr.ub]
-    pr.freeze()
-    room = np.zeros(len(flat))
-    for _used, members in rounds:
-        bounds = base + [(0.0, 0.0)] * len(flat)
-        for i in members:
-            for j in range(col[i], col[i + 1]):     # (room_j <= the two moves apart: room_j + apart <= 0)
-                pr.le(pr.apart(flat[j]), 0.0, [(pr.X + j, 1.0)])
-                bounds[pr.X + j] = (0.0, flat[j][5])
-        res = pr.solve(cvec, bounds)
-        for x, n in zip(pr.ub, ub0):
-            del x[n:]
-        if res.status != "Optimal":
-            raise NotSolved("grade3d: the room between roads beside each other not solved (#319): HiGHS %s" % res.status)
-        for i in members:
-            room[col[i]:col[i + 1]] = res.x[pr.X + col[i]:pr.X + col[i + 1]]
+    col = np.cumsum([0] + [len(pairs[pair]) for pair in order])      # (each pair's first row in flat)
+    pr = _Program(network, samples, c, problem.plan_reach)
+    room = np.concatenate(pr.alone([pairs[pair] for pair in order]))
     seen, n0 = set(), len(problem.couplings)
     for i, pair in enumerate(order):
         prow = flat[col[i]:col[i + 1]]
@@ -529,7 +588,7 @@ def moves(network, samples, problem, pieces, z, where=None):
         return out
     pr = _Program(network, samples, c, problem.plan_reach)
     short_rows = [pr.le(pr.apart(row), -(row[5] - TOL_M)) for row in rows]
-    cvec = np.r_[pr.cost, pr.cost, np.zeros(pr.X - 2 * pr.n)]
+    cvec = np.r_[pr.cost, pr.cost, np.zeros(pr.N - 2 * pr.n)]
     bounds = pr.bounds()
     res = pr.solve(cvec, bounds)
     if res.status != "Optimal":

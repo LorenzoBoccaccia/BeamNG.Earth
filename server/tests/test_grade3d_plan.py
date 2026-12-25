@@ -140,6 +140,29 @@ def test_a_node_moves_with_every_road_joined_there():
     assert node[0][1] > 6.3 + 0.5
 
 
+def test_a_pair_s_room_is_the_whole_program_s_however_little_road_it_starts_from():
+    # (_Program.alone solves a pair over the road round its shortfalls, taking more in while the prices ask for it: from
+    # next to nothing, from its own reach or with every road in at once it gives one answer, a shared node on the way)
+    ms = [_m("primary", _line(-300, 0, 300, 0), 3.3, 7.3, "primary", kmh=50.0),
+          _m("residential", _line(-300, 6.3, 30, 6.3, n=166), 1.75, 3.75, "residential", kmh=50.0),
+          _m("street", _line(30, 6.3, 30, 60, n=28), 1.75, 3.75, "residential", kmh=50.0),
+          _m("lane", _line(30, 6.3, 60, 6.3, n=16), 1.75, 3.75, "residential", kmh=50.0)]
+    net, sm, pr = _laws(ms)
+    c = shoulders.contacts(net, outputs.pieces_on_paths(net, sm, np.zeros(len(sm))), None)
+    pairs = {}
+    for row in plan.shortfalls(sm, pr, c, np.zeros(len(c.P), bool), walled=False):
+        pairs.setdefault(tuple(sorted((int(c.PA[row[0]]), int(c.PA[row[2]])))), []).append(row)
+    prog = plan._Program(net, sm, c, pr.plan_reach)
+    assert pairs and prog.free
+    slope, bend = prog.slope, prog.bend
+    rooms = []
+    for prog.slope, prog.bend in ((slope, bend), (slope * 1e9, bend * 1e18), (slope * 1e-9, bend)):
+        rooms.append(np.concatenate(prog.alone(list(pairs.values()))))
+    short = np.array([row[5] for rows in pairs.values() for row in rows])
+    assert (rooms[0] < short - plan.TOL_M).any() and (rooms[0] > plan.TOL_M).any()     # (some room, not all of it)
+    assert np.allclose(rooms[0], rooms[2], atol=1e-6) and np.allclose(rooms[1], rooms[2], atol=1e-6)
+
+
 def test_the_taper_limits_are_the_build_s_speed_taper_s_terms():
     slope, bend = plan.taper_limits(50.0)
     assert np.isclose(slope, 1.875 / (50.0 * 50.0 / 155.0))
