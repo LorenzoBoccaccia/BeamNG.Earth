@@ -151,7 +151,7 @@ def _keep_near(data, prefix, frame, keep_m):
 def load(name, prefix="interchange", keep_m=None):
     """SimpleNamespace(frame, cells {key str: Features}, water {key str: Features}, sample(lat, lon) -> raw z, origin
     (lat, lon), md: the map data as the server's MapData.cell hands it on, its roads and water layers, built(key): the
-    roads cell as md hands it, where the 3D solve put them once md.plan_store_fn is set) of
+    roads cell as md hands it) of
     fixtures/PREFIX_NAME.npz; keep_m: only the roads within this of the place (_keep_near)."""
     with np.load(FIXTURES / f"{prefix}_{name}.npz", allow_pickle=False) as a:
         data = {k: _structured(k, a[k]) for k in a.files}
@@ -183,16 +183,13 @@ def load(name, prefix="interchange", keep_m=None):
         zf, inside = _bilinear(*fine, e, n)
         z = np.where(inside, zf, z)
         return z.reshape(a.shape)
-    # (each cell's roads as the server's map data hands them on (mapdata.MapData.cell): with the cells round it, where
-    # the 3D solve put them in plan once the caller gives md its plan store (md.plan_store_fn: MapData._planned, #319;
-    # the solve itself reads the map's own))
-    import mapdata
+    # (each cell's roads as the server's map data hands them on (mapdata.MapData.cell): with the cells round it)
     import neighbours
     # (a cell asked for as MapData.cell takes it: a CellKey, a (z, x, y) tuple (seacarve's) or 'z/x/y', mapdata._key)
-    md = SimpleNamespace(dem=SimpleNamespace(sample=sample), plan_store_fn=None)
+    md = SimpleNamespace(dem=SimpleNamespace(sample=sample))
 
     def built(key):
-        return mapdata.MapData._planned(md, key, "roads", cells.get(str(mapdata._key(key))))
+        return cells.get(str(mapdata._key(key)))
     md.cell = lambda key, **kw: SimpleNamespace(layers={"roads": built(key), "water": water.get(str(mapdata._key(key)))})
     for name_, f in cells.items():
         k = mapcells.CellKey(*(int(v) for v in name_.split("/")))
@@ -259,7 +256,6 @@ def measure(name):
         md = site.md
         store = grading.PlanStore(md, site.sample)
         store.frame_of = lambda region: site.frame
-        md.plan_store_fn = lambda: store    # (the roads where the 3D solve put them in plan: site.built, #319)
         grader = grading.Grader(site.frame, md, site.sample, store=store)
 
         def elev(la, lo):

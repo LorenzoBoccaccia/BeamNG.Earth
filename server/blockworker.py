@@ -186,9 +186,6 @@ class _State:
         # --roads off failed on it, #456. The process's state says which, either way: a test's states one after another)
         import roads as _roads
         _roads.SOLVED_DECKS_HOOK = gradingmod._solved_decks_hook if self.grading else None
-        if self.grading:
-            # (the roads layer the build reads is the 3D solve's, each road where it put it in plan: #319)
-            self.md.plan_store_fn = self.store
         # the lids a bare-earth DEM leaves out over a tunnel under a ground road (tunnellids.py, GitHub #1083)
         import tunnellids
         self.lids = (tunnellids.Lids(self.md, lambda la, lo, _d=self.dem: _d.sample(la, lo, gradingmod.PROFILE_ZOOM))
@@ -264,8 +261,7 @@ class _State:
 
     def store(self):
         """The process's grading.PlanStore (--grading on), made on first use: one for every anchor and frame, the plans
-        being the planning regions', whatever the anchor; the build's roads layer reads the 3D solve through it
-        (MapData.plan_store_fn)."""
+        being the planning regions', whatever the anchor."""
         with _STORE_LOCK:
             got = self.__dict__.get("plan_store")
             if got is None:

@@ -300,41 +300,6 @@ def test_z_at_reads_a_road_whichever_copy_of_it_was_solved():
     assert np.allclose(region.z_at(part, "rx", "set", pts, tan), 9.0)      # (another road, its name begun the same)
 
 
-def test_a_road_s_move_in_plan_is_read_with_its_height_off_the_part_that_has_it():
-    # (#319, #443: a part's moves are read as its heights are, the road's family and its way; a part that solved the road and
-    # moves it none moves it 0; a point is one part's, its height and its move both)
-    x = np.linspace(0.0, 100.0, 11)
-    line = np.c_[x, np.zeros_like(x)]
-    seg = lambda ln, z: (ln[:-1], ln[1:], z[:-1], z[1:])
-    move = np.c_[np.zeros(11), np.linspace(0.0, 1.0, 11)]
-    moved = region.Part({}, {("r", "set"): seg(line, np.full(11, 5.0))}, 0.0, {}, moves={("r", "set"): seg(line, move)})
-    still = region.Part({}, {("r", "set"): seg(line + [100.0, 0.0], np.full(11, 7.0))}, 0.0, {})
-    pts = np.array([[50.0, 0.0], [90.0, 0.0]])
-    tan = np.tile([1.0, 0.0], (2, 1))
-    assert np.allclose(region.move_at(moved, "r~lanes000-010", "set", pts, tan), [[0.0, 0.5], [0.0, 0.9]])
-    assert np.allclose(region.move_at(moved, "r", "deck", pts, tan), 0.0)     # (another mode: no move)
-    assert np.allclose(region.move_at(still, "r", "set", pts, tan), 0.0)
-    for parts in ([moved, still], [still, moved]):
-        z, v = region.heights(parts, "r", "set", np.array([[50.0, 0.0], [90.0, 0.0], [150.0, 0.0], [250.0, 0.0]]))
-        assert np.allclose(z[:3], [5.0, 5.0, 7.0]) and np.isnan(z[3])
-        assert np.allclose(v, [[0.0, 0.5], [0.0, 0.9], [0.0, 0.0], [0.0, 0.0]])
-
-
-def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_map_s_own(monkeypatch):
-    # (#319, #443: MapData hands a build the roads layer through the process's plan store, the solve the map's own)
-    from types import SimpleNamespace
-    import mapdata
-    import roads
-    monkeypatch.setattr(grading, "planned_roads", lambda store, md, key, f: ("planned", store, key, f))
-    md = SimpleNamespace(plan_store_fn=lambda: "store")
-    layer = [object()]
-    assert mapdata.MapData._planned(md, "16/1/2", "roads", layer) == ("planned", "store", "16/1/2", layer)
-    with roads.map_only():
-        assert mapdata.MapData._planned(md, "16/1/2", "roads", layer) is layer
-    assert mapdata.MapData._planned(md, "16/1/2", "buildings", layer) is layer
-    assert mapdata.MapData._planned(SimpleNamespace(plan_store_fn=None), "16/1/2", "roads", layer) is layer
-
-
 def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_with_its_place():
     # (a level-2 deck, and a road under it at level 1 that turns and comes back over it at level 3 20 m on: two clearances,
     # some 13 m to climb in the 40 m between them, which no grade limit allows. The clearances are the map's; the grade gives)
@@ -349,7 +314,7 @@ def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_wit
 
     def z(fid, x, along):
         q = np.array([[x, c]]) + np.outer([-1.0, 0.0, 1.0], along)
-        return region.heights([part], fid, "deck", q)[0][1]
+        return region.heights([part], fid, "deck", q)[1]
     need = gsh.HEADROOM_M + gsh.deck_depth(120.0) - 0.1
     assert z("mid", c - 10, (1.0, 0.0)) - z("lo", c - 10, (0.0, 1.0)) >= need
     assert z("hi", c + 10, (0.0, 1.0)) - z("mid", c + 10, (1.0, 0.0)) >= need

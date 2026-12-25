@@ -183,35 +183,14 @@ def _ranges(hit):
     return out
 
 
-def _roads_near(frame, md, home, x, y, mapped):
-    """[roads layer] of map cell home and the 8 round it as the build has them near the line vertex (x, y) (frame m):
-    the 3D solve asked only for the roads in reach, never for whole cells (which solved every road kilometres round a
-    vertex: half of a5_underpass's build, #938). In reach: a public road with its carriageway mapped within LOOK_M +
-    grade3d.plan.REACH_M of the vertex. A road is mapped in one place and the solve may push it to another; REACH_M is
-    the margin for that, not a proven bound: the solve has none on how far a road moves (nor were the nine whole cells
-    one). mapped: {cell: its map layer}, filled."""
-    import gasstations
-    import roads
-    from grade3d import plan
+def _roads_near(md, home, mapped):
+    """[roads layer] of map cell home and the 8 round it (nothing is solved for them, #938). mapped: {cell: its layer}, filled."""
     out = []
-    reach = LOOK_M + plan.REACH_M
     for k in [home] + home.neighbours():
         try:
             if k not in mapped:
-                with roads.map_only():
-                    mapped[k] = md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
-            f = mapped[k]
-            if f is not None and len(f):
-                widest = max((s.width for s in roads.road_specs(f) if s is not None), default=0.0) / 2.0
-                at = []
-                for line, hw in gasstations.drive_lines(frame, [f], x, y, reach + widest):
-                    p = roads.densify(line, roads.LINE_STEP_M)
-                    at.append(p[dnp.hypot(p[:, 0] - x, p[:, 1] - y) <= reach + hw])
-                if at:
-                    at = np.concatenate(at)
-                    la, lo, _ = frame.enu_to_geodetic(at[:, 0], at[:, 1], np.zeros(len(at)))
-                    f = md.roads_at(k, f, np.c_[np.asarray(lo, np.float64), np.asarray(la, np.float64)])
-            out.append(f)
+                mapped[k] = md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+            out.append(mapped[k])
         except Exception:       # (a cell not at hand: the vertex stays where it is mapped)
             out.append(None)
     return out
@@ -235,8 +214,7 @@ def _off_roads(frame, md, e, n, ll, clear_m=None):
     around = (rings[:, None, None] * np.stack([dnp.cos(ang), dnp.sin(ang)], -1)[None]).reshape(-1, 2)
     for i in range(len(e)):
         home = mapcells.cell_of(float(ll[i, 1]), float(ll[i, 0]))
-        lines = gasstations.drive_lines(frame, _roads_near(frame, md, home, float(e[i]), float(n[i]), mapped),
-                                        float(e[i]), float(n[i]), LOOK_M)
+        lines = gasstations.drive_lines(frame, _roads_near(md, home, mapped), float(e[i]), float(n[i]), LOOK_M)
         if not lines:
             continue
         # One native call per tower: pack its nearby segments once, then test the ordered search without

@@ -4617,7 +4617,7 @@ class _Planner:
 
     def _deck_enu(self, k):
         """_cell_enu(k, ground=False) for deck rows: the map's own cell, and where a ground road crosses a tube its
-        map layer with the solve's solved decks (no planned_roads: #876)."""
+        map layer with the solve's solved decks (#876)."""
         if roadsmod.in_map_only():
             return self._cell_enu(k, ground=False)
         key = str(k)
@@ -7549,97 +7549,6 @@ def _cross_point(a, b):
 
 
 roadsmod.SOLVED_DECKS_HOOK = _solved_decks_hook
-
-
-# The roads layer as the build reads it (#319): the 3D solve pushes a road on the ground aside in plan where the wall
-# between it and a road in a cutting beside it has no room (grade3d.plan), and every reader of the layer (the road
-# meshes and paint, the AI graph, grading's plans, walls and fills, the buildings' clearance, the lane sections) reads
-# the road there: MapData hands the build this layer (MapData.plan_store_fn: the process's PlanStore), the solve the
-# map's own (roads.map_only). One line, the one the solve put the road on; no reader moves it again.
-PLAN_MOVED_M = 1e-4         # m: a road moved less than this is where the map has it
-PLAN_KEPT_KEYS = ("_bnge_stamp", "_bnge_fallback", "_osm_built", "_rails_built", "_lanes_built", "_drive_built",
-                  "_lidar_rule")    # (what the decode set on a layer, kept on its moved copy: not memos made from it)
-
-
-def planned_roads(store, md, key, feats, at=None):
-    """feats (cell key's roads layer, as the decode made it) as the build reads it: each road the 3D solve moves in plan
-    (grade3d.region.heights' moves of its "set" pieces) moved there, its line read every roads.LINE_STEP_M where it moves (as
-    its lines are where they taper, shift or move); feats itself where none moves. Kept on feats (one copy per layer
-    object).
-    at (lon / lat (n, 2) points of its roads): the roads right at those points alone, for a reader of a few places
-    (MapData.roads_at): only the junctions there are solved, so elsewhere a road may lie where the map has it. Not kept."""
-    memo = feats.__dict__.get("_bnge_planned")
-    if memo is not None and memo[0] is store:
-        return memo[1]
-    if not len(feats) or not len(feats.lonlat):
-        return feats
-    from grade3d import region as _region
-    key = mapcells.parse(str(key)) if not isinstance(key, mapcells.CellKey) else key
-    pl = store.planner_of_cell(key)
-    if at is None:
-        got = _planned_roads(pl, md, key, feats, _region.solved(pl, [key]))
-        feats.__dict__["_bnge_planned"] = (store, got)
-        return got
-    at = np.asarray(at, np.float64).reshape(-1, 2)
-    e, n, _ = pl.frame.geodetic_to_enu(at[:, 1], at[:, 0], 0.0)
-    return _planned_roads(pl, md, key, feats, _region.solved_at(pl, np.c_[np.asarray(e, np.float64), np.asarray(n, np.float64)]))
-
-
-def _planned_roads(pl, md, key, feats, got):
-    """planned_roads' layer: feats with its roads moved as the solved parts got (grade3d.region.Part) move them."""
-    import geodesy
-    import hashlib
-    import mapgeom
-    import neighbours
-    from grade3d import region as _region
-    xy = feats.xy_in(pl.frame)
-    fids = {f for part in got for f, mode in part.moves if mode == "set"}
-    if not fids:
-        return feats
-    co = np.asarray(feats.coord_off, np.int64)
-    ro = np.asarray(feats.ring_off, np.int64)
-    po = np.asarray(feats.part_off, np.int64)
-    rings = [feats.lonlat[co[r]:co[r + 1]] for r in range(len(co) - 1)]
-    changed = False
-    for i, fid in enumerate(feats.ids.tolist()):
-        if str(fid) not in fids:
-            continue
-        for r in range(ro[po[i]], ro[po[i + 1]]):
-            pts = xy[co[r]:co[r + 1]]
-            if len(pts) < 2:
-                continue
-            dense = roadsmod.densify(pts, roadsmod.LINE_STEP_M)
-            keep = (dense[:, None, :] == pts[None, :, :]).all(-1).any(1)        # (its own points)
-            _z, v = _region.heights(got, str(fid), "set", dense)
-            moved = dnp.hypot(v[:, 0], v[:, 1]) >= PLAN_MOVED_M
-            if not moved.any():
-                continue
-            near = moved | np.r_[moved[1:], False] | np.r_[False, moved[:-1]]
-            pick = keep | near
-            q = dense[pick] + v[pick]
-            la, lo, _ = pl.frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
-            rings[r] = np.stack([np.asarray(lo, np.float64), np.asarray(la, np.float64)], axis=1)
-            changed = True
-    if not changed:
-        return feats
-    out = mapgeom.Features(feats.layer, feats.ids, feats.kind, feats.part_off, feats.ring_off,
-                           np.r_[0, np.cumsum([len(r) for r in rings])].astype(np.int64),
-                           np.concatenate(rings).astype(np.float64), None, feats.own, feats.clipped,
-                           dict(feats.attrs), dict(feats.rules))
-    lat_c, lon_c = key.center()
-    out.localize(geodesy.EnuFrame(lat_c, lon_c, 0.0))
-    for k in PLAN_KEPT_KEYS:
-        if k in feats.__dict__:
-            out.__dict__[k] = feats.__dict__[k]
-    cell = feats.__dict__.get("_bnge_cell")
-    if cell is not None:
-        # (what is kept of a layer is keyed by its cell and its map data's versions: the moved layer's by its lines too)
-        # (no baked pack or shared archive holds it: theirs are the map's layers, their versions JSON this is not)
-        dig = hashlib.sha1(np.ascontiguousarray(out.lonlat).tobytes()).hexdigest()[:16]
-        out.__dict__["_bnge_cell"] = (cell[0], cell[1], "%s plan:%s" % (cell[2], dig))
-    out.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(md, key)
-    out.__dict__["_bnge_map"] = feats      # (what its roads are is read there: roads.map_layer)
-    return out
 
 
 def _track_z_hook(frame, rails):

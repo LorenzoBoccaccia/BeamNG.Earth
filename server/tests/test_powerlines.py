@@ -1013,73 +1013,30 @@ class CacheErrorTest(unittest.TestCase):
 
 
 class RoadsNearTest(unittest.TestCase):
-    """The roads a line vertex is moved off are the build's (where the 3D solve put them), solved near the vertex alone (#938:
-    every pylon had all the roads of nine map cells solved)."""
-
-    def run_at(self, y, move):
-        """(the vertex' place moved off the roads from (0, 0), the points (k, 2) solved, one array an asking): one road along x
-        at y, which the solve moves by move m in y."""
-        import gasstations
+    def test_a_pylon_on_a_road_moves_off_it_with_nothing_solved(self):
+        """The roads near a line vertex are the map's (#938, #953: the solve moves none): no cell is solved for a pylon."""
         import geodesy
         import grading
         import mapcells
-        import mapdata
         import mapgeom
         from types import SimpleNamespace
         from grade3d import region
         key = mapcells.cell_of(49.4, 17.45)
         lat, lon = key.center()
         frame = geodesy.EnuFrame(lat, lon)
-        x = np.array([-600.0, -200.0, 0.0, 200.0, 600.0])
-        la, lo, _ = frame.enu_to_geodetic(x, np.full(5, y), np.zeros(5))
+        la, lo, _ = frame.enu_to_geodetic(np.array([-600.0, 0.0, 600.0]), np.full(3, 3.0), np.zeros(3))
         off = np.array([0, 1], np.int64)
         layer = mapgeom.Features("roads", mapgeom.text_column(["r"]), np.array([mapgeom.LINE], np.uint8), off, off,
-                                 np.array([0, 5], np.int64), np.c_[lo, la],
+                                 np.array([0, 3], np.int64), np.c_[lo, la],
                                  attrs={"class": mapgeom.text_column(["secondary"]),
                                         "subtype": mapgeom.text_column(["road"])})
         layer.localize(frame)
-        asked = []
-
-        def solved_at(pl, pts):
-            asked.append(np.array(pts))
-            v = np.linspace(-600.0, 600.0, 601)
-            line = np.c_[v, np.full(601, y)]
-            seg = lambda v: (line[:-1], line[1:], v[:-1], v[1:])  # noqa: E731
-            return [region.Part({}, {("r", "set"): seg(np.zeros(601))}, 0.0, {},
-                                moves={("r", "set"): seg(np.tile([0.0, move], (601, 1)))})]
-        planner = SimpleNamespace(frame=frame)
-        md = mapdata.MapData.__new__(mapdata.MapData)
-        md.plan_store_fn = lambda: store
-        store = SimpleNamespace(planner_of_cell=lambda k: planner)
-        md.cell = lambda k, layers, kind: SimpleNamespace(
-            layers={"roads": md._planned(k, "roads", layer if k == key else None)})
-        with mock.patch.object(region, "solved_at", solved_at), mock.patch.object(grading, "_ACTIVE_STORE", store):
+        md = SimpleNamespace(cell=lambda k, layers, kind: SimpleNamespace(layers={"roads": layer if k == key else None}))
+        solve = mock.Mock(side_effect=AssertionError("solved"))
+        with mock.patch.object(region, "_ask", solve), mock.patch.object(grading, "_ACTIVE_STORE", None):
             e, n = powerlines._off_roads(frame, md, np.zeros(1), np.zeros(1), np.array([[lon, lat]]))
-        self.assertLess(gasstations.drive_lines(frame, [layer], 0.0, 0.0, 1e4)[0][1], 20.0)
-        return (float(e[0]), float(n[0])), asked
-
-    def test_a_road_mapped_out_of_sight_and_moved_in_pushes_the_pylon(self):
-        out = powerlines.LOOK_M + 60.0
-        (e, n), asked = self.run_at(out, 0.0)
-        self.assertEqual((e, n), (0.0, 0.0))            # (left where it is mapped, the road is too far)
-        self.assertTrue(asked)
-        (e, n), asked = self.run_at(out, 3.0 - out)     # (moved to 3 m from the pylon)
-        self.assertLess(n, -5.0)
-        self.assertAlmostEqual(e, 0.0, places=3)
-
-    def test_a_road_out_of_reach_has_nothing_solved(self):
-        from grade3d import plan
-        at, asked = self.run_at(powerlines.LOOK_M + plan.REACH_M + 40.0, 0.0)
-        self.assertEqual((at, asked), ((0.0, 0.0), []))
-
-    def test_the_road_is_solved_near_the_pylon_alone(self):
-        from grade3d import plan
-        _at, asked = self.run_at(50.0, 0.0)
-        self.assertEqual(len(asked), 1)
-        self.assertTrue(np.allclose(asked[0][:, 1], 50.0, atol=0.05))       # (points of the road, 1200 m long)
-        reach = powerlines.LOOK_M + plan.REACH_M
-        self.assertLessEqual(np.hypot(*asked[0].T).max(), reach + 20.0)     # (to the carriageway's edge)
-        self.assertGreater(np.ptp(asked[0][:, 0]), reach)
+        self.assertLess(float(n[0]), -5.0)
+        self.assertAlmostEqual(float(e[0]), 0.0, places=3)
 
 
 if __name__ == "__main__":

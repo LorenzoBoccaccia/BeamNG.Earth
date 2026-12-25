@@ -2544,7 +2544,7 @@ class AirportPlanGuardTest(unittest.TestCase):
     leaves the airports out too; (3) blockworker.ground(..., airports=False) never calls the process's grader."""
 
     PLANNING = ("grading", "roads", "roadsys", "plancache", "mpshare", "decisions", "bakepack", 
-                "grade3d/curves", "grade3d/decks", "grade3d/ground", "grade3d/laws", "grade3d/layers", "grade3d/network", "grade3d/outputs", "grade3d/plan", "grade3d/problem", "grade3d/region", "grade3d/samples", "grade3d/shoulders", "grade3d/solve", "portals",
+                "grade3d/curves", "grade3d/decks", "grade3d/ground", "grade3d/laws", "grade3d/layers", "grade3d/network", "grade3d/outputs", "grade3d/problem", "grade3d/region", "grade3d/samples", "grade3d/shoulders", "grade3d/solve", "portals",
                 "deckseat", "deckspans", "tunnellids", "roadz", "roadshape", "roadsmooth", "roadstate", "railways",
                 "sharehelper")
     AIRPORT_MODULES = {"airportgrade", "airportsmooth", "airports", "runwaygeom", "runwaymarks"}

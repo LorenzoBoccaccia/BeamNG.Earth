@@ -28,19 +28,22 @@ crossing without heights in z (another solve's) has none.
 
 A crossing's approach (#319): where a road on the ground crosses over another at a shallow angle, the two run beside
 each other on the way in, the upper climbing to its clearance, with less room between their travel lanes than the
-wall's band between two roads at other levels (shoulders.wall_band): no wall stands there but in their lanes, and no
-move in plan opens it (the two meet at the crossing). That stretch is the crossing's structure: the upper road is a deck
+wall's band between two roads at other levels (shoulders.wall_band): no wall stands there but in their lanes. That stretch is the crossing's structure: the upper road is a deck
 there, the crossing's own extended back along it over the pair's shortfalls that run on unbroken from the crossing's
-clearance (plan.approaches: the ends are the samples where the room's rule is met again), the ground under it the lower
-road's. A crossing at an angle has none (the shortfalls are of roads beside each other). The room's laws and the
-moves (plan) leave such a stretch to it."""
+clearance (approaches: the ends are the samples where the room's rule is met again), the ground under it the lower
+road's. A crossing at an angle has none (the shortfalls are of roads beside each other)."""
+import itertools
+
 import numpy as np
+from scipy.spatial import cKDTree
 
 from . import problem as _problem
 
 MOUTH_M = 4.0               # m: grading.MOUTH_PLAN_M, the mouth's own grading into the tube
 COVER_TOL_M = 1.0e-4        # m: the solve holds the cover to the clearance's rows (SOIL_M on top of the need) to its LP's tolerance
 SOIL_M = 0.7              # m: roads.BORE_FIT_M, the soil kept between a tube's vault and a road over it
+ROOM_TOL_M = 0.01           # m of a wall's room short that is none
+BESIDE_SIN = _problem.MIN_SIN   # the sine of the angle two roads beside each other run at, at most (a crossing beyond)
 UPPER = ("ground",)         # the upper member's kinds: a road on the ground (a track's beds are the railways')
 
 
@@ -171,8 +174,7 @@ def spans(net, sm, pr, z):
                 far = _alone(bands, sm, pu, pl, float(mU.level), s0, side, (H + wide * cos) / sin, wide)
                 r[e] = max(r[e], far)
         spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - r[0], s0 + r[1]))
-    from . import plan
-    for pu, _pl, sa, sb, iu in plan.approaches(net, sm, pr, z):     # (each crossing's approach: the module's doc)
+    for pu, _pl, sa, sb, iu in approaches(net, sm, pr, z):     # (each crossing's approach: the module's doc)
         if not np.isfinite(z[sm.off[pu] + iu]):
             continue
         path = net.paths[pu]
@@ -190,4 +192,144 @@ def spans(net, sm, pr, z):
             else:
                 merged.append([a, b])
         out[key] = [(a, b) for a, b in merged]
+    return out
+
+
+def _stacked(problem, samples):
+    """{(path a, its sample, path b)}: the samples a clearance holds over or under the other path (problem's "clear")."""
+    out = set()
+    for cp, (what, _k) in zip(problem.couplings, problem.why):
+        if what == "clear":
+            pa, ia, pb, ib = cp[:4]
+            out.add((pa, ia % (samples.of(pa).stop - samples.of(pa).start), pb))
+            out.add((pb, ib % (samples.of(pb).stop - samples.of(pb).start), pa))
+    return out
+
+
+def approaches(network, samples, problem, z):
+    """[(upper path, lower path, s_a, s_b, crossing sample)]: each crossing's approach (decks' doc, #319): of two roads
+    crossing at levels (problem's "clear" couplings, the upper the higher path, a road on the ground), the stretch of
+    the upper's path the pair's shortfalls (shortfalls: both on the ground beside each other, the wall's room short
+    between their lanes at the heights z) run on over unbroken from the samples
+    the clearance holds, sample after sample on the upper's path; its ends the samples next past them, where the
+    room's rule is met again. The lower road: its path and the paths it goes on in where it ends (the map's joins at
+    its path's ends: Marseille by the Vieux-Port, the service road out of its tube under the trunk, ending at a node of
+    the street the trunk then runs beside, a clearance over the one and a shortfall beside the other), and the paths on
+    one pavement with it (#691, one surface there: Marseille's trunk_link 4b64606a over af944fc4's tube, beside the
+    trunk_link 8628106f that shares af944fc4's pavement past its own portal). One entry per lower path the stretch is
+    measured against. None where no shortfall of the pair touches the clearance."""
+    kept = problem.__dict__.setdefault("deck_approaches", [])
+    for k_net, k_sm, k_z, got in kept:      # (find and ceilings ask the same crossings of one solve)
+        if k_net is network and k_sm is samples and np.array_equal(k_z, z, equal_nan=True):
+            return got
+    got = _approaches(network, samples, problem, z)
+    kept.append((network, samples, np.array(z, np.float64), got))
+    return got
+
+
+def _approaches(network, samples, problem, z):
+    from . import outputs, shoulders
+    pcs = outputs.pieces_on_paths(network, samples, z)
+    if not pcs:
+        return []
+    c = shoulders.contacts(network, pcs, None)
+    rows = shortfalls(samples, problem, c)
+    if not rows:
+        return []
+    clear = {}                      # (upper path, lower path) -> {upper sample: the crossing's sample there}
+    for cp, (what, _k) in zip(problem.couplings, problem.why):
+        if what == "clear" and cp[0] != cp[2]:
+            pu, iu, pl = cp[0], cp[1] % (samples.of(cp[0]).stop - samples.of(cp[0]).start), cp[2]
+            if network.members[int(samples.member[samples.of(pu).start + iu])].kind in UPPER:
+                clear.setdefault((pu, pl), set()).add(iu)
+    def end(p, i):
+        n = samples.of(p).stop - samples.of(p).start
+        return i % n in (0, n - 1)
+    tied = {}                       # path -> the paths it goes on in at its ends
+    for pa, ia, pb, ib in samples.joins:
+        if pa != pb:
+            if end(pa, ia):
+                tied.setdefault(pa, set()).add(pb)
+            if end(pb, ib):
+                tied.setdefault(pb, set()).add(pa)
+    for cp, (what, _k) in zip(problem.couplings, problem.why):     # (one pavement, #691: the two one surface there)
+        if cp[4] in ("lean", "on") and cp[0] != cp[2]:
+            tied.setdefault(cp[0], set()).add(cp[2])
+            tied.setdefault(cp[2], set()).add(cp[0])
+    uppers = {pu for pu, _pl in clear}
+    on = {}                         # (upper path, other path) -> {upper sample the pair is short at}
+    for k, a, b, t in rows:
+        pk, po = int(c.PA[k]), int(c.PA[a])
+        for (pu, pl), s_at in (((pk, po), float(c.S[k])), ((po, pk), float(c.S[a] + (c.S[b] - c.S[a]) * t))):
+            if pu in uppers:
+                ss = samples.s[samples.of(pu)]
+                i = int(np.clip(np.searchsorted(ss, s_at), 0, len(ss) - 1))
+                on.setdefault((pu, pl), set()).update({max(i - 1, 0), i})
+    out = []
+    for (pu, pl), held in sorted(clear.items()):
+        lower = sorted(({pl} | tied.get(pl, set())) - {pu})
+        short = set().union(*(on.get((pu, p), set()) for p in lower))
+        ss = samples.s[samples.of(pu)]
+        idx = np.array(sorted(held))
+        close = np.logical_or.reduce([_close(network, samples, pu, p, c.wall) for p in lower])
+        for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):    # (each crossing of the two: its own)
+            ends = []
+            for step, edge in ((-1, int(run[0])), (1, int(run[-1]))):
+                j, last = edge, edge
+                while 0 <= j + step < len(ss) and (j + step in short or close[j + step]):
+                    j += step
+                    if j in short:
+                        last = j
+                ends.append(int(np.clip(last + step, 0, len(ss) - 1)) if last != edge or edge + step in short
+                            else edge)
+            if ends[0] < int(run[0]) or ends[1] > int(run[-1]):
+                out.extend((pu, p, float(ss[ends[0]]), float(ss[ends[1]]), int(run[len(run) // 2])) for p in lower)
+    return out
+
+
+def _close(network, samples, pu, pl, band):
+    """(n,) bool per sample of path pu: its travel lanes within band of path pl's (to pl's nearest point): the two
+    still touching between a crossing's clearance and the shortfalls beside it (approaches)."""
+    xu, xl = samples.xy[samples.of(pu)], samples.xy[samples.of(pl)]
+    if len(xl) < 2:
+        return np.zeros(len(xu), bool)
+    lane = np.array([float(m.lane if m.lane is not None else m.half) for m in network.members])
+    lu = lane[samples.member[samples.of(pu)]]
+    ll = lane[samples.member[samples.of(pl)]]
+    d = np.diff(xl, axis=0)
+    L2 = np.maximum((d * d).sum(1), 1e-12)
+    # (each sample's nearest segment of pl, the first of the least distance: asked only of the segments that can be
+    # nearest, those whose middle is within the nearest point's distance and half the longest segment)
+    ub = cKDTree(xl).query(xu)[0]
+    hits = cKDTree((xl[:-1] + xl[1:]) / 2).query_ball_point(xu, ub + np.sqrt(L2.max()) / 2 + 1e-6)
+    n = np.fromiter(map(len, hits), np.int64, len(hits))
+    r = np.repeat(np.arange(len(xu)), n)
+    j = np.fromiter(itertools.chain.from_iterable(hits), np.int64, int(n.sum()))
+    t = np.clip(((xu[r] - xl[j]) * d[j]).sum(1) / L2[j], 0.0, 1.0)
+    dist = np.hypot(*(xl[j] + t[:, None] * d[j] - xu[r]).T)
+    start = np.r_[0, np.cumsum(n)[:-1]]
+    least = np.minimum.reduceat(dist, start)
+    first = np.flatnonzero(dist == least[r])
+    first = first[np.r_[True, r[first][1:] != r[first][:-1]]]     # (r rises, j rises within it: argmin's first)
+    k, t, dist = j[first], t[first], dist[first]
+    return dist - lu - (ll[k] + (ll[k + 1] - ll[k]) * t) < band
+
+
+def shortfalls(samples, problem, c):
+    """[(point k, the other's segment's points a, b, t along it)]: where two roads on the ground beside each other at other
+    levels have less room than the wall's band between their travel lanes (contacts c)."""
+    stacked = _stacked(problem, samples)
+    cos_beside = float(np.sqrt(1.0 - BESIDE_SIN ** 2))
+    out = []
+    for h in c.sides:
+        m = h.walled & (c.wall - h.gap > ROOM_TOL_M)
+        m &= np.abs((c.N[h.k] * c.N[h.a]).sum(1)) >= cos_beside
+        for n in np.flatnonzero(m):
+            k = int(h.k[n])
+            pa, pb = int(c.PA[k]), int(c.PA[h.a[n]])
+            ss = samples.s[samples.of(pa)]
+            ia = int(np.clip(np.searchsorted(ss, c.S[k]), 0, len(ss) - 1))
+            if (pa, ia, pb) in stacked or (pa, max(ia - 1, 0), pb) in stacked:
+                continue
+            out.append((k, int(h.a[n]), int(h.b[n]), float(h.t[n])))
     return out

@@ -1817,9 +1817,6 @@ class Server:
         if mapdata is not None and getattr(mapdata, "dem", 0) is None:
             mapdata.dem = self.dem  # (gradesep's ground)
         self.grading = bool(grading) and mapdata is not None   # ground graded under roads (grading.py)
-        if self.grading:
-            # (the roads layer the build reads is the 3D solve's, each road where it put it in plan: #319)
-            mapdata.plan_store_fn = self.store
         # the lids a bare-earth DEM leaves out over a tunnel under a ground road (tunnellids.py, GitHub #1083)
         import tunnellids
         self.lids = (tunnellids.Lids(mapdata, lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
@@ -4575,8 +4572,7 @@ class Server:
 
     def store(self):
         """The process's grading.PlanStore (--grading on), made on first use: every anchor's view of one store, the
-        plans being the planning regions', whatever the anchor; the build's roads layer reads the 3D solve through it
-        (MapData.plan_store_fn)."""
+        plans being the planning regions', whatever the anchor."""
         with _STORE_LOCK:
             got = self.__dict__.get("plan_store")
             if got is None:

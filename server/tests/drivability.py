@@ -171,7 +171,6 @@ def measure(name, threads=1, approach=None, plans_format=None):
             mock.patch.object(plancache, "PLANS_FORMAT", plancache.PLANS_FORMAT if plans_format is None else plans_format):
         site = interchanges.load(name, prefix, keep_m=KEEP_M_SITE.get(name, KEEP_M))
         md = site.md
-        md.plan_store_fn = lambda: store    # (the build's roads where the 3D solve put them in plan: site.built, #319)
         _hook_cells(site, md, name)
         # (the sea as the game reads it, from the capture's water cells: earthd's and the block workers' SeaCarver,
         # with no lakes (they need the DEM's tiles); the Grader, the decks and the tunnels read it as the game's do)

@@ -186,10 +186,10 @@ def contacts(network, pieces, lids=None):
     """_Contacts of pieces [(member, xy (k, 2), z (k,), path, s (k,))] (lids as edges'): for every point and side,
     where the ray square to its line from its travel edge meets another path's (or its own further along) travel lanes
     within its band, the other's band and the wall's of it, and the two hold the same place there (_clash). Edges
-    shares the room so found out among the bands; the plan step (grade3d.plan) moves a road on the ground aside where
-    there is less room than the wall between two of them needs. Read-only: the last KEPT_CONTACTS pieces' (their
+    shares the room so found out among the bands.
+    Read-only: the last KEPT_CONTACTS pieces' (their
     members, points, heights, paths, arc lengths and lids, to the bit) are kept on the network, and a caller that asks
-    again gets the same object (the approaches of the solved heights and the moves ask the same pieces)."""
+    again gets the same object (the approaches of the solved heights ask the same pieces)."""
     import grading
     h = hashlib.md5(repr((wall_band(), float(grading.WALL_CUT_M), len(pieces))).encode())
     for i, xy, z, p, s in pieces:

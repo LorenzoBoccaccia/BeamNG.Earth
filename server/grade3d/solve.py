@@ -12,8 +12,7 @@ them as z = B c). Rows are written only where something happens:
 - a clearance: the upper over the lower by its need, at the stations of its pairs CLEAR_STEP_M apart at most (the curves
   are cubic between: the measure reads them every metre);
 - one pavement (problem "lean", samples.shared_ground): two roads on the ground that overlap or run side by side into a join
-  stand at one height: |z_a - z_b at the foot of a on b's line| at most its lean; and two beside each other with no room
-  for a wall between (problem "within", plan.laws) within its limit. We infer both, the map makes neither: they give way
+  stand at one height: |z_a - z_b at the foot of a on b's line| at most its lean. We infer it, the map does not make it: it gives way
   as little as the map's clearances and joins need (_tie_rows, #555), and what gave way is named (parted);
 - the laws a road is driven by, which give way where nothing else can (the user, 2026-12-23, #555): |row| at most its limit
   plus an excess, in g, that costs LAW_W times the earthwork's weight a metre, LAW_RISE times that past LAW_KNEE_G, so an
@@ -693,23 +692,22 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
 
 
 def _tie_rows(couplings, off, ab, Z, chains, sl):
-    """The rows of the ties we infer (a pavement's "lean", the room's "within": two roads side by side at one level), each
+    """The rows of the ties we infer (a pavement's "lean": two roads side by side at one level), each
     |row x controls| <= lim + excess, the excess in m: {M csr (k, N), lim (k,), m (k,): the metres of road it stands for
     (its sample's, shared by the sample's rows with the same road), k: its coupling}. The map does not make them, so they
     give way to what it does make (the coordinator on #555): on Yan'an Road a ramp's ground part leaves the primary at
-    their join and is 6.35 m over it 160 m on, where its deck starts; held within 2 m of it all along for want of a
-    wall's room, all of Yan'an had no answer."""
-    ks = [k for k, c in enumerate(couplings) if c[4] in ("lean", "within")]
+    their join and is 6.35 m over it 160 m on, where its deck starts; held beside it all along, all of Yan'an had no
+    answer."""
+    ks = [k for k, c in enumerate(couplings) if c[4] == "lean"]
     if not ks:
         return dict(M=sp.csr_matrix((0, Z.shape[1])), lim=np.zeros(0), m=np.zeros(0), k=[])
     a, j, t = ab[ks, 0], ab[ks, 1].copy(), np.zeros(len(ks))
     j1 = j.copy()
     for i, k in enumerate(ks):
-        if couplings[k][4] == "lean":
-            # (the foot is between b's samples j and j + 1 at t of the way, on the line between them: its height is theirs
-            # interpolated, read off their rows, #755)
-            pb = couplings[k][2]
-            j1[i], t[i] = min(j[i] + 1, off[pb + 1] - 1), float(couplings[k][6])
+        # (the foot is between b's samples j and j + 1 at t of the way, on the line between them: its height is theirs
+        # interpolated, read off their rows, #755)
+        pb = couplings[k][2]
+        j1[i], t[i] = min(j[i] + 1, off[pb + 1] - 1), float(couplings[k][6])
     M = _curves.exact(sp.csr_matrix(Z[a] - (sp.diags(1.0 - t) @ Z[j] + sp.diags(t) @ Z[j1])))
     key = np.array([(x, couplings[k][2]) for x, k in zip(a.tolist(), ks)], np.int64)
     _u, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
@@ -763,7 +761,7 @@ def parted(problem, lp, x):
     for i in sorted(most.values(), key=lambda i: -e[i]):
         c = problem.couplings[ties["k"][i]]
         xy = np.asarray(problem.chains[c[0]]["xy"], np.float64)
-        out.append({"tie": "pavement" if c[4] == "lean" else "room", "roads": [problem.names[c[0]], problem.names[c[2]]],
+        out.append({"tie": "pavement", "roads": [problem.names[c[0]], problem.names[c[2]]],
                     "m": round(float(e[i]), 3), "total": round(float(e[i] + ties["lim"][i]), 3),
                     "at": [round(float(v), 1) for v in xy[c[1] % len(xy)][:2]]})
     return out
@@ -1021,15 +1019,12 @@ def _named(chains, couplings, why, names, core):
     and its path."""
     out = []
     for g in core:
-        if g[0] in ("clear", "join", "ground", "room"):
+        if g[0] in ("clear", "join", "ground"):
             k = next(j for j, w in enumerate(why) if w == g)
             pa, ia, pb, ib = couplings[k][:4]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
             r = np.asarray(chains[pb]["xy"])[ib % len(chains[pb]["t"])]
-            if g[0] == "room":
-                out.append("no room for a wall at (%.1f, %.1f): [%s] within %.2f m of [%s]" % (
-                    q[0], q[1], names[pa], couplings[k][5], names[pb]))
-            elif g[0] == "ground":
+            if g[0] == "ground":
                 out.append("one pavement at (%.1f, %.1f): [%s] with [%s]" % (q[0], q[1], names[pa], names[pb]))
             elif g[0] == "clear":
                 # (the upper's place and the lower's, and whether a crossing of the map's lines or two volumes overlapping
@@ -1247,7 +1242,7 @@ def measure(problem, sol):
             on = lim > 0
             out.append(float(max(0.0, np.max(zz[on] - lim[on], initial=0.0))))
     moved = np.concatenate(moved) if moved else np.zeros(1)
-    gap, ggap, short, n_short, lean_x, room_x = 0.0, 0.0, 0.0, 0, 0.0, 0.0
+    gap, ggap, short, n_short, lean_x = 0.0, 0.0, 0.0, 0, 0.0
     for c, (what, _k) in zip(problem.couplings, problem.why):
         pa, ia, pb, ib = c[:4]
         if c[4] == "lean":
@@ -1265,8 +1260,6 @@ def measure(problem, sol):
         v = float(z[off[pa] + ia % (off[pa + 1] - off[pa])] - z[off[pb] + ib % (off[pb + 1] - off[pb])])
         if c[4] == "eq":
             gap = max(gap, abs(v - c[5]))
-        elif c[4] == "within":
-            room_x = max(room_x, abs(v) - float(c[5]))
         elif what == "clear":
             sh = max(0.0, c[5] - v)
             short = max(short, sh)
@@ -1280,4 +1273,4 @@ def measure(problem, sol):
                 moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx),
                 drive_excess_max=max(dx), join_gap_max=gap, grade_gap_max=ggap, clear_short_max=short,
                 clear_short_count=n_short, floor_short_max=sunk, lean_excess_max=max(0.0, lean_x),
-                under_short_max=under, room_excess_max=max(0.0, room_x))
+                under_short_max=under)

@@ -3,7 +3,7 @@ import numpy as np
 
 import linenet
 from gradeshapes import Member, TRAIN_HALF_M
-from grade3d import curves, ground, junctions, laws, layers, network, outputs, plan, problem, region, samples
+from grade3d import curves, ground, junctions, laws, layers, network, outputs, problem, region, samples
 
 
 def _line(x0, y0, x1, y1, step=10.0):
@@ -30,7 +30,6 @@ def _posed(ms, elev=_hills):
     sm = samples.sample(net, lay)
     g = ground.smooth(sm, ground.read(elev, sm))
     pr = problem.pose(net, sm, laws.lay(net, sm, g, None, ground.over_tunnels(net, sm, elev, g)))
-    plan.laws(net, sm, pr)                                  # (as region poses it: the room's couplings after the map's)
     return net, sm, pr, junctions.Junctions(net, sm, pr)
 
 
@@ -313,6 +312,29 @@ def test_a_connector_starts_where_the_heights_of_a_junction_solved_earlier_end()
     assert not later.failed and np.isfinite(np.where(np.isfinite(given), given, got)).all()
     assert abs(got[o + ln.i - 1] - z[o + ln.i - 1]) < 1e-6
 
+
+def test_a_road_solved_through_a_place_it_is_cut_at_later_goes_on_from_there():
+    # (Popoli, the A25: solved up to a cut's one sample and on past it, then asked before it: one sample has no grade of
+    # its own, and the road before it had no end to start from, "a junction with no answer")
+    ms = [_m("long", _line(0, 0, 4000, 0))] + _bridge(3500.0, "a")
+    net, sm, pr, _js = _posed(ms)
+    whole = junctions.Junctions(net, sm, pr)
+    whole.extent(np.ones(len(sm), bool))
+    z = whole.place()
+    p = _path(net, "long")
+    o, x = int(sm.off[p]), sm.xy[sm.of(p)][:, 0]
+    i = int(np.abs(x - 1500.0).argmin())
+    cuts, given = np.zeros(len(sm), bool), np.full(len(sm), np.nan)
+    cuts[o + i] = cuts[o + int(np.abs(x - 700.0).argmin())] = True
+    on = sm.of(p)
+    given[on] = np.where(x >= x[i], z[on], np.nan)
+    later = junctions.Junctions(net, sm, pr, given=given, cuts=cuts)
+    later.extent(np.isin(np.arange(len(sm)), o + np.flatnonzero((x > 1000.0) & (x < x[i]))))
+    got = later.place()
+    assert not later.failed, later.failed
+    s = sm.s[on]
+    before, after = (got[o + i] - got[o + i - 1]) / (s[i] - s[i - 1]), (z[o + i + 1] - z[o + i]) / (s[i + 1] - s[i])
+    assert abs(got[o + i] - z[o + i]) < 1e-6 and abs(before - after) < 5e-3, (got[o + i] - z[o + i], before, after)
 
 def test_a_road_that_meets_nothing_is_cut_where_the_map_cuts_it():
     # (Compiegne: a railway with no crossing was solved to its far end, 17 km on)

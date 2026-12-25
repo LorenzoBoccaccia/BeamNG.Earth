@@ -390,13 +390,13 @@ class Junctions:
 
     def _end(self, q, end):
         """(height, grade, cross slope) core q is left with at its first sample (end 0) or its last; None where it has no answer.
-        The grade of one solved before is the one it was left with; at a place inside it then, that of the cubic through its
-        heights there."""
+        The grade of one solved before is the one it was left with; at a place the road was solved through then, that of the
+        cubic through its heights there, those past the core too (a road cut far from any intersection: a core of one sample)."""
         if int(self.of[q]) not in self.had:
             return self.ends.get((q, end))
         p, a, b = self.cores[q]
         o, s = int(self.off[p]), self.sm.s[self.sm.of(p)]
-        k = np.arange(b, max(a, b - 3) - 1, -1) if end else np.arange(a, min(b, a + 3) + 1)
+        k = np.arange(b, max(0, b - 3) - 1, -1) if end else np.arange(a, min(len(s) - 1, a + 3) + 1)
         z = self.given[o + k]
         if np.isfinite(z[0] + self.grades[o + k[0]]):
             return float(z[0]), float(self.grades[o + k[0]]), float(self.lean[o + k[0]])

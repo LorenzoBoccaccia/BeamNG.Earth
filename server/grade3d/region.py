@@ -28,7 +28,7 @@ import cornerspeed as _corner
 import gradeshapes as _gsh
 import linenet as _linenet
 import mapcells
-from . import decks, ground, junctions, landings, laws, layers, network, outputs, plan, problem, samples, shoulders
+from . import decks, ground, junctions, landings, laws, layers, network, outputs, problem, samples, shoulders
 
 log = logging.getLogger("earthd.grading")
 
@@ -45,15 +45,14 @@ SLOW_S = 60.0               # s: a cell's solve this long is logged as a warning
 class Part:
     """What one asking had solved: asked {what was asked (_ask's key): None, or why it has no answer}; prof {(fid, mode): (a (m, 2),
     b (m, 2), za (m,), zb (m,))} the segments of its pieces; seconds; diagnostics; decks [(fid, xy_a, xy_b)] the roads on
-    the ground it makes decks over the tubes under them (decks.find); moves {(fid, mode): (a, b, va (m, 2), vb (m, 2))}
-    the segments of the pieces it pushes aside in plan, each end's move (plan.moves, #319; grading.planned_roads)."""
+    the ground it makes decks over the tubes under them (decks.find)."""
     asked: dict
     prof: dict
     seconds: float
     diagnostics: dict
     decks: list = ()
-    moves: dict = field(default_factory=dict)
-    leans: dict = field(default_factory=dict)       # as moves: the cross slope of the roads on the ground, m per m up along (x, y)
+    leans: dict = field(default_factory=dict)       # {(fid, mode): (a, b, va (m, 2), vb (m, 2))}: the cross slope of the roads on the
+                                                    # ground at their segments' ends, m per m up along (x, y)
     ends: dict = field(default_factory=dict)        # {(fid, mode): (k, 7)}: x, y, the way of the line (2), and the height, the grade along
                                                     # it and the cross slope toward its left a junction solved leaves the road with there
     index: dict = field(default_factory=dict, repr=False, compare=False)     # (fid, mode): _Segments, made once (z_at)
@@ -92,7 +91,7 @@ def members_in(planner, lo, hi):
 
 def _segments(pcs_prof):
     """{(fid, mode): (a, b, za, zb)} of {fid: [(xy, z, mode)]}, the segments of the finite points only (z (k,), or
-    (k, n): a value of n per point, a move's)."""
+    (k, n): a value of n per point, a cross slope's)."""
     acc = {}
     for fid, lst in pcs_prof.items():
         for xy, z, mode in lst:
@@ -103,19 +102,6 @@ def _segments(pcs_prof):
             k = np.flatnonzero(seg)
             acc.setdefault((fid, mode), []).append((xy[k], xy[k + 1], z[k], z[k + 1]))
     return {key: tuple(np.concatenate(c) for c in zip(*v)) for key, v in acc.items()}
-
-
-def _moves(net, sm, pr, z, where_):
-    """Part.moves: plan.moves of its pieces at their heights (the room's program, posed before the
-    heights too: plan.laws), the pieces with a move kept whole."""
-    pcs = outputs.pieces_on_paths(net, sm, z)
-    mv = plan.moves(net, sm, pr, pcs, z, where_)
-    got = {}
-    for (i, xy, _z, _p, _s), v in zip(pcs, mv):
-        if np.abs(v).max(initial=0.0) > 0.0:
-            m = net.members[i]
-            got.setdefault(outputs.fid_of(m), []).append((xy, v, outputs.MODE[m.kind]))
-    return _segments(got)
 
 
 def _leans(net, sm, z, lean):
@@ -275,8 +261,7 @@ def _along(line, step):
 
 
 def _posed(planner, read):
-    """(read, network, samples, problem): the roads over the tiles read, posed (without the room's
-    program, plan.laws)."""
+    """(read, network, samples, problem): the roads over the tiles read, posed."""
     area = np.array(sorted(read), np.int64)
     net = network.build(_members(planner, read), _linenet.Network(), lambda q: np.isin(_tiles(planner, q), area))
     sm = samples.sample(net, layers.order(net))
@@ -311,7 +296,6 @@ def _solve(planner, key, pts, got):
             more.update(_tiles_round(planner, *_needs(net, sm, ask)) - read)
             return not more
         if got.area is None and inside(junctions.Junctions(net, sm, pr, *known).extent(want)):
-            plan.laws(net, sm, pr)          # (after the junctions as the map ties them are inside what is read: it is dear)
             got.area = posed
         if not more:
             js = junctions.Junctions(net, sm, pr, *known)
@@ -327,17 +311,16 @@ def _solve(planner, key, pts, got):
         if want[at].any():
             asked[key] = "%s: %s" % (where(planner, pts), why)
     prof = outputs.profiles(net, sm, z)
-    dk, mv = [], {}
+    dk = []
     if new.any():
         for fid, lst in outputs.ceilings(net, sm, pr, z).items():
             prof.setdefault(fid, []).extend(lst)
         dk = decks.find(net, sm, pr, z)
-        mv = _moves(net, sm, pr, z, where(planner, pts))
     diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(known[0]).sum()),
             "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
             "connectors": len(js.links), "past": js.past, "parted": js.parted, "joined": max(js.joined, default=0.0),
             "joins": len(js.joined)}
-    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, mv, _leans(net, sm, z, js.lean), _ends(net, sm, js))
+    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, _leans(net, sm, z, js.lean), _ends(net, sm, js))
 
 
 def _known(planner, pts, parts):
@@ -350,7 +333,7 @@ def _known(planner, pts, parts):
         q = _along(m.line, NEAR_M)
         near = np.isfinite(tree.query(q, distance_upper_bound=NEAR_M)[0])
         # (read along its whole line: a single point near has no direction to be read by)
-        if near.any() and np.isnan(heights(parts, outputs.fid_of(m), outputs.MODE[m.kind], q)[0][near]).any():
+        if near.any() and np.isnan(heights(parts, outputs.fid_of(m), outputs.MODE[m.kind], q)[near]).any():
             return False
     return True
 
@@ -372,7 +355,7 @@ def _given(net, sm, parts):
         if (fid.partition("~lanes")[0], mode) in have:
             at = np.flatnonzero(sm.member == i)
             if len(at):
-                out[at] = heights(parts, fid, mode, sm.xy[at])[0]
+                out[at] = heights(parts, fid, mode, sm.xy[at])
                 if m.kind == "ground":
                     lean[at] = _lean(parts, fid, sm.xy[at])
         for v in np.flatnonzero(sm.member == i) if (e := ends.get((fid.partition("~lanes")[0], mode))) is not None else ():
@@ -506,14 +489,8 @@ def z_at(part, fid, mode, pts, tan):
     return _value_at(part, "prof", fid, mode, pts, tan, np.full(len(pts), np.nan))
 
 
-def move_at(part, fid, mode, pts, tan):
-    """(n, 2): a part's move in plan (Part.moves) of road fid's piece (mode) at the points pts (n, 2) whose line
-    runs along tan (n, 2), read as z_at reads a height (the road's family); 0 where it moves none."""
-    return _value_at(part, "moves", fid, mode, pts, tan, np.zeros((len(pts), 2)))
-
-
 def _value_at(part, store, fid, mode, pts, tan, out):
-    """z_at's reading of a part's store ("prof": heights, "moves": moves in plan) into out, where it gives one."""
+    """z_at's reading of a part's store ("prof": heights, "leans": cross slopes) into out, where it gives one."""
     have = getattr(part, store)
     road = str(fid).partition("~lanes")[0]
     keys = sorted((k for k in have if k[1] == mode and str(k[0]).partition("~lanes")[0] == road),
@@ -529,7 +506,7 @@ def _value_at(part, store, fid, mode, pts, tan, out):
 
 
 def _z_near(sg, pts, tan):
-    """(value, d) of z_at on one piece's segments sg: per point the value (a height, or a move (2,)) on its nearest
+    """(value, d) of z_at on one piece's segments sg: per point the value (a height, or a cross slope (2,)) on its nearest
     segment within NEAR_M running its way and that distance; NaN and inf where none is."""
     z_out, d_out = np.full((len(pts),) + sg.za.shape[1:], np.nan), np.full(len(pts), np.inf)
     near = sg.tree.query_ball_point(pts, sg.r)
@@ -572,20 +549,17 @@ def decks_at(planner, fid, pts):
 
 
 def heights(parts, fid, mode, xy):
-    """(z (k,), move (k, 2)) of a road's points xy (k, 2) of feature fid and mode, read off the parts' pieces of it (z_at,
-    move_at); z NaN where none has one there."""
+    """z (k,) of a road's points xy (k, 2) of feature fid and mode, read off the parts' pieces of it (z_at); NaN where none
+    has one there."""
     xy = np.asarray(xy, np.float64)
     tan = _tangents(xy)
-    z, v = np.full(len(xy), np.nan), np.zeros((len(xy), 2))
+    z = np.full(len(xy), np.nan)
     for part in parts:
         on = np.flatnonzero(np.isnan(z))
         if not len(on):
             break
         z[on] = z_at(part, fid, mode, xy[on], tan[on])
-        hit = on[np.isfinite(z[on])]
-        if part.moves and len(hit):
-            v[hit] = move_at(part, fid, mode, xy[hit], tan[hit])
-    return z, v
+    return z
 
 
 def cell_box(planner, home):
@@ -681,31 +655,29 @@ def cell_profiles(planner, home, prepared=None):
         return {}
     net, pcs = prepared
     got = solved(planner, [home])
-    before, moved = [], []
+    placed = []
     for i, xy, _z, p, ss in pcs:
         m = net.members[i]
-        z, v = heights(got, outputs.fid_of(m), outputs.MODE[m.kind], xy)
+        z = heights(got, outputs.fid_of(m), outputs.MODE[m.kind], xy)
         ok = np.isfinite(z)
         if ok.any() and not ok.all():   # (a point no part has a height for: its piece's neighbours', along it)
             s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
             z = np.interp(s, s[ok], z[ok])
-        before.append((i, xy, z, p, ss))
-        moved.append((i, xy + v, z, p, ss))
+        placed.append((i, xy, z, p, ss))
     # (step 10: what each side's band is narrowed by, at the heights: the shoulders that fit, #161; a road's points
-    # the solve makes a deck of over a tube, step 8, are that deck there. Each road where the solve puts it in plan,
-    # step 11: the band and the wall between two roads pushed apart fit outside both, #319)
+    # the solve makes a deck of over a tube, step 8, are that deck there)
     spans = [(f, a, b) for part in got for f, a, b in part.decks]
     lids = [_on_decks(xy, [(a, b) for f, a, b in spans if f == outputs.fid_of(net.members[i])])
-            if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in before]
-    fitted = shoulders.narrowing(net, moved, lids)
+            if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in placed]
+    fitted = shoulders.narrowing(net, placed, lids)
     # (such a road is built twice at its deck's ends: the deck, and the road on the ground that leads onto it, its
     # abutment's. Each reads its own there, never the two blended along the line: the deck its deck's all along it,
     # the road on the ground what it is fitted as on the ground at the deck's points too. Blended, the deck's ends
     # tapered to the road's wall, and the road's asphalt at the abutment went 0.5 m out onto the trench's wall: Paris,
     # Rue du General Anselin over Voie AX, a 7.3 m step under its left wheels)
-    grounded = shoulders.narrowing(net, moved) if any(v.any() for v in lids) else fitted
+    grounded = shoulders.narrowing(net, placed) if any(v.any() for v in lids) else fitted
     prof = {}
-    for n, ((i, xy, z, _p, s), (left, right)) in enumerate(zip(moved, fitted)):
+    for n, ((i, xy, z, _p, s), (left, right)) in enumerate(zip(placed, fitted)):
         if not np.isfinite(z).any():
             continue
         m = net.members[i]
@@ -718,7 +690,7 @@ def cell_profiles(planner, home, prepared=None):
             item = (xy, z, outputs.MODE[m.kind], np.where(lids[n][:, None], np.stack(grounded[n], axis=1), narrow),
                     narrow[near], lids[n].copy())
         prof.setdefault(outputs.fid_of(m), []).append(item)
-    for fid in sorted({outputs.fid_of(net.members[i]) for i, *_r in moved if net.members[i].kind == "tunnel"}):
+    for fid in sorted({outputs.fid_of(net.members[i]) for i, *_r in placed if net.members[i].kind == "tunnel"}):
         if fid in prof:         # (its ceiling and the tracks it carries, outputs.ceilings: none where no part has one)
             for mode in ("ceil", "carry"):
                 prof[fid].extend(_ceilings_held(got, fid, mode))

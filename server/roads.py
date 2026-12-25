@@ -405,15 +405,6 @@ def in_map_only():
     return getattr(_MAP_ONLY, "on", False)
 
 
-def map_layer(feats):
-    """The map's own layer of a roads layer: the one a layer with roads moved by the 3D solve was made from
-    (grading.planned_roads keeps it), feature for feature the same; a layer nothing moved is its own. What a road IS
-    (its lanes, the carriageway it is paired with, its bridges' reach, its width and surface) is decided there, once,
-    for the cell that owns it and for the cells round it alike (#819): read from the moved lines it took the blocks of
-    every cell round to be solved first."""
-    return feats.__dict__.get("_bnge_map", feats)
-
-
 def _mode():
     """"" where level_ranges carries the solve's decks, "@map" where it is the map's alone (map_only, no hook)."""
     return "@map" if SOLVED_DECKS_HOOK is None or getattr(_MAP_ONLY, "on", False) else ""
@@ -841,7 +832,6 @@ def _skewed_ranges(feats):
     (2026-11-30). Each road's ranges are decided once on its owner copy (the copy in the cell holding its first point,
     _home_cells), from that cell and the eight round it (mapdata's _bnge_neighbours), a road being one whole line in
     every cell; a copy elsewhere reads the owner's answer. Kept on feats."""
-    feats = map_layer(feats)
     got = feats.__dict__.get("_skewed_ranges")
     if got is not None:
         return got
@@ -2199,7 +2189,6 @@ def regional_unpaved(feats):
     roads, else (or when its unpaved ones are fewer roads than that) by the minor classes' together; the unpaved ones
     REGIONAL_MIN_ROADS roads or more either way. Each feature once. Kept on feats (_layer_memo: one made on a short
     layer's rows kept on the short side)."""
-    feats = map_layer(feats)
     return _layer_memo(feats, "_regional_unpaved", lambda: _regional_unpaved_made(feats))
 
 
@@ -2284,7 +2273,6 @@ RAMP_LANE_RULE = os.environ.get("BNE_RAMP_LANE_RULE", "on") != "off"
 def _lane_overrides(feats):
     """{feature: lanes} of the ramp lane rule (RAMP_LANE_RULE): its home cell's copy's (as lane_flow), once per
     Features; {} where no road of the layer is one the rule checks (no neighbour read). _layer_memo."""
-    feats = map_layer(feats)
 
     def make():
         if not RAMP_LANE_RULE:
@@ -2479,7 +2467,6 @@ def road_specs(feats, urban_fn=None, widths=None):
 
 def _road_specs_kept(feats, urban_fn=None, widths=None):
     """road_specs' list itself, the one remembered on feats when it was (callers must not change it)."""
-    feats = map_layer(feats)
     memo = feats.__dict__.setdefault("_road_specs", {})
     import europewalks
     import franceroads
@@ -2544,7 +2531,6 @@ def road_towns(feats, urban_fn=None):
     failed: designs.in_town then reads spec.urban, and revisit.fault keeps no build made then)."""
     if urban_fn is None:
         return [False] * len(feats)
-    feats = map_layer(feats)
     tk = ("towns", urban_fn)
     got = feats.__dict__.get("_road_specs", {}).get(tk)
     if got is None:
@@ -3192,7 +3178,6 @@ def lane_flow(feats):
     cell (I-95 by the Middle Branch: 4 lanes, 20.4 m, in one and the default 11.8 m in the other, a 4.3 m step where
     their tiles met; then 24.0 m against 20.4 m where the 3 x 3 round each saw another stretch of the chain). Pure
     given the cells; remembered on feats."""
-    feats = map_layer(feats)
     return _cell_memo(feats, "_lane_flow_home", lambda: _lane_flow_home(feats, 0))
 
 
@@ -4431,7 +4416,6 @@ def _lane_evidence(feats):
     of objects that are None, bool, int, float, str or numpy scalars; generated_counts a list of such; the lane parts
     None, scalars, exact dicts or exact lists / tuples of parts, a part a list / tuple of scalars and exact dicts of
     str keys and scalar values. Anything else (subclasses, proxies, other objects) raises TypeError."""
-    feats = map_layer(feats)
     got = feats.__dict__.get("_lane_evidence")
     if got is not None:
         return got
@@ -4516,7 +4500,6 @@ def width_rejected(feats):
     that are None, bool, int, float, str or numpy scalars; the width rule a mapgeom.RuleTable. Anything else raises
     TypeError. Made on a short input (a stand-in home copy, short lane evidence) it is kept on the short side
     (_layer_memo)."""
-    feats = map_layer(feats)
     return _layer_memo(feats, "_width_rejected", lambda: _width_rejected_made(feats))
 
 
@@ -4551,7 +4534,6 @@ def width_twin(feats):
     """(n,) bool: the one-way roads whose mapped width their lanes would reject (width_rejected's test), kept only
     for a twin carriageway to cap through the pairing: RoadRules.road_specs gives one that pairs with no twin its
     lanes' width (#496)."""
-    feats = map_layer(feats)
     got = feats.__dict__.get("_width_twin")
     if got is None:
         width_rejected(feats)
