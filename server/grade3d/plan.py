@@ -57,6 +57,9 @@ from . import laws as _laws, outputs, problem as _problem, shoulders
 TOL_M = 0.01                # m of shortfall that is none
 TIE = 1.0e-4                # (laws: the moves' cost against a metre of room, between equal answers)
 PRICE_TOL = 1.0e-7          # (alone: a sample's reduced cost that is none, HiGHS's own dual tolerance)
+# (alone: HiGHS's primal simplex. No move and no room is an answer of every such program, so it starts from one; the dual
+# simplex, HiGHS's default, starts outside and ended "Unknown" on 2 of Yan'an's 2474 programs)
+PRIMAL = {"simplex_strategy": 4}
 REACH_M = 400.0             # m round a shortfall the roads that may move lie within (speed_taper_m's longest taper)
 BESIDE_SIN = _problem.MIN_SIN   # the sine of the angle two roads beside each other run at, at most (a crossing beyond)
 SLACK_COST = 1.0e6          # (no answer's diagnosis: a metre left short costs this many times the dearest metre moved)
@@ -465,7 +468,7 @@ class _Program:
                 res = highs(LP(np.r_[cost[ds], cost[ds], np.zeros(g), -np.ones(k)], A,
                                np.r_[self.lo[law], np.full(k, -np.inf)], np.r_[self.hi[law], np.zeros(k)],
                                np.r_[np.zeros(2 * w), np.full(g, -np.inf), np.zeros(k)],
-                               np.r_[np.full(2 * w + g, np.inf), short], []))
+                               np.r_[np.full(2 * w + g, np.inf), short], []), PRIMAL)
                 if res.status != "Optimal":
                     raise NotSolved("grade3d: the room between roads beside each other not solved (#319): HiGHS %s" % res.status)
                 past = lj < n
