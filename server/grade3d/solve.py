@@ -1045,7 +1045,7 @@ def _named(chains, couplings, why, names, core):
             from . import laws as _laws
             law = ("grade %.3f" % float(np.min(c["glim"]))) if g[0] == "grade" else \
                 ("vertical curve %.0f m" % float(np.max(c["R"]))) if g[0] == "curve" else \
-                ("sea floor") if g[0] == "floor" else \
+                ("over the sea and the streets under it") if g[0] == "floor" else \
                 ("its lean's easing") if g[0] == "ease" else \
                 ("its ground under another's clearance") if g[0] == "under" else \
                 ("its clearance over a road at its ground") if g[0] == "over" else \
