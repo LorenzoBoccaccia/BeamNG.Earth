@@ -38,7 +38,8 @@ def order(samples, chains):
 
 
 def _unit(xy, i, j):
-    d = xy[min(j, len(xy) - 1)] - xy[max(i, 0)]
+    """The direction of the line xy from its sample i to its j, both kept on it: at its last sample, its last segment's."""
+    d = xy[min(j, len(xy) - 1)] - xy[max(min(i, len(xy) - 2), 0)]
     n = float(np.hypot(*d))
     return d / n if n > 0 else np.zeros(2)
 

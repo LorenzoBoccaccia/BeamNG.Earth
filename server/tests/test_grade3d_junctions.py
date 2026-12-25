@@ -404,3 +404,18 @@ def test_a_junction_leaves_the_next_one_s_cross_slope_alone():
         assert np.abs(alone.lean[o + a:o + b + 1] - js.lean[o + a:o + b + 1]).max() < 1e-6
     ease = np.asarray(ch["ease"])[:-1] * np.diff(ch["s"])
     assert (np.abs(np.diff(js.lean[sm.of(p)])) <= ease + 1e-3).all()
+
+
+def test_a_road_that_goes_on_from_another_s_last_point_has_its_cross_slope():
+    # (Porte Maillot's 14fa10e8, from the end of 0de1ee05: 5.8 % across the one, 0 the other, a 0.16 m step under a wheel)
+    ms = [_m("fast", _line(-400, -90, 0, 0), cls="trunk"), _m("slow", _line(-400, 0, 400, 0), cls="tertiary")]
+    net, sm, pr, js, z = _solve(ms, lambda xy: 10.0 + 0.05 * xy[:, 1] + 1.5 * np.sin(xy[:, 0] / 60.0))
+    fast, slow = _path(net, "fast"), _path(net, "slow")
+    last = len(sm.xy[sm.of(fast)]) - 1
+    (row,) = [c for c in pr.couplings if c[4] == "on" and c[0] == slow and c[2] == fast and c[3] + c[6] == last]
+    cos, sin = row[7]
+    assert abs(np.hypot(cos, sin) - 1.0) < 1e-9
+    a, b = js._flat(row[0], row[1]), js._flat(fast, last)
+    s = sm.s[sm.of(fast)]
+    grade = (z[b] - z[b - 1]) / (s[last] - s[last - 1])
+    assert abs(js.lean[b]) > 0.005 and abs(js.lean[a] - cos * js.lean[b] - sin * grade) < 2e-3, (js.lean[a], js.lean[b], grade)
