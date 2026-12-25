@@ -49,7 +49,8 @@ class Problem:
     """chains: [dict] one per path (laws.chain, and curve, tau, ref, ground, starts, mouths); couplings: [(chain a, sample i, chain b,
     sample j, kind, value)], kind "eq" (z_a = z_b), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
     value times b's: a road going on into another); off: (N,) bool, the samples held off their ground (starts); under:
-    (len(couplings),) bool, the clearances of a bridge over a road at its ground; why: [(what, index)] one per coupling: ("join", k) of
+    (len(couplings),) bool, the clearances of a bridge over a road at its ground; along: (len(couplings),) bool, those of two
+    roads that run along each other there (parallels); why: [(what, index)] one per coupling: ("join", k) of
     samples.joins, ("clear", k) of samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b;
     names: one per path, what it is made of (a contradiction is named by them)."""
     chains: list
@@ -58,6 +59,7 @@ class Problem:
     names: list = field(default_factory=list)
     off: np.ndarray = None
     under: np.ndarray = None
+    along: np.ndarray = None
 
     def summary(self):
         kinds = {}
@@ -445,8 +447,9 @@ def pose(network, samples, laws, lines=None):
     held = starts(samples, chains, pr.couplings, bridged)[0]
     pr.under = np.array([f and not held[b] for f, (_a, b) in zip(bridged, at)], bool)
     pr.off, start, base = starts(samples, chains, pr.couplings, pr.under)
-    bridged = np.zeros(len(samples), bool)
-    bridged[[b for (_a, b), f in zip(at, pr.under) if f]] = True
+    pr.along = parallels(samples, pr.couplings, at)
+    bridged = np.zeros(len(samples), bool)  # (where a bridge crosses it: along under a viaduct a street has its own curve)
+    bridged[[b for (_a, b), f, x in zip(at, pr.under, pr.along) if f and not x]] = True
     for p, ch in enumerate(chains):
         # (a road at its ground: under another's clearance it keeps it, solve's "under" rows, #716)
         ch["road"] = road[samples.member[samples.of(p)]] & ~pr.off[samples.of(p)]
@@ -454,6 +457,19 @@ def pose(network, samples, laws, lines=None):
         ch["start"], ch["base"] = start[samples.of(p)], base[samples.of(p)]
     shape(chains)
     return pr
+
+
+def parallels(samples, couplings, at):
+    """(len(couplings),) bool: those between two roads within MERGE_DEG of each other's direction at their samples at: a street
+    under a viaduct, two carriageways side by side. They are one connecting road (the user, 2026-12-26), no intersection."""
+    way = np.zeros((len(samples), 2))
+    for a, b in zip(samples.off[:-1], samples.off[1:]):
+        if b - a > 1:
+            way[a:b] = np.gradient(samples.xy[a:b], axis=0)
+    way /= np.maximum(np.hypot(*way.T), 1e-9)[:, None]
+    least = np.cos(np.radians(MERGE_DEG))
+    return np.array([c[4] in ("ge", "on", "lean") and c[0] != c[2] and abs(float(way[a] @ way[b])) > least
+                     for c, (a, b) in zip(couplings, at)], bool)
 
 
 def pavement(network, samples, held, add, chains):

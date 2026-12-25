@@ -16,6 +16,11 @@ sides at two levels: "a large jump to join unless we get them an approximate ini
 - An intersection is what the couplings of the problem tie: a join, one road over or under another, one pavement, the room of
   a wall. On each road it is a core, a stretch of its samples. Bridges side by side that cross nothing of each other are not
   one.
+- Roads that run along each other (problem.parallels: a street under a viaduct, two carriageways) are one connecting road,
+  no intersection (the user, 2026-12-26: "handle parallels as a single connecting road"). Where one of them meets another
+  road, all of the pavement does, cut square (_across). The connectors along each other are solved as one piece, and what
+  holds one to a road that has its heights already is a law of that one alone (_known). Yan'an's street, kilometres under
+  the elevated road, made one junction of 5.7 km.
 - A connector (Link) is the road between two cores next to each other on it: on the ground, in the air or in a tunnel. Its
   junctions are one only where it has no room (_room): in the air or in a tunnel, to go from its one side's starting height
   (problem.starts: the roads really stacked there, each its clearance over the one under it) to its other's; with ground on
@@ -134,67 +139,107 @@ class Junctions:
         """self.cores [(path, first, last)], self.of (their junctions), self.of_path {path: ([core], [Link])} in order along it,
         self.all [Link], self.core and self.link (N,): the core each sample is in, the connector it is inside of, -1 in none."""
         n, off = len(self.sm), self.off
-        ties, hard = [], []                 # (hard: a road held to another, not over or under it)
+        ties, hard, along, low = [], [], [], []     # (hard: a road held to another, not over or under it; low: a street at its ground)
+        under = np.zeros(len(self.pr.couplings), bool) if self.pr.under is None else np.asarray(self.pr.under, bool)
+        self.along = self.pr.along.tolist()
+        self.level = np.zeros(len(off) - 1)     # (m: the most a clearance of each path's asks)
         for c in self.pr.couplings:
+            if c[4] == "ge":
+                for p in (c[0], c[2]):
+                    self.level[p] = max(self.level[p], float(c[5]))
+        for c, x, u in zip(self.pr.couplings, self.along, under.tolist()):
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
             ties.append((a, b))
             if len(c) > 6 and c[6] > 0:     # (a foot between two samples is on both)
                 ties.append((a, min(b + 1, int(off[c[2] + 1]) - 1)))
-            hard += [c[4] != "ge"] * (len(ties) - len(hard))
-        t, hard = np.array(ties, np.int64).reshape(-1, 2), np.array(hard, bool)
-        tied, firm = np.zeros(n, bool), np.zeros(n, bool)
-        tied[t] = True
-        firm[t[hard]] = True
-        firm |= tied & (self.pr.off | self.deck)
-        step, w = np.zeros(n, bool), len(off)       # (step[v]: v and the next sample of its path are tied to one other road)
-        to = np.unique(np.r_[t[:, 0] * w + self.pid[t[:, 1]], t[:, 1] * w + self.pid[t[:, 0]]])
-        step[to[np.isin(to + w, to)] // w] = True
-        step[off[1:] - 1] = False
-        self.runs = []
-        for p in range(len(off) - 1):
-            o, s = int(off[p]), self.sm.s[self.sm.of(p)]
-            last, runs = len(s) - 1, []
-            met = np.flatnonzero(tied[o:off[p + 1]])
-            cut = np.flatnonzero(self.cuts[o:off[p + 1]] & ~self.pr.off[o:off[p + 1]] & ~self.deck[o:off[p + 1]])
-            if len(cut) and len(met):
-                k = np.searchsorted(met, cut)
-                cut = cut[np.minimum(np.abs(s[cut] - s[met[np.maximum(k - 1, 0)]]), np.abs(s[met[np.minimum(k, len(met) - 1)]] - s[cut])) > FAR_M]
-            firm[o + cut] = True                            # (a point of the road, not a street's segment under a bridge)
-            self.cuts[o:off[p + 1]] = False
-            self.cuts[o + cut] = True
-            for i in np.union1d(met, cut).tolist():
-                if runs and runs[-1][1] == i - 1 and step[o + i - 1]:
-                    runs[-1][1] = i
-                else:
-                    runs.append([i, i])
-            mine = []
-            for a, b in runs:
-                seg = not firm[o + a:o + b + 1].any()       # (a street at its ground under a bridge or over a tunnel)
-                if not seg:
-                    a, b = _pieces(s, a, b)
-                else:
-                    a, b = 0 if s[a] < KNOT_M else a, last if s[last] - s[b] < KNOT_M else b
-                    if a == b and last > 0:                 # (two samples at least: its end has a grade)
-                        a, b = (a, b + 1) if b < last else (a - 1, b)
-                if mine and not self._room(p, mine[-1][1], a, seg or mine[-1][2]):
-                    mine[-1] = [mine[-1][0], max(b, mine[-1][1]), seg and mine[-1][2]]
-                else:
-                    mine.append([a, b, seg])
-            self.runs.append(mine)
-        self._group(t)
-        of = iter(self.of.tolist())
-        for p, mine in enumerate(self.runs):        # (a road between two cores of one junction is in it)
-            js, out = [next(of) for _r in mine], []
-            for r, k in zip(mine, js):
-                if out and out[-1][3] == k:
-                    out[-1][1] = r[1]
-                else:
-                    out.append([*r, k])
-            self.runs[p] = [r[:3] for r in out]
-        self._group(t)
+            k = len(ties) - len(hard)
+            hard, along, low = hard + [c[4] != "ge"] * k, along + [x] * k, low + [u] * k
+        t, hard, along = np.array(ties, np.int64).reshape(-1, 2), np.array(hard, bool), np.array(along, bool)
+        side = t[along & ~np.array(low, bool)]
+        t, hard, sides = t[~along], hard[~along], t[along]
+        met = np.zeros(len(off) - 1, bool)  # (a road that meets no other and runs along one: a core where that starts)
+        met[self.pid[t]] = True
+        for v in np.unique(sides).tolist():
+            if not met[self.pid[v]]:
+                met[self.pid[v]] = True
+                t, hard = np.r_[t, [[v, v]]], np.r_[hard, True]
+        more = self._across(t, side)        # (an intersection of one road of a pavement is one of all of it there)
+        t, hard = np.r_[t, more], np.r_[hard, np.ones(len(more), bool)]
+        while True:
+            tied, firm = np.zeros(n, bool), np.zeros(n, bool)
+            tied[t] = True
+            firm[t[hard]] = True
+            firm |= tied & (self.pr.off | self.deck)
+            step, w = np.zeros(n, bool), len(off)       # (step[v]: v and the next sample of its path are tied to one other road)
+            to = np.unique(np.r_[t[:, 0] * w + self.pid[t[:, 1]], t[:, 1] * w + self.pid[t[:, 0]]])
+            step[to[np.isin(to + w, to)] // w] = True
+            step[off[1:] - 1] = False
+            self.runs = []
+            for p in range(len(off) - 1):
+                o, s = int(off[p]), self.sm.s[self.sm.of(p)]
+                last, runs = len(s) - 1, []
+                met = np.flatnonzero(tied[o:off[p + 1]])
+                cut = np.flatnonzero(self.cuts[o:off[p + 1]] & ~self.pr.off[o:off[p + 1]] & ~self.deck[o:off[p + 1]])
+                if len(cut) and len(met):
+                    k = np.searchsorted(met, cut)
+                    cut = cut[np.minimum(np.abs(s[cut] - s[met[np.maximum(k - 1, 0)]]), np.abs(s[met[np.minimum(k, len(met) - 1)]] - s[cut])) > FAR_M]
+                firm[o + cut] = True                            # (a point of the road, not a street's segment under a bridge)
+                self.cuts[o:off[p + 1]] = False
+                self.cuts[o + cut] = True
+                for i in np.union1d(met, cut).tolist():
+                    if runs and runs[-1][1] == i - 1 and step[o + i - 1]:
+                        runs[-1][1] = i
+                    else:
+                        runs.append([i, i])
+                mine = []
+                for a, b in runs:
+                    seg = not firm[o + a:o + b + 1].any()       # (a street at its ground under a bridge or over a tunnel)
+                    if not seg:
+                        a, b = _pieces(s, a, b)
+                    else:
+                        a, b = 0 if s[a] < KNOT_M else a, last if s[last] - s[b] < KNOT_M else b
+                        if a == b and last > 0:                 # (two samples at least: its end has a grade)
+                            a, b = (a, b + 1) if b < last else (a - 1, b)
+                    if mine and not self._room(p, mine[-1][1], a, seg or mine[-1][2]):
+                        mine[-1] = [mine[-1][0], max(b, mine[-1][1]), seg and mine[-1][2]]
+                    else:
+                        mine.append([a, b, seg])
+                self.runs.append(mine)
+            self._group(np.r_[t, sides])
+            of = iter(self.of.tolist())
+            for p, mine in enumerate(self.runs):        # (a road between two cores of one junction is in it)
+                js, out = [next(of) for _r in mine], []
+                for r, k in zip(mine, js):
+                    if out and out[-1][3] == k:
+                        out[-1][1] = r[1]
+                    else:
+                        out.append([*r, k])
+                self.runs[p] = [r[:3] for r in out]
+            self._group(np.r_[t, sides])
+            # (its cores are whole pieces of curve now, and those of one junction are one: the pavement beside them too)
+            own = np.zeros(n, bool)
+            for v, w in self._across(np.flatnonzero(self.home >= 0), side).tolist():
+                own[w] |= self.home[w] < 0 and self._far(w) > KNOT_M
+            more = np.array([(v, w) for v, w in side.tolist() if own[v] or own[w]], np.int64).reshape(-1, 2)
+            more = more[(own | (self.home >= 0))[more].all(1)]
+            if not len(more):
+                break
+            t, hard = np.r_[t, more], np.r_[hard, np.ones(len(more), bool)]
         had = np.isfinite(self.given)
         self.had = {int(self.of[q]) for q, (p, a, b) in enumerate(self.cores) if had[off[p] + a:off[p] + b + 1].any()}
         self._known_ends(had)
+        # {connector: ({the connectors along it that have no heights yet}, {the cores along it})}
+        self.beside, z = {}, np.isfinite(self.given)
+        done = [bool(z[int(off[ln.path]) + ln.i + 1:int(off[ln.path]) + ln.j].all()) for ln in self.all]
+        for a, b in sides.tolist():
+            for v, w in ((a, b), (b, a)):
+                k = int(self.link[v])
+                if k >= 0 and k != self.link[w]:
+                    mates, homes = self.beside.setdefault(k, (set(), set()))
+                    if self.link[w] < 0:
+                        homes.add(int(self.home[w]))
+                    elif not done[self.link[w]]:
+                        mates.add(int(self.link[w]))
 
     def _known_ends(self, had):
         """The cores of the junctions solved before end where their heights do: the road past that is their connectors'."""
@@ -218,6 +263,30 @@ class Junctions:
             self.link[self.off[ln.path] + ln.i + 1:self.off[ln.path] + ln.j] = k
             ln.air = not self._earth(ln.path, ln.i, ln.j)
 
+    def _far(self, v):
+        """m from sample v along its road to the nearest core."""
+        ln, p = self.all[self.link[v]], int(self.pid[v])
+        s = self.sm.s[self.sm.of(p)]
+        i = v - int(self.off[p])
+        return float(min(s[i] - s[ln.i], s[ln.j] - s[i]))
+
+    def _across(self, ties, side):
+        """(k, 2): of the ties side of roads along each other, those straight across from a sample of ties, from road to road, each
+        road once a stretch: a pavement is cut square."""
+        n, by, out = len(self.sm), {}, []
+        for a, b in side.tolist():
+            by.setdefault(a, []).append(b)
+            by.setdefault(b, []).append(a)
+        at = np.unique(ties)
+        for run in np.split(at, np.flatnonzero((np.diff(at) > 1) | (np.diff(self.pid[at]) > 0)) + 1):
+            seen, front = {int(self.pid[v]) for v in run[:1]}, run.tolist()
+            while front:
+                new = [(v, w) for v in front for w in by.get(v, ()) if int(self.pid[w]) not in seen]
+                out += new
+                front = sorted({w for _v, w in new})
+                seen |= {int(self.pid[w]) for w in front}
+        return np.array(out, np.int64).reshape(-1, 2)
+
     def _group(self, ties):
         """self.cores, .of, .of_path, .all, .core and .link of self.runs [[[first, last, street]]] and the ties (k, 2)."""
         n = len(self.sm)
@@ -233,7 +302,13 @@ class Junctions:
                 self.link[o + i + 1:o + j] = len(self.all)
                 self.all.append(own[-1])
             self.of_path[p] = (ids, own)
-        m, e = len(self.cores), self.core[ties]
+        self.home = self.core.copy()        # (the core a sample is solved with: its own; past a road's last, that)
+        for p, (ids, _own) in self.of_path.items():
+            if ids:
+                self.home[self.off[p]:self.off[p] + self.cores[ids[0]][1]] = ids[0]
+                self.home[self.off[p] + self.cores[ids[-1]][2] + 1:self.off[p + 1]] = ids[-1]
+        m, e = len(self.cores), self.home[ties]
+        e = e[(e >= 0).all(1)]
         self.of = connected_components(sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(m, m)), directed=False)[1] \
             if m else np.zeros(0, np.int64)
 
@@ -243,7 +318,9 @@ class Junctions:
 
     def _climbs(self, p, i, j):
         """(m from i, m from j) of road the connector i .. j of path p takes: to its ground from its starting height at either
-        end; with no ground on the way, from the one's starting height to the other's, half each."""
+        end; with no ground on the way, from the one's starting height to the other's, half each, and a level more: each
+        intersection solves its own heights, and a road may leave it over or under a level more than it starts with (Boston's
+        motorway: 38 m between two that left it 1.5 m apart, 0.7 g)."""
         ch = self.pr.chains[p]
         g = np.asarray(ch["glim"], np.float64)[i:j]
         g = float(g[g > 0].min()) if (g > 0).any() else np.inf
@@ -251,7 +328,7 @@ class Junctions:
         z, base = ch["start"], ch["base"]
         if self._earth(p, i, j):
             return tuple(_length(abs(float(z[v] - base[v])), 0.0, 0.0, g, R) for v in (i, j))
-        return (0.5 * _length(float(z[j] - z[i]), 0.0, 0.0, g, R),) * 2
+        return (0.5 * _length(abs(float(z[j] - z[i])) + self.level[p], 0.0, 0.0, g, R),) * 2
 
     def _room(self, p, i, j, street):
         """Whether the road between two cores of path p, its samples i and j, is a connector (the module's docstring); street: one
@@ -314,8 +391,16 @@ class Junctions:
         """([connector with a sample wanted], {junction with one, or at such a connector's end, not solved before}, [path with one
         that no road meets])."""
         at = np.flatnonzero(self.want)
-        links = [self.all[k] for k in np.unique(self.link[at]).tolist() if k >= 0]
-        js, lone = {int(self.of[q]) for ln in links for q in (ln.a, ln.b)}, set()
+        ks, near = {k for k in np.unique(self.link[at]).tolist() if k >= 0}, set()
+        more = list(ks)
+        while more:                         # (a connector is all the roads along each other in it)
+            mates, homes = self.beside.get(more.pop(), ((), ()))
+            near |= {int(self.of[q]) for q in homes}
+            new = set(mates) - ks
+            ks |= new
+            more += new
+        links = [self.all[k] for k in sorted(ks)]
+        js, lone = near | {int(self.of[q]) for ln in links for q in (ln.a, ln.b)}, set()
         for v in at[self.link[at] < 0].tolist():
             p, q = int(self.pid[v]), int(self.core[v])
             ids = self.of_path[p][0]
@@ -358,7 +443,7 @@ class Junctions:
 
     def _junctions(self, roots):
         """The junctions roots, each a program: the heights of their cores and of the roads' ends past them, and self.ends."""
-        number, chains, where = {r: n for n, r in enumerate(roots)}, [], {}
+        number, chains, where, out = {r: n for n, r in enumerate(roots)}, [], {}, {}
         self._roads({self.cores[q][0] for q, r in enumerate(self.of.tolist()) if r in number})
         for p in self.of_path if roots else ():
             s = self.sm.s[self.sm.of(p)]
@@ -368,6 +453,9 @@ class Junctions:
                     continue
                 u, v = self.cores[q][1] if a else i0, self.cores[q][2] if b else i1
                 where[q] = len(chains), i0
+                for i in (*range(i0, u), *range(v + 1, i1 + 1)):        # (its connectors' samples: {sample: {junction: (chain, its sample)}})
+                    if self.link[self.off[p] + i] >= 0:
+                        out.setdefault(int(self.off[p]) + i, {})[n] = len(chains), i - i0
                 L, x, y = (float(s[k] - s[i0]) for k in (i1, u, v))
                 aim = [(at, *self._line(p, k), float(abs(s[own] - s[k]))) for ln, at, k, own in
                        ((a, 0.0, i0, u), (b, L, i1, v)) if ln]
@@ -375,11 +463,20 @@ class Junctions:
                 more = ([0.5 * x, x] if x >= 2.0 * KNOT_M else []) + ([y, 0.5 * (y + L)] if L - y >= 2.0 * KNOT_M else [])
                 chains.append(self._part(p, i0, i1, n, more, core=q, own=(u - i0, v - i0), left=(a is not None, b is not None),
                                          kept=(x, y), aim=aim))
-        cps, why = [], []
-        for c, w in zip(self.pr.couplings, self.pr.why) if chains else ():
+        cps, why, z = [], [], np.where(np.isfinite(self.given), self.given, self.z)
+        for c, w, along in zip(self.pr.couplings, self.pr.why, self.along) if chains else ():
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
-            x, y = where.get(int(self.core[a])), where.get(int(self.core[b]))
-            if x is not None and y is not None:
+            x, y = where.get(int(self.home[a])), where.get(int(self.home[b]))
+            if along and (a in out or b in out):    # (the roads along each other go on so past it: it leaves them as they can)
+                u = out.get(a) or ({chains[x[0]]["piece"]: (x[0], a - int(self.off[c[0]]) - x[1])} if x else {})
+                v = out.get(b) or ({chains[y[0]]["piece"]: (y[0], b - int(self.off[c[2]]) - y[1])} if y else {})
+                for n in sorted(u.keys() & v.keys()):
+                    cps.append((*u[n], *v[n], *c[4:]))
+                    why.append(w)
+            elif along and (x is None) != (y is None):
+                self._known(chains, z, c, a, b, *((x[0], a - int(self.off[c[0]]) - x[1], None, None) if y is None else
+                                               (None, None, y[0], b - int(self.off[c[2]]) - y[1])))
+            elif x is not None and y is not None:
                 cps.append((x[0], a - int(self.off[c[0]]) - x[1], y[0], b - int(self.off[c[2]]) - y[1]) + tuple(c[4:]))
                 why.append(w)
         for ch, x, z in self._solved(chains, cps, why, len(roots), "junction", self.log):
@@ -392,6 +489,28 @@ class Junctions:
             for end, k in ((e, w) for e, w in enumerate((u, v)) if ch["left"][e]):
                 grade = _curves.basis(ch["curve"], [ch["s"][k]], 1) @ x[:ch["curve"].n_control]
                 self.ends[ch["core"], end] = float(z[k]), float(grade[0]), float(self.lean[o + k])
+
+    def _known(self, chains, z, c, a, b, ca, i, cb, j):
+        """The coupling c of a sample a to b, one of them solved elsewhere, as a law of the other's chain alone (ca, its sample i, or
+        cb and j), z the heights so far: the least height that clears the lower road (its ground where it isn't solved yet, solve._under), or the
+        height the one surface has there (solve._near_rows)."""
+        if c[4] == "ge":
+            if ca is not None:
+                low = float(z[b] if np.isfinite(z[b]) else self.pr.chains[c[2]]["start"][b - int(self.off[c[2]])])
+                lo = np.array(chains[ca]["lo"], np.float64)
+                lo[i] = max(lo[i], low + float(c[5]))
+                chains[ca]["lo"] = lo
+            return
+        b1, d, lim = min(b + 1, int(self.off[c[2] + 1]) - 1), 0.0, float(c[5])
+        if c[4] == "on":
+            d, lim = lim, 0.0
+        if ca is not None:
+            v = (1.0 - c[6]) * (z[b] + d * self.lean[b]) + c[6] * (z[b1] + d * self.lean[b1])
+            row = (i, 0.0, 0.0)
+        else:
+            v, row = z[a], (j, float(c[6]), d)
+        if np.isfinite(v):
+            chains[cb if ca is None else ca].setdefault("near", []).append((*row, float(v), lim))
 
     def _end(self, q, end):
         """(height, grade, cross slope) core q is left with at its first sample (end 0) or its last; None where it has no answer.
@@ -415,7 +534,7 @@ class Junctions:
         """Each connector as one curve from what the one junction leaves it with to what the other does. It crosses nothing: the
         bound of a road's ground beside a structure (solve._under) is its junction's, where the structure could lower it. Held
         on the M1's connector too, whose ends are its junctions', it had no answer by a fraction of a mm."""
-        chains = []
+        chains, at = [], {}
         for ln in links:
             ends, s = (self._end(ln.a, 1), self._end(ln.b, 0)), self.sm.s[self.sm.of(ln.path)]
             if None in ends:
@@ -423,9 +542,29 @@ class Junctions:
                 self.failed.append((np.arange(o + ln.i + 1, o + ln.j), "the road %s ends at a junction with no answer" % self.pr.names[ln.path]))
                 continue
             L = float(s[ln.j] - s[ln.i])
+            at.update((int(self.off[ln.path]) + v, (len(chains), v - ln.i)) for v in range(ln.i, ln.j + 1))
             chains.append(self._part(ln.path, ln.i, ln.j, len(chains), L * np.arange(1, 4) / 4.0 if L >= ROOM_M else (), held=[(0.0, 0, ends[0]), (L, 1, ends[1])],
                                      beside=None))
-        for ch, _x, z in self._solved(chains, [], [], len(chains), "connector", self.links):
+        cps, why, z = [], [], np.where(np.isfinite(self.given), self.given, self.z)
+        for c, w, along in zip(self.pr.couplings, self.pr.why, self.along) if chains else ():
+            a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
+            if not along or self.link[a] < 0 and self.link[b] < 0:
+                continue                    # (between two intersections' own samples it is theirs)
+            x, y = at.get(a), at.get(b)
+            if x and y:
+                if all(k in (0, len(chains[q]["s"]) - 1) for q, k in (x, y)):
+                    continue                # (two ends, their junctions')
+                cps.append((*x, *y, *c[4:]))
+                why.append(w)
+            elif x and self.link[a] >= 0 or y and self.link[b] >= 0:
+                self._known(chains, z, c, a, b, *(x or (None, None)), *(y or (None, None)))
+        piece, m = np.zeros(0, np.int64), len(chains)
+        if m:                               # (the roads along each other are one connector)
+            e = np.array([(c[0], c[2]) for c in cps], np.int64).reshape(-1, 2)
+            piece = connected_components(sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(m, m)), directed=False)[1]
+        for ch, g in zip(chains, piece.tolist()):
+            ch["piece"] = g
+        for ch, _x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
             o = int(self.off[ch["path"]]) + ch["first"]
             self.z[o:o + len(z)] = z            # (its ends too: its first and last metres have heights with it)
 

@@ -336,3 +336,13 @@ def test_a_part_read_back_from_the_shared_cache_has_the_ends_its_junctions_left(
     assert set(back.ends) == set(part.ends)
     for k in part.ends:
         np.testing.assert_array_equal(back.ends[k], part.ends[k])
+
+
+def test_a_road_going_on_from_a_part_s_end_is_read_off_the_part_it_is_in():
+    # (Popoli's primary: a junction's piece gave its end's height 3 m past it, over the connector solved after it: 0.29 m)
+    x = lambda *v: np.array([(k, 0.0) for k in v])
+    first = region.Part({}, {("r", "ground"): (x(10.0), x(20.0), np.array([1.0]), np.array([2.0]))}, 0.0, {})
+    then = region.Part({}, {("r", "ground"): (x(0.0), x(10.0), np.array([0.0]), np.array([1.0]))}, 0.0, {})
+    q = np.c_[np.arange(0.0, 21.0), np.zeros(21)]
+    for parts in ([first, then], [then, first]):
+        assert np.abs(region.heights(parts, "r", "ground", q) - q[:, 0] / 10.0).max() < 1e-9

@@ -419,3 +419,39 @@ def test_a_road_that_goes_on_from_another_s_last_point_has_its_cross_slope():
     s = sm.s[sm.of(fast)]
     grade = (z[b] - z[b - 1]) / (s[last] - s[last - 1])
     assert abs(js.lean[b]) > 0.005 and abs(js.lean[a] - cos * js.lean[b] - sin * grade) < 2e-3, (js.lean[a], js.lean[b], grade)
+
+
+def _viaduct():
+    """A road on a viaduct 1.8 km long over a street along it, with a side street of the street each 600 m."""
+    ms = [_m("up0", _line(-1500, 0, -900, 0), cls="trunk"), _m("up", _line(-900, 0, 900, 0), "deck", cls="trunk", level=1.0),
+          _m("up1", _line(900, 0, 1500, 0), cls="trunk"), _m("street", _line(-850, 2, 850, 2))]
+    ms += [_m("side%d" % k, _line(x, 2, x, 400), cls="residential") for k, x in enumerate((-600.0, 0.0, 600.0))]
+    return ms
+
+
+def test_a_viaduct_and_the_street_along_under_it_are_one_connecting_road():
+    # (Yan'an, the user, 2026-12-26: "we should probably handle parallels as a single connecting road")
+    net, sm, pr, js, z = _solve(_viaduct())
+    sides = [_holds(js, _path(net, "side%d" % k)) for k in range(3)]
+    assert not (sides[0] & sides[1] or sides[1] & sides[2]) and all(len(j) >= 1 for j in sides)
+    _cleared(net, sm, pr, z)
+    street = sm.of(_path(net, "street"))
+    assert np.abs(z[street] - _hills(sm.xy[street])).max() < 1.0          # (at its ground, AGENTS.md 3)
+
+
+def test_two_carriageways_along_each_other_are_one_surface_between_their_intersections():
+    # (one pavement, its two roads' lanes overlapping: an intersection of the one is cut square across both)
+    ms = [_m("one", _line(-900, 0, 900, 0), cls="primary"), _m("two", _line(-900, 6, 900, 6), cls="primary")]
+    ms += [_m("side%d" % k, _line(x, 6, x, 300), cls="residential") for k, x in enumerate((-600.0, 0.0, 600.0))]
+    net, sm, pr, js, z = _solve(ms)
+    one, two = _holds(js, _path(net, "one")), _holds(js, _path(net, "two"))
+    sides = [_holds(js, _path(net, "side%d" % k)) for k in range(3)]
+    assert not (sides[0] & sides[1] or sides[1] & sides[2]) and set.union(*sides) <= one & two
+    on = [c for c in pr.couplings if c[4] == "on" and {c[0], c[2]} == {_path(net, "one"), _path(net, "two")}]
+    assert len(on) > 100
+    off = []
+    for pa, ia, pb, jb, _k, d, t, *_r in on:
+        a, b = js._flat(pa, ia), js._flat(pb, jb)
+        b1 = min(b + 1, int(js.off[pb + 1]) - 1)
+        off.append(abs(z[a] - (1 - t) * (z[b] + d * js.lean[b]) - t * (z[b1] + d * js.lean[b1])))
+    assert max(off) < 0.02, max(off)

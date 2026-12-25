@@ -322,6 +322,10 @@ class _Rows:
         lim = np.asarray(lim, np.float64)
         self._put(M, -lim, lim, group)
 
+    def between(self, M, lo, hi, group):
+        """lo <= M x <= hi."""
+        self._put(M, lo, hi, group)
+
     def eq(self, M, v, group):
         """M x = v."""
         self._put(M, v, v, group)
@@ -841,6 +845,34 @@ def _ease_rows(chains, off, E):
     return dict(M=M, lim=lim, m=m, k=k)
 
 
+def _near_rows(chains, off, Z, E, bank0, sl, under):
+    """{as _ease_rows', "lo" and "hi" the least and the most}: a chain's height where its pavement goes on into a road that has its
+    heights already (its "near", junctions): at t of the way from its sample j to the next, d m to its left, the height v there
+    within most. And a connector's ground under a structure (under, _under's): its ends are its junctions', and held to it to the
+    last mm as a junction's roads are it had no answer (the M1's), so there it gives way as little as it must."""
+    M, lim, m, k = [], [], [], []
+    near = [[(j, t, d, v - most, v + most) for j, t, d, v, most in c.get("near", ())] for c in chains]
+    for p, idx in under.items():
+        if chains[p].get("held"):
+            floor = np.asarray(Z[off[p] + idx] @ _taus(chains)).ravel() - _curves.FIT_TOL_M
+            near[p] += [(int(i), 0.0, 0.0, float(v), np.inf) for i, v in zip(idx, floor)]
+    for p, c in enumerate(chains):
+        for j, t, d, lo, hi in near[p]:
+            a = int(off[p]) + j
+            b = min(a + 1, int(off[p + 1]) - 1)
+            row = (1.0 - t) * (Z[a] + d * E[a]) + t * (Z[b] + d * E[b])
+            M.append(row)
+            lim.append((lo - d * ((1.0 - t) * bank0[a] + t * bank0[b]), hi - d * ((1.0 - t) * bank0[a] + t * bank0[b])))
+            m.append(float(sl[a]))
+            k.append(-1 - p)
+    return dict(M=M, lo=[v for v, _w in lim], hi=[w for _v, w in lim], m=m, k=k)
+
+
+def _taus(chains):
+    """(N,) the chains' tau, 0 at their cross slopes' columns."""
+    return np.concatenate([np.r_[np.asarray(c["tau"], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
+
+
 def program(problem):
     """The LP of the problem, x = [c (N control heights), P, Q (z's controls that cost: c - ref = P - Q, the earthwork's
     P + Q), VP, VQ (z'' at each breakpoint VP - VQ, its |.| VP + VQ), PP, PQ (a tunnel entrance's height off its
@@ -898,11 +930,14 @@ def program(problem):
     ku = len(lifts)
     base = N + 2 * m + 2 * K + 2 * kp + 2 * kt + ku
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
-    ease = _ease_rows(chains, off, E)
-    if ease["M"]:
-        ties = dict(M=sp.vstack([ties["M"]] + ease["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"]],
-                    m=np.r_[ties["m"], ease["m"]], k=ties["k"] + ease["k"])
+    under = _under(chains, couplings)
+    ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
+    if ease["M"] or near["M"]:
+        ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"], np.zeros(len(near["M"]))],
+                    m=np.r_[ties["m"], ease["m"], near["m"]], k=ties["k"] + ease["k"] + near["k"])
     kq = len(ties["lim"])
+    own = ties["lim"][:kq - len(near["M"])]
+    ties["lo"], ties["hi"] = np.r_[-own, near["lo"]], np.r_[own, near["hi"]]
     aims = [(p, *a) for p, c in enumerate(chains) for a in c.get("aim", ())]
     ka = 2 * len(aims)
     past_ = 4 * kl + 2 * kq + 2 * ka    # (the excesses' columns: the laws', the ties', then what an end is off its aim)
@@ -932,7 +967,9 @@ def program(problem):
     if ge:
         g = np.asarray(ge)
         rows.add(-sample_rows(ab[g, 0], ab[g, 1]), [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
-    for p, idx in _under(chains, couplings).items():
+    for p, idx in under.items():
+        if chains[p].get("held"):
+            continue                        # (_near_rows)
         rows.add(-Zc[off[p] + idx], -(Z[off[p] + idx] @ tau - _curves.FIT_TOL_M), ("under", p))
     for p, c in enumerate(chains):      # (a road held where it goes on past the program: its height, its grade and its cross slope there)
         for s, end, at in c.get("held", ()):
@@ -955,8 +992,8 @@ def program(problem):
         rows.two(sp.hstack([laws["M"], sp.csr_matrix((kl, base - N)), -inv, -inv, inv, inv, sp.csr_matrix((kl, 2 * kq + 2 * ka))],
                            format="csr"), laws["lim"], laws["group"])
     if kq:      # (|z_a - z_b| <= the tie's limit + its excess: one above, one below, in m)
-        rows.two(sp.hstack([ties["M"], sp.csr_matrix((kq, base - N + 4 * kl)), -sp.identity(kq), sp.identity(kq), sp.csr_matrix((kq, 2 * ka))],
-                           format="csr"), ties["lim"], [why[k] if k >= 0 else ("ease", -1 - k) for k in ties["k"]])
+        rows.between(sp.hstack([ties["M"], sp.csr_matrix((kq, base - N + 4 * kl)), -sp.identity(kq), sp.identity(kq), sp.csr_matrix((kq, 2 * ka))],
+                           format="csr"), ties["lo"], ties["hi"], [why[k] if k >= 0 else ("ease", -1 - k) for k in ties["k"]])
     # (the costs' parts, never relaxed)
     if m:   # (c - P + Q = ref: tau where it costs earthwork)
         rows.eq(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),

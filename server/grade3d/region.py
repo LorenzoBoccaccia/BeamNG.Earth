@@ -153,12 +153,8 @@ def lean_at(planner, homes, fid, xy):
 
 def _lean(parts, fid, xy):
     """lean_at, of the parts."""
-    tan, out = _tangents(xy), np.full((len(xy), 2), np.nan)
-    for part in parts:
-        on = np.flatnonzero(np.isnan(out[:, 0]))
-        if not len(on):
-            break
-        out[on] = _value_at(part, "leans", fid, outputs.MODE["ground"], xy[on], tan[on], np.full((len(on), 2), np.nan))
+    tan = _tangents(xy)
+    out = _nearest(parts, "leans", fid, outputs.MODE["ground"], xy, tan, np.full((len(xy), 2), np.nan))
     return -tan[:, 1] * out[:, 0] + tan[:, 0] * out[:, 1]
 
 
@@ -486,23 +482,24 @@ def z_at(part, fid, mode, pts, tan):
     one_road kept of the cells it read, the road's lane section "<road>~lanes<a>-<b>" or the road itself, and a cell's
     region another where it reads other cells. Read by its own id alone, the A25's ground west of its viaduct at Popoli had
     no height in the cell, and the cell's plans could not be made (SolveMissing)."""
-    return _value_at(part, "prof", fid, mode, pts, tan, np.full(len(pts), np.nan))
+    return _value_at(part, "prof", fid, mode, pts, tan, np.full(len(pts), np.nan))[0]
 
 
 def _value_at(part, store, fid, mode, pts, tan, out):
-    """z_at's reading of a part's store ("prof": heights, "leans": cross slopes) into out, where it gives one."""
+    """(out, how far the piece read is, inf where none is): z_at's reading of a part's store ("prof": heights, "leans": cross
+    slopes) into out, where it gives one."""
     have = getattr(part, store)
     road = str(fid).partition("~lanes")[0]
     keys = sorted((k for k in have if k[1] == mode and str(k[0]).partition("~lanes")[0] == road),
                   key=lambda k: (k[0] != fid, str(k[0])))
-    if not keys or not len(pts):
-        return out
     best = np.full(len(pts), np.inf)
+    if not keys or not len(pts):
+        return out, best
     for key in keys:
         v, d = _z_near(_segments_of(part, key, store), pts, tan)
         take = d < best
         out[take], best[take] = v[take], d[take]
-    return out
+    return out, best
 
 
 def _z_near(sg, pts, tan):
@@ -552,14 +549,22 @@ def heights(parts, fid, mode, xy):
     """z (k,) of a road's points xy (k, 2) of feature fid and mode, read off the parts' pieces of it (z_at); NaN where none
     has one there."""
     xy = np.asarray(xy, np.float64)
-    tan = _tangents(xy)
-    z = np.full(len(xy), np.nan)
+    return _nearest(parts, "prof", fid, mode, xy, _tangents(xy), np.full(len(xy), np.nan))
+
+
+def _nearest(parts, store, fid, mode, xy, tan, out):
+    """_value_at of the part whose piece is nearest each point, the earlier of two as near. A piece gives its end's value NEAR_M
+    past its end: read off the first part alone, the road from one part's end into the next's stood level there and then stepped
+    (Popoli's primary by a junction solved before its connector, 0.29 m)."""
+    best = np.full(len(xy), np.inf)
     for part in parts:
-        on = np.flatnonzero(np.isnan(z))
+        on = np.flatnonzero(best > 1e-6)
         if not len(on):
             break
-        z[on] = z_at(part, fid, mode, xy[on], tan[on])
-    return z
+        v, d = _value_at(part, store, fid, mode, xy[on], tan[on], np.full((len(on),) + out.shape[1:], np.nan))
+        take = d < best[on] - 1e-6
+        out[on[take]], best[on[take]] = v[take], d[take]
+    return out
 
 
 def cell_box(planner, home):

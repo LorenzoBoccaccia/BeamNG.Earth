@@ -56,7 +56,8 @@ class DeckUnderRoadIdTest(unittest.TestCase):
             # (the crossings as the 3D solve has them: its layers, each upper and the clearance it holds, of the
             # members round the streets read as a block reads them)
             box = (at - 200.0, at + 200.0)
-            cls.net = g3network.build(g3region.members_in(cls.pl, *box), linenet.Network(), box)
+            cls.net = g3network.build(g3region.members_in(cls.pl, *box), linenet.Network(),
+                                     lambda q: ((q >= box[0]) & (q <= box[1])).all(1))
             cls.layers = g3layers.order(cls.net)
 
     def test_the_road_id_finds_its_sections_solve(self):
