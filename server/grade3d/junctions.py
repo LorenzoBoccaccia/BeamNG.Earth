@@ -119,7 +119,8 @@ class Junctions:
         kind = np.array([m.kind for m in network.members], dtype=object)[samples.member]
         self.deck = np.isin(kind, _gsh.STRUCTURES)
         self.own = {}                       # (_roads)
-        self.ends = {}                      # ({(core, which end): (height, grade, cross slope)} of the junctions solved)
+        self.ends = {}                      # ({(core, which end): (height, grade, cross slope)} where a junction solved leaves a
+                                            # road to a connector)
         self._cores()
 
     # ---- the junctions and the connectors ----
@@ -372,7 +373,8 @@ class Junctions:
                        ((a, 0.0, i0, a and a.i), (b, L, i1, b and b.j)) if ln]
                 # (each half two pieces of its curve of its own)
                 more = ([0.5 * x, x] if x >= 2.0 * KNOT_M else []) + ([y, 0.5 * (y + L)] if L - y >= 2.0 * KNOT_M else [])
-                chains.append(self._part(p, i0, i1, n, more, core=q, own=(u - i0, v - i0), kept=(x, y), aim=aim))
+                chains.append(self._part(p, i0, i1, n, more, core=q, own=(u - i0, v - i0), left=(a is not None, b is not None),
+                                         kept=(x, y), aim=aim))
         cps, why = [], []
         for c, w in zip(self.pr.couplings, self.pr.why) if chains else ():
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
@@ -384,7 +386,10 @@ class Junctions:
             u, v = ch["own"]
             o = int(self.off[ch["path"]]) + ch["first"]
             self.z[o + u:o + v + 1] = z[u:v + 1]
-            for end, k in enumerate((u, v)):
+            # (only where a connector leaves it: on the other side the junction's own heights go on to the road's end, u or v.
+            # That end's height, kept as the core's, was a second height at one place: the S1's tunnel at Rautenweg, solved
+            # with the cell after, began 4.1 m over the road it goes on from, at the height that road has 530 m back)
+            for end, k in ((e, w) for e, w in enumerate((u, v)) if ch["left"][e]):
                 grade = _curves.basis(ch["curve"], [ch["s"][k]], 1) @ x[:ch["curve"].n_control]
                 self.ends[ch["core"], end] = float(z[k]), float(grade[0]), float(self.lean[o + k])
 

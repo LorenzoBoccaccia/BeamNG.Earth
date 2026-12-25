@@ -295,6 +295,32 @@ def test_a_street_s_one_sample_solved_earlier_is_where_its_connector_starts():
     assert np.isfinite(np.where(np.isfinite(known[0]), known[0], z2)).all()
 
 
+def test_a_road_s_far_end_is_not_a_second_height_where_its_junction_leaves_it():
+    # (Vienna, the S1 at Rautenweg: the motorway runs 530 m to a fork and on into a tunnel. Its one sample in the fork's
+    # junction was kept at two heights, the fork's and its far end's; the tunnel, solved later, began at the far end's)
+    ms = [_m("in", _line(-500, 0, 0, 0)), _m("on", _line(0, 0, 600, 0), "tunnel", level=-1.0), _m("ramp", _line(0, 0, 300, -400)),
+          _m("out", _line(600, 0, 900, 0)), _m("over", _line(400, -300, 400, 300))]
+    net, sm, pr, js = _posed(ms, lambda xy: 10.0 - 0.02 * np.minimum(xy[:, 0], 0.0))
+    p = _path(net, "in")
+    assert p == _path(net, "on")
+    v = int(sm.off[p]) + int(np.abs(sm.xy[sm.of(p)][:, 0]).argmin())
+    q = int(js.core[v])
+    assert js.cores[q][1] == js.cores[q][2]
+    js.extent(np.arange(len(sm)) == v)
+    z = js.place()
+    assert not js.failed and {e for c, e in js.ends if c == q} == {int(sm.xy[v + 1][0] > 0.0)}
+    part = region.Part({}, region._segments(outputs.profiles(net, sm, z)), 0.0, {}, ends=region._ends(net, sm, js))
+    known = region._given(net, sm, [part])
+    assert abs(known[0][v] - z[v]) < 1e-9, (known[0][v], z[v])
+    later = junctions.Junctions(net, sm, pr, *known)
+    later.extent(np.ones(len(sm), bool))
+    got = later.place()
+    assert not later.failed, later.failed
+    got = np.where(np.isfinite(known[0]), known[0], got)[sm.of(p)]
+    grade = np.abs(np.diff(got)) / np.diff(sm.s[sm.of(p)])
+    assert (grade <= np.asarray(pr.chains[p]['glim']) + 1e-3).all(), (grade.max(), np.max(pr.chains[p]['glim']))
+
+
 def test_a_connector_starts_where_the_heights_of_a_junction_solved_earlier_end():
     # (the M1's railway: more of the map read, its core was a sample longer than what was solved)
     net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0))] + _bridge(-300.0, "a") + _bridge(300.0, "b"))
