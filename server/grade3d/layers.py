@@ -53,8 +53,6 @@ import gradeshapes as _gsh
 
 NEAR_END_M = 20.0       # m from a path's end within which an order by the levels alone is a merge
 CLIMB_TOL_M = 0.01      # m: a member this near a stretch's end only touches it (Reach's places are to the mm)
-BOUND_M = 12.0              # m: what a route climbs is bounded up to this (Reach._bound), past every clearance but a few
-BOUND_EPS = 1e-9            # m a shortest-path edge has at least
 BOUNDS_KEPT = 512           # nodes whose bounds are kept
 GRADE_TOL = 0.001       # a Reach route's label this near another's grade at its node, and no less climb, adds nothing
 
@@ -170,6 +168,28 @@ def _law(m):
     return laws.law_of(m, False), laws.law_of(m, True)
 
 
+class _Near:
+    """The nodes of a graph (node -> [(node, length)]) by their distance from node k, found nearest first and only as far
+    as asked: at(node, most) -> its distance, inf where it is over most."""
+
+    def __init__(self, graph, k):
+        self.graph, self.found, self.best, self.heap = graph, {}, {k: 0.0}, [(0.0, k)]
+
+    def at(self, node, most):
+        found, best, heap, graph = self.found, self.best, self.heap, self.graph
+        while heap and heap[0][0] <= most and node not in found:
+            d, n = heapq.heappop(heap)
+            if n in found:
+                continue
+            found[n] = d
+            for m, w in graph(n):
+                if d + w < best.get(m, np.inf):
+                    best[m] = d + w
+                    heapq.heappush(heap, (d + w, m))
+        d = found.get(node, np.inf)
+        return d if d <= most else np.inf
+
+
 class Reach:
     """The network's paths and joins as a graph of how far apart in height two of its places can be, under the laws the
     solve poses: along a path each member's grade, reached from the grade the route carries in on its vertical curve
@@ -190,8 +210,16 @@ class Reach:
 
     def __init__(self, network, ties=()):
         self.net = network
-        self.laws = [[_law(network.members[i]) for i, _f in path.parts] for path in network.paths]
-        self.graphs, self.bounds = None, {}     # (_bound's)
+        # (the map's joins and the members' laws are the network's: read once for every Reach of it, whatever its ties)
+        kept = network.__dict__.get("_reach_joins")
+        if kept is None:
+            laws, joins = [[_law(network.members[i]) for i, _f in path.parts] for path in network.paths], []
+            for i, si, j, sj in network.joins:
+                (pa, sa), (pb, sb) = network.path_s(i, si), network.path_s(j, sj)
+                joins.append((pa, sa, pb, sb, *self._goes_on(pa, sa, pb, sb)))
+            kept = network.__dict__["_reach_joins"] = laws, joins
+        self.laws, joins = kept
+        self.steps, self.bounds = ({}, {}), {}  # (_into's, _bound's)
         self.at = {}            # path -> sorted [(s, node)] of its joins
         self.adj = {}           # node -> [(node, kind, value)]: ("join", the ratio of its grade to this one's, None: free),
                                 # ("tie", climb), ("path", (path, s0, s1))
@@ -204,10 +232,8 @@ class Reach:
                 self.at.setdefault(p, []).append((k[1], ids[k]))
             return ids[k]
 
-        for i, si, j, sj in network.joins:
-            (pa, sa), (pb, sb) = network.path_s(i, si), network.path_s(j, sj)
+        for pa, sa, pb, sb, ab, ba in joins:
             a, b = node(pa, sa), node(pb, sb)
-            ab, ba = self._goes_on(pa, sa, pb, sb)
             self.adj.setdefault(a, []).append((b, "join", ab))
             self.adj.setdefault(b, []).append((a, "join", ba))
         for pa, sa, pb, sb, c in ties:
@@ -310,27 +336,28 @@ class Reach:
             q = q + x / r
         return float(z), (None if not np.isfinite(q) else float(q))
 
+    def _into(self, b, i, climb):
+        """[(node, climb of the step from it to node b)], made when first asked: a network of 120,000 nodes is asked for
+        the few near its crossings. (Every step is in adj both ways, a path's from its own end.)"""
+        got = self.steps[i].get(b)
+        if got is None:
+            got = self.steps[i][b] = [(a, 0.0 if kind == "join" else v if kind == "tie" else climb(v[0], v[2], v[1]))
+                                      for a, kind, v in self.adj.get(b, ())]
+        return got
+
+    def _into_least(self, b):
+        return self._into(b, 0, self.eased)
+
+    def _into_most(self, b):
+        return self._into(b, 1, self.climb)
+
     def _bound(self, k):
-        """(least, most): the climbs (nodes,) of a route from each node to node k, no route's under least (BOUND_M at
-        most), one's at most most (inf past BOUND_M). Each path on the way entered level (ramp from a grade of none), or free at its grade."""
+        """(least, most): the climbs (_Near) of a route from each node to node k, no route's under least, one's at most
+        most. Each path on the way entered level (ramp from a grade of none), or free at its grade."""
         if k not in self.bounds:
-            from scipy.sparse import csr_matrix
-            from scipy.sparse.csgraph import dijkstra
-            if self.graphs is None:
-                least, most = {}, {}
-                for a, lst in self.adj.items():
-                    for b, kind, v in lst:
-                        lo, hi = (0.0, 0.0) if kind == "join" else (v, v) if kind == "tie" else \
-                            (self.ramp(*v, 0.0)[0], self.climb(*v))
-                        least[b, a], most[b, a] = min(lo, least.get((b, a), np.inf)), min(hi, most.get((b, a), np.inf))
-                n = sum(len(lst) for lst in self.at.values())
-                at = np.array(list(least), np.int64).reshape(-1, 2).T
-                # (the graph's edges are those with a weight: an edge of none has a little)
-                self.graphs = [csr_matrix((np.array(list(w.values())) + BOUND_EPS, tuple(at)), (n, n)) for w in (least, most)]
             if len(self.bounds) >= BOUNDS_KEPT:
                 self.bounds.clear()
-            lo, hi = (dijkstra(g, indices=k, limit=BOUND_M) for g in self.graphs)
-            self.bounds[k] = np.minimum(lo, BOUND_M) - len(lo) * BOUND_EPS, hi
+            self.bounds[k] = _Near(self._into_least, k), _Near(self._into_most, k)
         return self.bounds[k]
 
     def _beside(self, p, s):
@@ -364,16 +391,20 @@ class Reach:
         ends = [(sj, *self._bound(n)) for sj, n in self._beside(r, t)]
         if not ends or p not in self.at:
             return True
-        if any(self.climb(p, s, si) + hi[n] + self.climb(r, sj, t) < need for si, n in self._beside(p, s) for sj, _lo, hi in ends):
-            return False
-        least = np.min([lo + self.ramp(r, sj, t, 0.0)[0] for sj, lo, _hi in ends], axis=0)
-        if all(self.ramp(p, s, si, 0.0)[0] + least[n] >= need for si, n in self._beside(p, s)):
+        on = [(lo, self.ramp(r, sj, t, 0.0)[0]) for sj, lo, _hi in ends]
+
+        def least(n):
+            """The least a route from node n to the place climbs, inf where it is over need."""
+            return min(lo.at(n, need) + c for lo, c in on)
+        if all(self.ramp(p, s, si, 0.0)[0] + least(n) >= need for si, n in self._beside(p, s)):
             return True
+        if any(self.climb(p, s, si) + hi.at(n, need) + self.climb(r, sj, t) < need for si, n in self._beside(p, s) for sj, _lo, hi in ends):
+            return False
         inf = np.inf
         labels, heap = {}, []
 
         def push(d, qp, qm, n):
-            if d + least[n] >= need:
+            if d + least(n) >= need:
                 return
             got = labels.setdefault(n, [])
             if any(d0 <= d + CLIMB_TOL_M and p0 <= qp + GRADE_TOL and m0 <= qm + GRADE_TOL for d0, p0, m0 in got):

@@ -257,12 +257,12 @@ def shared_ground(network, sm, reach):
     open_ = np.array([m.kind != "tunnel" for m in network.members])[sm.member]
     rail = np.array([m.kind in _gsh.RAILS for m in network.members])[sm.member]
     pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + band + float(sm.h.max()), output_type="ndarray")
-    if not len(pr):
-        return []
-    pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
     ok = (pid[a] != pid[b]) & open_[a] & open_[b] & (rail[a] == rail[b])     # (two roads, or two tracks)
     a, b = a[ok], b[ok]
+    a, b = _near(sm, pid, np.r_[a, b], np.r_[b, a], lane + band, lane)
+    if not len(a):
+        return []
     apart = _to_line(sm, pid, a, b)
     ok = apart < lane[a] + lane[b] + band
     a, b, apart = a[ok], b[ok], apart[ok]
@@ -529,6 +529,17 @@ def _levels(network, sm, reach, approach=False):
 
 
 
+def _near(sm, pid, a, b, wa, wb):
+    """(a, b): the pairs of samples (flat) that can stand within wa[a] + wb[b] (m, per sample) of each other as _to_line
+    reads it: the line by b is no nearer to a than b itself less the longer of b's two segments. A pair search's one
+    radius is the widest road's; this is each pair's own, before the lines are read."""
+    X, Y = np.ascontiguousarray(sm.xy[:, 0]), np.ascontiguousarray(sm.xy[:, 1])
+    seg = np.where(pid[1:] == pid[:-1], np.hypot(np.diff(X), np.diff(Y)), 0.0)
+    far = wb + np.maximum(np.r_[seg, 0.0], np.r_[0.0, seg]) + 1e-6
+    ok = np.square(X[a] - X[b]) + np.square(Y[a] - Y[b]) <= np.square(wa[a] + far[b])
+    return a[ok], b[ok]
+
+
 def _to_line(sm, pid, a, b):
     """The distance from each sample a to the line of sample b's path by b (its segments either side of b)."""
     X, Y = np.ascontiguousarray(sm.xy[:, 0]), np.ascontiguousarray(sm.xy[:, 1])
@@ -542,6 +553,7 @@ def _to_line(sm, pid, a, b):
         t = np.clip(((qx - ux) * abx + (qy - uy) * aby) / np.maximum(abx * abx + aby * aby, 1e-12), 0.0, 1.0)
         best = np.minimum(best, np.hypot(ux + t * abx - qx, uy + t * aby - qy))
     return best
+
 
 def _stretches(sm, pid, a, b):
     """(stretch of each pair (a[k], b[k]): an int), for pairs of samples a sample's line inside the other's volume: one
@@ -673,8 +685,7 @@ def volumes(network, sm, reach):
     pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
-    pr = np.r_[pr, pr[:, ::-1]]
-    a, b = pr[:, 0], pr[:, 1]
+    a, b = _near(sm, pid, np.r_[pr[:, 0], pr[:, 1]], np.r_[pr[:, 1], pr[:, 0]], np.zeros(len(sm.s)), lane)
     d = _to_line(sm, pid, a, b)
     ok = d <= lane[b]
     a, b, d = a[ok], b[ok], d[ok]
