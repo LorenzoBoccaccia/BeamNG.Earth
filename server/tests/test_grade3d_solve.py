@@ -174,8 +174,8 @@ def _chain(t, xy, R, glim, w, ground=True):
     t = np.asarray(t, np.float64)
     return dict(s=s_, t=t, w=np.full(len(t), float(w)), xy=xy, R=np.full(len(t), float(R)), drive=np.zeros(len(t)),
                 ds=np.diff(s_), glim=np.full(len(t) - 1, float(glim)), lo=np.full(len(t), -np.inf),
-                tube=np.zeros(len(t), bool), ground=np.full(len(t), ground), starts=np.zeros(0), step=10.0,
-                curve=curve, tau=curves.fit(curve, s_, t))
+                tube=np.zeros(len(t), bool), ground=np.full(len(t), ground), starts=np.zeros(0), mouths=np.zeros(0), step=10.0,
+                curve=curve, **dict.fromkeys(("tau", "ref"), curves.fit(curve, s_, t)))
 
 
 def test_a_curve_law_in_a_contradiction_is_named():
@@ -206,7 +206,7 @@ def test_a_short_stricter_grade_stretch_is_held_at_its_midpoint_not_across_its_c
     ramp = _chain(np.full(len(s), 10.0), xy, 0.0, 0.18, 0.0, ground=False)
     ramp["curve"] = curve
     ramp["glim"] = np.where(np.arange(len(s) - 1) < 1, 0.05, 0.18)      # (the first 4 m segment a 5 % landing)
-    ramp["tau"] = curves.fit(curve, s, np.full(len(s), 10.0))
+    ramp["tau"] = ramp["ref"] = curves.fit(curve, s, np.full(len(s), 10.0))
     low = _chain(np.full(1, 10.0), [[0.0, 20.0]], 0.0, 0.0, 1e6)
     high = _chain(np.full(1, 22.0), [[120.0, 20.0]], 0.0, 0.0, 1e6)
     pr = problem.Problem([low, ramp, high],
@@ -361,8 +361,54 @@ def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     (p,) = [p for p, path in enumerate(net.paths) if str(net.members[path.parts[0][0]].key) == "tube"]
     need = max(lay.need for *_x, lay in sm.volumes if lay.upper is not None)
-    assert np.allclose(sol.z[sm.of(p)], 10.0, atol=1e-3)                       # (at its ground: flat 10 m)
+    assert np.allclose(sol.z[sm.of(p)], 10.0, atol=solve.PORTAL_HOLD_M + 1e-6)                       # (at its ground: flat 10 m)
     assert _z(net, sm, sol, "deck", x=0.0) - need >= 10.0 - 1e-3                  # (the deck clears it)
+
+
+def _viaduct(ms, elev):
+    """(net, sm, pr, sol, got) of a solved network whose laws and joins hold."""
+    net, sm, _lw, pr, sol, got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    return net, sm, pr, sol, got
+
+
+def test_a_viaduct_with_one_ramp_to_the_ground_does_not_float():
+    # (#941, Nanpu Bridge: one ramp down to a road took the millionth that holds a structure's height off the whole
+    # viaduct, and its decks stood 109 m over the ground. The approach climbs 6 % to its landing: the terrain's curve,
+    # going on at that slope past the last ground, is 36 m up at the deck's far end)
+    ground_at = lambda xy: 10.0 + 0.06 * np.clip(xy[:, 0] + 300.0, 0.0, 300.0)
+    ms = [_m("w", _line(-600, 0, 0, 0, 61)), _m("deck", _line(0, 0, 600, 0, 61), "deck", level=1.0)]
+    net, sm, _pr, sol, _got = _viaduct(ms, ground_at)
+    assert _z(net, sm, sol, "deck", x=600.0) < 28.0 + 3.0       # (level past its one landing, at 28 m, once eased)
+
+
+def test_a_deck_between_two_landings_over_low_ground_follows_their_line():
+    # (#941: over a valley 40 m deep, landings at 10 and 22 m: the deck's height is the line between them)
+    ground_at = lambda xy: np.where(np.abs(xy[:, 0]) < 295.0, -30.0, 16.0 + 6.0 * np.sign(xy[:, 0]))
+    ms = [_m("w", _line(-700, 0, -300, 0, 41)), _m("deck", _line(-300, 0, 300, 0, 61), "deck", level=1.0),
+          _m("e", _line(300, 0, 700, 0, 41))]
+    net, sm, _pr, sol, _got = _viaduct(ms, ground_at)
+    for x in (-150.0, 0.0, 150.0):
+        assert abs(_z(net, sm, sol, "deck", x=x) - (16.0 + 6.0 * x / 300.0)) < 1.0, x
+    # (and back on it past the street it rises over: it stood 4.6 m over its line 250 m on)
+    ms = ms + [_m("street", _line(-150, -300, -150, 300, 61))]
+    net, sm, _pr, sol, _got = _viaduct(ms, lambda xy: np.full(len(xy), 10.0))
+    assert _z(net, sm, sol, "deck", x=100.0) < 11.0
+
+
+def test_a_ground_approach_between_two_decks_stays_at_its_terrain():
+    # (#941, AGENTS.md 3: the road between two decks over streets may rise at no cost to clear them (laws.yields), but
+    # its height is measured from its terrain, not from the line between the decks' landings: here a dip 3 m deep)
+    dip = lambda xy: 10.0 - 3.0 * np.clip((200.0 - np.abs(xy[:, 0])) / 100.0, 0.0, 1.0)
+    ms = [_m("w", _line(-900, 0, -420, 0, 49)), _m("d1", _line(-420, 0, -380, 0, 5), "deck", level=1.0),
+          _m("mid", _line(-380, 0, 380, 0, 77)), _m("d2", _line(380, 0, 420, 0, 5), "deck", level=1.0),
+          _m("e", _line(420, 0, 900, 0, 49)),
+          _m("s1", _line(-400, -300, -400, 300, 61)), _m("s2", _line(400, -300, 400, 300, 61))]
+    net, sm, pr, sol, _got = _viaduct(ms, dip)
+    (ch,) = [c for c, path in zip(pr.chains, net.paths) if any(str(net.members[q[0]].key) == "mid" for q in path.parts)]
+    assert (np.asarray(ch["w"])[ch["ground"]] == 0).any()       # (a stretch of it does cost nothing)
+    assert abs(_z(net, sm, sol, "mid", x=0.0) - 7.0) < 0.3
 
 
 def _street_and_ramp(kind, level, start, cls="service"):

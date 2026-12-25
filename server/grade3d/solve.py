@@ -30,8 +30,10 @@ for the least cost with that sum held (to PORTAL_HOLD_M), from the first's basis
 earthwork's largest: lower, Popoli's portals moved 4.7 m; at it, HiGHS took 629 s to find no answer at Vienna's A23,
 proved in 2.6 s at a tenth (#709). What the earthwork leaves free is smoothed: LAMBDA times
 the earthwork's weight per m on |z''| at each breakpoint (a deck's or a tunnel's shape between its ends). A tunnel's
-controls are held to its profile between its ends (_profile, TUBE_W). A free piece (_free: paths the map's joins hold
-together, all decks and tunnels) sits nearest its ground's curve, by a millionth.
+controls are held to its profile between its ends (_profile, TUBE_W). A height that costs no
+earthwork (a deck's, a tunnel's, an approach's that may rise at no cost) pays a millionth of it, TIE_FREE, for each
+metre off its reference (problem.reference: a structure's the line between its landings, a ground road's its terrain):
+nothing else holds a viaduct down, and its decks stood 109 m over the ground at the Nanpu Bridge (#941).
 
 With no answer the problem contradicts itself and nothing is made of it (NotSolved, naming where it is: the block, its
 region and its place, #210). What contradicts is searched on the test and eval side, never where a player waits for
@@ -53,7 +55,7 @@ LAMBDA = 1.0e-3             # of the median earthwork weight per m: the smoothne
 PORTAL_HOLD_M = 0.01        # m: the entrances' least total offset (the first solve's) is held to within this after it
 PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
 TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
-TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a free piece's height off its ground's curve
+TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a height that costs no earthwork, off its reference
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
                             # dipped 11 cm short between two stations at Popoli's A25)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
@@ -341,22 +343,6 @@ def _implied(A, lo, hi):
     return out
 
 
-def _free(couplings, off, ab, n, w):
-    """[flat sample indices of each free piece]: the samples the paths and the map's joins (couplings "eq") hold
-    together, none of them costing earthwork (laws: a deck's, a tunnel's): nothing else puts the piece at a height."""
-    from scipy.sparse.csgraph import connected_components
-    if not n:
-        return []
-    along = np.setdiff1d(np.arange(n - 1), off[1:-1] - 1)          # (each sample and the next on its path)
-    eq = np.array([k for k, c in enumerate(couplings) if c[4] == "eq"], np.int64)
-    ea = np.r_[along, ab[eq, 0]] if len(eq) else along
-    eb = np.r_[along + 1, ab[eq, 1]] if len(eq) else along + 1
-    ncomp, comp = connected_components(sp.coo_matrix((np.ones(len(ea)), (ea, eb)), shape=(n, n)), directed=False)
-    held = np.zeros(ncomp, bool)
-    held[comp[w > 0]] = True
-    return [np.flatnonzero(comp == g) for g in np.flatnonzero(~held)]
-
-
 def _limit(c, u, key):
     """(k,) the least positive c[key] (per sample) within a sample step of each station u of the path: inf where none."""
     s, v = np.asarray(c["s"], np.float64), np.asarray(c[key], np.float64)
@@ -495,9 +481,10 @@ def _under(chains, couplings):
 def _portals(chains, wm):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
     on the ground whose earthwork costs something: the station of the member boundary between the two samples, the
-    approach's terrain at its sample."""
+    approach's terrain at its sample; and each end of a tunnel joined to nothing (chain "mouths"), at the ground there."""
     out = []
     for p, c in enumerate(chains):
+        out += [(p, float(e), float(np.interp(e, c["s"], c["t"]))) for e in c["mouths"]]
         tube, on, s = np.asarray(c["tube"], bool), np.asarray(c["ground"], bool), np.asarray(c["s"], np.float64)
         for i in np.flatnonzero(tube[:-1] != tube[1:]).tolist():
             a, b = (i, i + 1) if not tube[i] else (i + 1, i)           # (the approach's sample, the tube's)
@@ -524,10 +511,11 @@ def _profile(chains, joined, off, coff, N, Z):
     height, the grade of the segment out of the tube there (linear in the controls); the curve's height off it at every
     PROFILE_EVERY-th sample of the tube, each costing the metres it stands for:
     - an end with a road outside it in its chain is a junction: its height and the grade there;
-    - an end the map joins to another road (joined: flat sample indices of the couplings "eq") its height, the grade free:
+    - an end the map joins to another road (joined: flat sample indices of the couplings "eq"), and the mouths of a
+      tunnel joined to nothing (chain "mouths"), its height, the grade free:
       the cubic straightens into it (zero curvature);
     - an end with neither is free: with a junction at the other end the tube runs level from it; with none the profile
-      is the free piece's (_free)."""
+      is its reference's (problem.reference)."""
     out = []
     for p, c in enumerate(chains):
         tube = np.asarray(c["tube"], bool)
@@ -539,8 +527,9 @@ def _profile(chains, joined, off, coff, N, Z):
         edges = np.flatnonzero(np.diff(np.r_[0, tube.astype(np.int8), 0]))
         for i0, i1 in zip(edges[::2].tolist(), (edges[1::2] - 1).tolist()):
             s0, s1 = float(s[i0]), float(s[i1])
-            k0 = "A" if i0 > 0 else "B" if off[p] + i0 in joined else None
-            k1 = "A" if i1 < n - 1 else "B" if off[p] + i1 in joined else None
+            mouth = len(c["mouths"]) > 0
+            k0 = "A" if i0 > 0 else "B" if mouth or off[p] + i0 in joined else None
+            k1 = "A" if i1 < n - 1 else "B" if mouth or off[p] + i1 in joined else None
             L = s1 - s0
             if L <= 0 or (k0 is None and k1 is None):
                 continue
@@ -575,7 +564,7 @@ def _profile(chains, joined, off, coff, N, Z):
 
 
 def program(problem):
-    """The LP of the problem, x = [c (N control heights), P, Q (z's controls that cost: c - tau = P - Q, the earthwork's
+    """The LP of the problem, x = [c (N control heights), P, Q (z's controls that cost: c - ref = P - Q, the earthwork's
     P + Q), VP, VQ (z'' at each breakpoint VP - VQ, its |.| VP + VQ), PP, PQ (a tunnel entrance's height off its
     approach's), TP, TQ (a tube's control height off its profile, _profile)]."""
     chains, couplings, why = problem.chains, problem.couplings, problem.why
@@ -596,11 +585,8 @@ def program(problem):
     cost = w > 0
     per_m = np.where(sl > 0, w / np.maximum(sl, 1e-9), 0.0)
     unit = float(np.median(per_m[cost])) if cost.any() else 1.0
-    tie = np.zeros(n, bool)
-    for idx in _free(couplings, off, ab, n, w):
-        tie[idx] = True
-    wc = np.asarray(Z.T @ w).ravel() + TIE_FREE * unit * np.asarray(Z.T @ (sl * tie)).ravel()
-    tau = np.concatenate([np.asarray(c["tau"], np.float64) for c in chains])
+    wc = np.asarray(Z.T @ w).ravel() + TIE_FREE * unit * np.asarray(Z.T @ (sl * ~cost)).ravel()
+    tau, ref = (np.concatenate([np.asarray(c[k], np.float64) for c in chains]) for k in ("tau", "ref"))
     mw = np.flatnonzero(wc > 0)
     m = len(mw)
     # (the breakpoints: z'' at each, the curve and drive laws there)
@@ -683,9 +669,9 @@ def program(problem):
             if len(on):
                 rows.two(_shift(Dp[on], 0, ncol), lim[on], (group, p))
     # (the costs' parts, never relaxed)
-    if m:   # (c - P + Q = tau)
+    if m:   # (c - P + Q = ref: tau where it costs earthwork)
         rows.eq(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
-                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt))], format="csr"), tau[mw], None)
+                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt))], format="csr"), ref[mw], None)
     if K:   # (z'' = VP - VQ)
         rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt))],
                           format="csr"), 0.0, None)
