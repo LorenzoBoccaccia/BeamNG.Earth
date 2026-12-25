@@ -2018,9 +2018,9 @@ class LevelWallsTest(unittest.TestCase):
         self.assertAlmostEqual(13.0 - (6.0 + share) - band, fitted[1][1])     # (the link's edge as built)
 
     def test_one_level_and_far_apart_unchanged(self):
-        """The link 1.5 m over the ramp (one level: WALL_CUT_M), or 30 m from it (their grounds clear of each other): no
-        line between them, the plans as they were."""
-        for gap, dz in ((9.3, 1.5), (30.0, 7.2)):
+        """The link 0.9 m over the ramp (a square of the terrain rises no more than its width), or 30 m from it (their
+        grounds clear of each other): no line between them, the plans as they were."""
+        for gap, dz in ((9.3, 0.9), (30.0, 7.2)):
             plans = self._pair(gap, dz)
             self.assertEqual(grading.level_walls(plans, [None, None]), 0)
             self.assertIsNone(plans[0][1].cut)
@@ -2037,22 +2037,20 @@ class LevelWallsTest(unittest.TestCase):
         face, fall = grading.level_boundary(9.3, 4.15, 5.15, 7.0, 8.0, -7.2)
         self.assertTrue(np.isnan(face))
         self.assertAlmostEqual(float(fall), 9.3 - line - band)
-        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 1.5)).all())
+        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 0.9)).all())
         self.assertTrue(np.isnan(grading.level_boundary(30.0, 7.0, 8.0, 4.15, 5.15, 7.2)).all())
 
-    def test_the_wall_runs_as_the_cutting_wall_does(self):
-        """level_runs: the wall between two roads at other levels starts where they stand more than WALL_CUT_M apart
-        and goes on while they stay more than roads.WALL_KEEP_M apart (#496: Bowker's ramp and its link, 2.10 to 1.91 m
-        apart along the road, had the wall on and off at 2 m, a 1.1 m step into the ramp's lanes where it went)."""
-        keep, cut = grading.roadsmod.WALL_KEEP_M, grading.WALL_CUT_M
-        dz = np.array([np.nan, 1.0, cut + 0.1, cut - 0.1, keep + 0.1, keep - 0.1, cut - 0.1, np.nan])
-        self.assertEqual(grading.level_runs(dz).tolist(), [False, False, True, True, True, False, False, False])
-        self.assertEqual(grading.level_runs(-dz).tolist(), grading.level_runs(dz).tolist())     # (either road the lower)
-        self.assertFalse(grading.level_runs(np.full(5, cut - 0.1)).any())       # (never over WALL_CUT_M: a slope)
-        # (the run's wall where it went on under WALL_CUT_M, as where it started; none without a run)
-        face, _fall = grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, cut - 0.1, wall=True)
-        self.assertTrue(np.isfinite(face))
-        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, cut + 0.1, wall=False)).all())
+    def test_a_wall_only_where_the_ground_between_is_steeper_than_45_degrees(self):
+        """The user, #953: "45 deg is ok". 1.5 m of ground between two roads' edges: a slope to 1.5 m apart, a wall over
+        that, whichever of them is the lower; and no road's own ground ends inside its edge where the wall has its room."""
+        edge, edge_o, room = 5.0, 4.0, 1.5
+        o = edge + edge_o + room
+        for sign in (1.0, -1.0):
+            self.assertTrue(np.isnan(grading.level_boundary(o, edge, 6.0, edge_o, 5.0, sign * 1.5)).all())
+            self.assertTrue(np.isfinite(grading.level_boundary(o, edge, 6.0, edge_o, 5.0, sign * 1.7)).any())
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        self.assertGreaterEqual(float(grading.level_boundary(edge + edge_o + band, edge, 6.0, edge_o, 5.0, 3.0)[0]), edge - 1e-9)
+        self.assertGreaterEqual(float(grading.level_boundary(edge + edge_o + band, edge, 6.0, edge_o, 5.0, -3.0)[1]), edge - 1e-9)
 
 
 class AbutmentWallsTest(unittest.TestCase):

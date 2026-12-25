@@ -249,6 +249,23 @@ def test_two_ramps_that_fork_just_before_their_bridges_are_one_surface_from_thei
     assert one() == was
 
 
+def test_two_roads_climbing_side_by_side_out_of_their_tunnels_are_one_surface_all_along():
+    # (Porte Maillot, #953: the Peripherique 45599db9 and the ramp d089f4da out from under one street, their lanes over each
+    # other to where they join; read as level where they met, neither could climb to the other, and they stood 1 m apart)
+    net = network.build([_m("main", _line(-60, 0, 20, 0, 9), "tunnel", -1.0), _m("main", _line(20, 0, 160, 0, 15)),
+                         _m("ramp", _line(-60, 7, 20, 7, 9), "tunnel", -1.0), _m("ramp", np.array([[20.0, 7.0], [120.0, 7.0], [160.0, 0.0]])),
+                         _m("on", _line(160, 0, 400, 0, 25)), _m("street", _line(0, -60, 0, 60, 13))])
+    sm = samples.sample(net, layers.order(net))
+    a, b = net.at[1][0], net.at[3][0]
+    assert a != b and sum(c[-1].upper is not None for c in sm.crossings) == 2, "both under the street"
+
+    def one():
+        return [x for x in sm.shared if {x[0], x[2]} == {a, b}]
+    was = one()
+    assert was
+    samples.grounded(net, sm, np.zeros(len(sm)))
+    assert one() == was
+
 def test_a_road_is_at_its_bridge_s_level_only_as_far_as_it_needs_to_come_down():
     # (#791, Dallas: US 75 on the ground 1.2 km from its own bridge, no join between, read at that bridge's level, was one
     # surface with the ramp on its own bridge beside it, which a branch of the ramp clears)

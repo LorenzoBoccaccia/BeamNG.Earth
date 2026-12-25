@@ -412,6 +412,9 @@ def _arcs(line, xy):
 def _measure_ground(report, cells, frame, ground, roads, corner):
     """Every road on the ground near the place along three wheel tracks."""
     seen = set()
+    placement = roads.placement_context(cells)      # (the line the road is solved, graded and drawn on, where
+    # placement=* and its lanes put it: along the map's own, a trunk road's wheel tracks at Bologna lay 1.1-1.4 m off
+    # its carriageway, on the slope beside it, #953)
     # (a road as the cell that owns it has it, the copy its road tile draws, before a neighbour's: a neighbour's copy
     # may lack its tags, a61's motorway b62acf67 3 lanes wide in 14/8509/5512 with no lane count where its own cell
     # and seven others have its 2 lanes, its wheel track measured 2 m out on the batter, #778)
@@ -425,6 +428,7 @@ def _measure_ground(report, cells, frame, ground, roads, corner):
             if (fid, j) in seen:
                 continue
             seen.add((fid, j))
+            ring = placement.ring(frame, feats, i, np.asarray(ring, np.float64), spec, fid)
             e, n = mapgeom.enu_xy(feats, frame, ring)
             centre = _resample(np.c_[e, n])
             if centre is None or dnp.hypot(centre[:, 0], centre[:, 1]).min() > RADIUS_M + spec.width:

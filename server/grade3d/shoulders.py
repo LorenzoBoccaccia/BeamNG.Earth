@@ -21,10 +21,13 @@ far out from its travel edge as nothing else holds that place at its height:
   excepted). A deck that clears the road beside it does not hold it: a road's band under a deck, or a deck's over a road,
   stays whole;
 - the room between the two travel edges is then shared by the two bands in proportion to each one's own width (a band
-  that fits whole at its share leaves the other its own). Two roads on the ground more than grading.WALL_CUT_M apart in
-  height meet at a wall (grading.level_boundary): its band behind the face (wall_band: the ground flat at the lower
-  one's level, then its climb to the higher one's) is the lower one's, kept whole, and the two bands share the rest of
-  the room; with less room than that, neither has a band and the wall stands over their lanes alike. The user's choice
+  that fits whole at its share leaves the other its own). Between two roads on the ground at other levels the ground
+  climbs from the one to the other: a slope of 45 degrees takes as much room as they are apart in height, and never more
+  than a wall's band does (wall_band: the ground flat at the lower one's level, then its climb to the higher one's), which
+  stands there instead where the ground would be steeper (grading.level_boundary). That room is kept first, and the two
+  bands share the rest; with less room than that, neither has a band and the wall stands over their lanes alike. It grows
+  with their height from nothing: no edge jumps where a wall starts or ends (a wall's whole band, on from 2 m apart to
+  1.2 m, moved a trunk road's edge 1.3 m in one metre at Bologna, #953). The user's choice
   on #169: "Wall in lower road's band", the shortfall shared in proportion, neither road's lanes taking it while room
   exists (the higher road's asphalt had run over the wall's top, a 15 cm ledge before a 2 m drop, at Bowker).
 
@@ -149,10 +152,9 @@ def edges(network, pieces, lids=None):
     c = contacts(network, pieces, lids)
     fit = np.repeat(c.band_p[:, None], 2, axis=1)            # (left, right) of every point
     for col, h in enumerate(c.sides):
-        # (a wall between two on the ground at other levels: its band, the lower one's, kept whole first, the rest
-        # of the room the two bands'; less room than the wall: no band, the wall over their lanes alike,
-        # grading.level_boundary)
-        room = np.maximum(h.gap - np.where(h.walled, c.wall, 0.0), 0.0)
+        # (two on the ground at other levels: the room their climb takes kept first, a 45 degree slope's or a wall's
+        # band, the less of the two; the rest of the room the two bands'; less than that: no band)
+        room = np.maximum(h.gap - np.where(h.ground, np.minimum(np.abs(h.dz), c.wall), 0.0), 0.0)
         na, nb = c.band_p[h.k], h.band_b
         share = np.where(na + nb > 0.0, room * na / np.where(na + nb > 0.0, na + nb, 1.0), 0.0)
         np.minimum.at(fit[:, col], h.k, share)

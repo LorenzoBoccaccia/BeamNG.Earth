@@ -122,7 +122,7 @@ CORRIDOR_MIN_RH = 2.4       # m: a carriageway at least this wide (half): no pat
 # Overpass, Boston: a Storrow Drive ramp under it was raised 3.1 m to the ramp beside it once the deck's abutments rose
 # less for its maxheight signs, its 3.35 m sign left with no headroom, 2026-11-13). BNE_CORRIDOR_UNDER=off: as before.
                             # (a dual carriageway's halves on a hillside, BR-381's) each keep their own height
-# Two roads side by side at other levels (their heights more than WALL_CUT_M apart, within CORRIDOR_ANG_DEG of each
+# Two roads side by side at other levels (the ground between them steeper than 45 degrees: level_boundary, within CORRIDOR_ANG_DEG of each
 # other's direction, the lower road's core and its wall's band behind it, WALL_FLAT_M + WALL_T_M, reaching the higher
 # road's core) meet at one line (level_boundary): the lower road's edge as built on that side, where the 3D solve's
 # shoulders fit it (grade3d.shoulders, #161: the room between the two roads' travel lanes shared by their bands in
@@ -144,6 +144,7 @@ CORRIDOR_MIN_RH = 2.4       # m: a carriageway at least this wide (half): no pat
 # which stood 7.3 m under its own survey height (the survey's truth replay).
 # BNE_LEVEL_WALLS=off: as before.
 LEVEL_WALLS_ON = os.environ.get("BNE_LEVEL_WALLS", "on") != "off"
+LEVEL_TOL_M = 0.1           # m two roads may stand over a 45 degree slope between them before a wall does (level_boundary)
 # A deck's end that stands on the carriageway of a road in a cutting under it (the map's centre line of a wide road, 6.4 m
 # from the deck's end on a carriageway 11 m each side: Boston's Bowker Overpass over Storrow Drive): the road's rank held
 # its lanes over the approach's core, and the embankment, planned up to the deck's height, fell away to the road's level
@@ -9558,25 +9559,7 @@ def fill_abutment(z, at_end, step=PROFILE_STEP):
     return q[::-1] if at_end else q
 
 
-def level_runs(dz):
-    """bool (k,): where along one road beside another (dz (k,): the other's height less this one's at each of its
-    points in order, NaN where the other is not beside) a wall stands between them: the cutting wall's rule
-    (roads._wall_runs): it starts where the two stand more than WALL_CUT_M apart and goes on while they stay more than
-    roads.WALL_KEEP_M apart, each run of the other beside it at one side of it on its own. Point by point at WALL_CUT_M
-    a bank hovering round 2 m turned the wall on and off along the road, a step into the higher road's lanes where it
-    went (Boston's Bowker ramp beside its link, 2.10 to 1.91 m apart: #496). Pure."""
-    dz = np.asarray(dz, np.float64)
-    out = np.zeros(dz.shape, bool)
-    for sign in (1.0, -1.0):
-        keep = np.isfinite(dz) & (sign * dz > roadsmod.WALL_KEEP_M)
-        edges = np.flatnonzero(np.diff(np.r_[0, keep.astype(np.int8), 0]))
-        for a, b in zip(edges[::2], edges[1::2]):
-            if (sign * dz[a:b] > WALL_CUT_M).any():
-                out[a:b] = True
-    return out
-
-
-def level_boundary(o, edge, h, edge_o, h_o, dz, wall=None):
+def level_boundary(o, edge, h, edge_o, h_o, dz):
     """Where a road meets another running beside it at another level (LEVEL_WALLS_ON), per point (arrays broadcast): o
     the other's centre line's offset from this road's (m), edge / h this road's half width as built on the side facing
     the other (the edge the 3D solve's shoulders fit it to there: grade3d.shoulders, #161; h where they fit it whole)
@@ -9591,12 +9574,14 @@ def level_boundary(o, edge, h, edge_o, h_o, dz, wall=None):
     and the higher road's edge meet or leave room between them; where they overlap all the same (travel lanes
     overlapping in plan: no band to share), the lower road's edge and band against the higher road's edge, as deep in
     the one's as in the other's. None where the two lie on each other (no ground left to one of them: a bridge the map
-    lacks, the painter's blend). wall: where a wall stands between the two at all (level_runs along the road), None:
-    where they stand more than WALL_CUT_M apart. Pure (the grading's level_walls and roads.retaining_walls: the same
-    line)."""
+    lacks, the painter's blend). A wall stands only where the ground left between the two edges would rise more than
+    it is wide, a square of the terrain (GRID_M) at the least: steeper than 45 degrees (the user, 2026-12-25, #953:
+    "the only wall we need is when quad from the tree would create these ugly triangles because too stretched in
+    height"; "45 deg is ok"), by more than LEVEL_TOL_M: the shoulders leave a slope just that room. Pure (the grading's
+    level_walls and roads.retaining_walls: the same line)."""
     o, edge, h, edge_o, h_o, dz = np.broadcast_arrays(*(np.asarray(v, np.float64)
                                                         for v in (o, edge, h, edge_o, h_o, dz)))
-    wall = np.abs(dz) > WALL_CUT_M if wall is None else np.broadcast_to(np.asarray(wall, bool), dz.shape)
+    wall = np.abs(dz) > np.maximum(o - edge - edge_o, roadsmod.roadmesh.GRID_M) + LEVEL_TOL_M
     band = WALL_FLAT_M + WALL_T_M
     near = o < h + h_o + band                           # (the lower road's core and band reach the other's core)
     mine = np.minimum((o + edge + band - edge_o) / 2.0, edge + band) - band     # (the face, this road the lower)
@@ -9751,8 +9736,7 @@ def level_walls(plans, specs, edges=None):
             theirs = np.full(k, float(ej[0, 0]) if len(ej) else float(q_.half))
             if ok.any() and not (ej == ej[0, 0]).all():     # (one width all along: no need to find where)
                 theirs[ok] = edges_toward(q_.xy, ej, q[ok], mid[ok])
-            face, fall = level_boundary(np.abs(off), mine, p.half, theirs, q_.half, zq - zm,
-                                         level_runs(np.where(np.isfinite(off), zq - zm, np.nan)))
+            face, fall = level_boundary(np.abs(off), mine, p.half, theirs, q_.half, zq - zm)
             top = np.maximum(face + WALL_FLAT_M + WALL_T_M, float(p.road_half))
             for c0, sd in ((0, off > 0.0), (3, off < 0.0)):
                 for cw, row in ((face, (face, zq, top)), (fall, (fall, np.full(k, np.nan), np.full(k, np.nan)))):

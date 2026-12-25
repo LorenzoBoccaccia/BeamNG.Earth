@@ -371,8 +371,6 @@ def grounded(network, sm, z):
     from .laws import law_of
     level, reach = _levels(network, sm, sm.reach), sm.reach
 
-    def climb(p, s0, s1):
-        return 2.0 * reach.eased(p, s0, 0.5 * (s0 + s1))
     ends = {}                               # ({(path, path): [(the first's sample, the second's)]}: their joins on the ground)
     for pa, ia, pb, ib in sm.joins:
         a, b = (int(sm.off[p]) + i % int(sm.off[p + 1] - sm.off[p]) for p, i in ((pa, ia), (pb, ib)))
@@ -445,17 +443,20 @@ def grounded(network, sm, z):
         return v[max(k - 1, 0):k + 1]
 
     def meets(p, a, q, b):
-        """Whether p, level at its sample a with q at its sample b, keeps its clearances and q its ground. Q's ground at a
+        """Whether p, as high at its sample a as q at its sample b, can keep its clearances and q its ground, each climbing
+        at its grade between (Reach.climb, the most the laws allow: neither is level there, two roads that climb side by
+        side go on climbing. Read as level at both ends, the Peripherique and the ramp climbing out of a tunnel beside it
+        at Porte Maillot, their lanes over each other, were no one surface and stood 1 m apart, #953). Q's ground at a
         join of the two or past it is p's as well, one surface or not. Boston's 80110548 and c657c3d8 fork 80 m before
         their bridges: held apart for the ground at their fork, they stood 0.7 m apart, their lanes over each other."""
         o, sp, sq = int(sm.off[q]), float(sm.s[a]), float(sm.s[b])
         for e in (1.0, -1.0):
             for s, h in beside(asked.get((p, e), ()), (sp,)):
-                h -= climb(p, s, sp)
+                h -= reach.climb(p, s, sp)
                 for k in beside(down[q], b - o).tolist():
                     if any(min(k, b - o) <= j <= max(k, b - o) for j in forks.get((p, q), ())):
                         continue
-                    if h - e * float(z[o + k]) > climb(q, float(sm.s[o + k]), sq):
+                    if h - e * float(z[o + k]) > reach.climb(q, float(sm.s[o + k]), sq):
                         return False
         return True
 
