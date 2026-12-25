@@ -42,8 +42,9 @@ def test_a_faster_road_has_the_gentler_laws_and_costs_more_to_move():
     per_m = {p: lw.w[sm.of(p)][1:-1] / sm.h[p] for p in (mw, st)}
     assert np.allclose(per_m[mw], 8.0 * (110 / laws.REF_KMH) ** 2)
     assert np.allclose(per_m[st], 8.0 * (30 / laws.REF_KMH) ** 2)
-    # (a major road driven over at its class's driving speed: its drive law; a street has none)
-    v = laws.DRIVE_MS["motorway"]
+    # (a major road driven over at its design speed: the lowest of its class's and its signed limit on a straight; a
+    # street has none)
+    v = min(laws.DRIVE_MS["motorway"], 110.0 / 3.6)
     assert np.allclose(lw.drive[sm.of(mw)], v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G))
     assert np.all(lw.drive[sm.of(st)] == 0.0)
 
@@ -170,7 +171,7 @@ def test_a_road_on_the_ground_may_follow_its_terrain_s_own_curve_fitted_by_tau()
         D, _den = solve._curves.grade_rows(c["curve"])
         assert p == dk or np.all(lim >= np.abs(D @ c["tau"]) - 1e-9)
     assert lw.R[sm.of(st)].min() > 20.0                                     # (the class's own, not the terrain's)
-    v = laws.DRIVE_MS["motorway"]
+    v = min(laws.DRIVE_MS["motorway"], 110.0 / 3.6)
     assert np.allclose(lw.drive[sm.of(mw)], v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G))
 
 
@@ -197,6 +198,30 @@ def test_a_deck_s_approach_down_its_embankment_stands_on_the_fill_up_to_the_top(
     flat = lambda xy: np.full(len(xy), 10.0)              # (on flat ground: nothing to fill)
     net, sm, lw = _lay(ms, flat)
     assert np.allclose(lw.t, 10.0)
+
+
+def test_a_plan_bend_s_radius_at_the_lines_ends_is_the_bends():
+    # (#715: plan_radius read at the end of a line where the chord cannot fit is the nearest chord inside it, not inf;
+    # a bend's end design speed does not jump to the class speed)
+    R, ang = 35.0, 0.6
+    th = np.linspace(0.0, ang, 41)
+    xy = np.stack([R * np.sin(th), R * (1.0 - np.cos(th))], axis=1)
+    L = R * ang
+    got = laws.plan_radius(xy, np.array([0.0, 5.0, L - 5.0, L]))
+    assert np.allclose(got, R, rtol=2e-2), got
+    assert np.all(np.isinf(laws.plan_radius(_line(0, 0, 100, 0, 11), [0.0, 50.0, 100.0])))
+
+
+def test_a_breakpoint_s_drive_law_is_the_strictest_radius_within_a_sample_step():
+    # (#715: where the plan curve makes the design speed vary along a road, a breakpoint's z'' is held to the fastest
+    # design speed within a sample step, its drive radius the greatest, not the slowest's)
+    from grade3d import curves, solve
+    curve = curves.Curve(np.r_[0.0, 10.0, 20.0])
+    c = {"s": np.array([0.0, 5.0, 10.0, 15.0, 20.0]), "step": 5.0, "R": np.full(5, 300.0),
+         "drive": np.array([300.0, 300.0, 30.0, 300.0, 300.0]), "land": np.zeros(5, bool), "curve": curve,
+         "tau": np.zeros(curve.n_control)}
+    read = laws.DRIVE_CHORD_M ** 2 / (laws.DRIVE_CHORD_M ** 2 + 4.0 ** 2 / 2.0)
+    assert np.allclose(solve._bounds(c, np.array([10.0]))["drive"], read / 300.0)
 
 
 def test_a_car_park_entrance_ramp_holds_a_ramps_grades_and_a_landing_at_the_street():
