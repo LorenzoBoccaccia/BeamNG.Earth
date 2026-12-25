@@ -24,10 +24,12 @@ sides at two levels: "a large jump to join unless we get them an approximate ini
 - A road on the ground with no intersection within FAR_M of a place is cut there too: a core of its own, tied to nothing. The
   places are the map's own (region._cuts), so they are the same however much of it is read. Without them a railway that
   crosses nothing was one piece to its far end: Compiegne's read 17 km of it, over 73 map cells, for a roundabout.
-- A junction's program (solve.program) holds its cores and half of each connector, that end free: so it knows what its own
-  end costs the road that goes on. In the air both sides aim at one line, from the one starting height to the other (_aim).
+- A junction's program (solve.program) holds its cores and each connector whole, to the next core (FAR_M of it at most), where it aims at the
+  road's own height and grade: so it knows what its own end costs the road that goes on. Held to half of it, Bologna's
+  junction at the trunk's tunnel left a ramp 7 m to climb in the 95 m to the next, 25 m too few, and it began with a 0.9 g
+  crest. In the air both sides aim at one line, from the one starting height to the other (_aim).
 - Then each connector is one curve of its own, from the height, the grade and the cross slope the one junction leaves it with
-  to the other's. The halves the junctions were solved with are nobody's answer: each core's end has one height and grade.
+  to the other's. The connectors the junctions were solved with are nobody's answer: each core's end has one height and grade.
 - A junction solved before stays as it is: a connector asked later starts from the height, grade and cross slope it was left
   with, where its heights end (more of the map read may have its core a sample longer: _known_ends)."""
 from concurrent.futures import ThreadPoolExecutor
@@ -47,11 +49,11 @@ FAR_M = 500.0                           # m: a road on the ground is cut where n
 
 
 class Link:
-    """The connector between the cores a and b next to each other on path: from its sample i, a's last, to j, b's first; k: where
-    the halves its junctions are solved with end; air: no ground on the way."""
+    """The connector between the cores a and b next to each other on path: from its sample i, a's last, to j, b's first; air: no
+    ground on the way."""
 
-    def __init__(self, path, i, j, k, a, b, air):
-        self.path, self.i, self.j, self.k, self.a, self.b, self.air = path, i, j, k, a, b, air
+    def __init__(self, path, i, j, a, b, air):
+        self.path, self.i, self.j, self.a, self.b, self.air = path, i, j, a, b, air
 
 
 class _Program:
@@ -214,7 +216,7 @@ class Junctions:
             self.core[self.off[p] + a:self.off[p] + b + 1] = q
         for k, ln in enumerate(self.all):
             self.link[self.off[ln.path] + ln.i + 1:self.off[ln.path] + ln.j] = k
-            ln.k, ln.air = self._cut(ln.path, ln.i, ln.j), not self._earth(ln.path, ln.i, ln.j)
+            ln.air = not self._earth(ln.path, ln.i, ln.j)
 
     def _group(self, ties):
         """self.cores, .of, .of_path, .all, .core and .link of self.runs [[[first, last, street]]] and the ties (k, 2)."""
@@ -227,7 +229,7 @@ class Junctions:
                 self.core[o + a:o + b + 1] = q
                 self.cores.append((p, a, b))
             for q, (_a, i, _s), (j, _b, _t) in zip(ids, mine, mine[1:]):
-                own.append(Link(p, i, j, self._cut(p, i, j), q, q + 1, not self._earth(p, i, j)))
+                own.append(Link(p, i, j, q, q + 1, not self._earth(p, i, j)))
                 self.link[o + i + 1:o + j] = len(self.all)
                 self.all.append(own[-1])
             self.of_path[p] = (ids, own)
@@ -260,18 +262,16 @@ class Junctions:
         least = KNOT_M if street and not self.deck[self.off[p] + i:self.off[p] + j + 1].any() else ROOM_M
         return s[j] - s[i] >= max(least, sum(self._climbs(p, i, j)))
 
-    def _cut(self, p, i, j):
-        """The sample of the connector i .. j where its two junctions' halves end: each half has the road its own climb takes, and
-        the rest is shared alike."""
-        s, (a, b) = self.sm.s[self.sm.of(p)], self._climbs(p, i, j)
-        return i + int(np.argmin(np.abs(s[i:j + 1] - (s[i] + a + 0.5 * (s[j] - s[i] - a - b)))))
-
     def _stretches(self, p):
-        """[(first sample, last sample, core, the connector before it, the one after it)] of path p: each core with its halves
-        of the connectors, and the road past the last of them."""
+        """[(first sample, last sample, core, the connector before it, the one after it)] of path p: each core with its
+        connectors, FAR_M of each at most, and the road past the last of them."""
         ids, links = self.of_path[p]
-        last = int(self.off[p + 1] - self.off[p]) - 1
-        return [(a.k if a else 0, b.k if b else last, q, a, b) for q, a, b in zip(ids, [None] + links, links + [None])]
+        s = self.sm.s[self.sm.of(p)]
+        last = len(s) - 1
+
+        def far(k, end):                    # (the connector's sample furthest from its core's own end k, to its other end)
+            return max(end, int(np.searchsorted(s, s[k] - FAR_M))) if end < k else min(end, int(np.searchsorted(s, s[k] + FAR_M, side="right")) - 1)
+        return [(far(a.j, a.i) if a else 0, far(b.i, b.j) if b else last, q, a, b) for q, a, b in zip(ids, [None] + links, links + [None])]
 
     def _aim(self, p):
         """(k,): what a height of path p that costs no earthwork is measured from: its starting height; along a connector in the
@@ -369,9 +369,9 @@ class Junctions:
                 u, v = self.cores[q][1] if a else i0, self.cores[q][2] if b else i1
                 where[q] = len(chains), i0
                 L, x, y = (float(s[k] - s[i0]) for k in (i1, u, v))
-                aim = [(at, *self._line(p, k), float(abs(s[far] - s[k]))) for ln, at, k, far in
-                       ((a, 0.0, i0, a and a.i), (b, L, i1, b and b.j)) if ln]
-                # (each half two pieces of its curve of its own)
+                aim = [(at, *self._line(p, k), float(abs(s[own] - s[k]))) for ln, at, k, own in
+                       ((a, 0.0, i0, u), (b, L, i1, v)) if ln]
+                # (each connector two pieces of its curve of its own)
                 more = ([0.5 * x, x] if x >= 2.0 * KNOT_M else []) + ([y, 0.5 * (y + L)] if L - y >= 2.0 * KNOT_M else [])
                 chains.append(self._part(p, i0, i1, n, more, core=q, own=(u - i0, v - i0), left=(a is not None, b is not None),
                                          kept=(x, y), aim=aim))
@@ -469,8 +469,10 @@ class Junctions:
                 ch, o = chains[c], int(self.off[chains[c]["path"]]) + chains[c]["first"]
                 x = whole[lp.lay["coff"][c]:lp.lay["coff"][c] + _solve.width(ch)]
                 on = np.flatnonzero(ch["tilt"])
-                if log is not None:
-                    self.lean[o + on] = np.asarray(ch["bank0"], np.float64)[on] + x[ch["curve"].n_control:]
+                if log is not None:         # (a junction's own samples alone, as its heights: its connector reaches the next one's first)
+                    u, v = ch.get("own", (0, len(ch["s"]) - 1))
+                    mine = (on >= u) & (on <= v)
+                    self.lean[o + on[mine]] = np.asarray(ch["bank0"], np.float64)[on[mine]] + x[ch["curve"].n_control:][mine]
                 out.append((ch, x, np.asarray(_curves.basis(ch["curve"], ch["s"]) @ x[:ch["curve"].n_control]).ravel()))
         if log is None:
             return out

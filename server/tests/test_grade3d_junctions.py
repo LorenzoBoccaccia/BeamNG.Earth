@@ -305,7 +305,6 @@ def test_a_road_s_far_end_is_not_a_second_height_where_its_junction_leaves_it():
     assert p == _path(net, "on")
     v = int(sm.off[p]) + int(np.abs(sm.xy[sm.of(p)][:, 0]).argmin())
     q = int(js.core[v])
-    assert js.cores[q][1] == js.cores[q][2]
     js.extent(np.arange(len(sm)) == v)
     z = js.place()
     assert not js.failed and {e for c, e in js.ends if c == q} == {int(sm.xy[v + 1][0] > 0.0)}
@@ -384,3 +383,24 @@ def test_a_road_that_meets_nothing_is_cut_where_the_map_cuts_it():
     assert not whole.failed and np.isfinite(z).all()
     dz, dq = _met(whole, sm)
     assert dz < 1e-9 and dq < 0.01
+
+def test_a_junction_leaves_the_next_one_s_cross_slope_alone():
+    # (Castlegar's trunk 98eb5e61: the junction before wrote its cross slope over its connector's far end too, the next
+    # one's first sample, -0.08 beside that junction's own +0.02: the lanes' edge 0.16 m off the side road's)
+    ms = [_m("main", _line(-600, 0, 600, 0), cls="trunk")]
+    ms += [_m("side%d" % k, _line(x, 0, x + 60, 300 * up)) for k, (x, up) in enumerate(((-150.0, 1), (0.0, -1), (150.0, 1)))]
+    net, sm, pr, js, z = _solve(ms, lambda xy: 10.0 + 0.05 * xy[:, 1] + 1.5 * np.sin(xy[:, 0] / 60.0))
+    p = _path(net, "main")
+    ch, o = pr.chains[p], int(js.off[p])
+    cores = [q for q, (r, _a, _b) in enumerate(js.cores) if r == p]
+    assert len({int(js.of[q]) for q in cores}) == 3 and np.ptp(js.lean[sm.of(p)]) > 0.01
+    # (each junction alone: what all of them together leave at its own samples)
+    for q in cores:
+        _p, a, b = js.cores[q]
+        alone = junctions.Junctions(net, sm, pr)
+        alone.extent(js.of[np.maximum(js.core, 0)] * (js.core >= 0) + -1 * (js.core < 0) == js.of[q])
+        got = alone.place()
+        assert not alone.failed and np.abs(got[o + a:o + b + 1] - z[o + a:o + b + 1]).max() < 1e-6
+        assert np.abs(alone.lean[o + a:o + b + 1] - js.lean[o + a:o + b + 1]).max() < 1e-6
+    ease = np.asarray(ch["ease"])[:-1] * np.diff(ch["s"])
+    assert (np.abs(np.diff(js.lean[sm.of(p)])) <= ease + 1e-3).all()

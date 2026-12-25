@@ -246,7 +246,11 @@ def shared_ground(network, sm, reach):
     (their lines nearer than their lanes' half widths and a wall's band, shoulders.wall_band: the stretch of their overlap
     that runs into a join of the two, _stretches and _merging: Kawazu's forks, #410). By their lanes, not by the width
     they are built to. At one level: both on the ground, or on decks of one level and the ground leading onto them
-    (_levels); a tunnel shares no pavement (the stacked pairs are the problem's, problem.pavement)."""
+    (_levels). A tunnel shares its road's pavement only where it runs into a join of the two, for as long as their lanes
+    overlap, whatever the levels: a road splitting into a tunnel and a ramp is one surface until the two are side by side
+    (Vienna's S1 at Rautenweg: 4 m past the split the ramp stood 0.6 m over the tunnel's road, their lanes over each other,
+    #791); as far from their join along the one as along the other: a service road at Porte Maillot leaves a trunk road and
+    comes back under both in a tunnel. Where the one goes on over the other their clearance holds them instead (unstacked)."""
     from scipy.spatial import cKDTree
     if len(sm.s) < 2:
         return []
@@ -258,7 +262,7 @@ def shared_ground(network, sm, reach):
     rail = np.array([m.kind in _gsh.RAILS for m in network.members])[sm.member]
     pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + band + float(sm.h.max()), output_type="ndarray")
     a, b = pr[:, 0], pr[:, 1]
-    ok = (pid[a] != pid[b]) & open_[a] & open_[b] & (rail[a] == rail[b])     # (two roads, or two tracks)
+    ok = (pid[a] != pid[b]) & (rail[a] == rail[b])      # (two roads, or two tracks)
     a, b = a[ok], b[ok]
     a, b = _near(sm, pid, np.r_[a, b], np.r_[b, a], lane + band, lane)
     if not len(a):
@@ -273,7 +277,7 @@ def shared_ground(network, sm, reach):
     level = _levels(network, sm, reach)
     key, at = np.unique(a.astype(np.int64) * len(sm.h) + pid[b], return_index=True)
     sm.runs = key, stretch[at], set(into), level
-    ok = np.isin(stretch, np.fromiter(into, np.int64, len(into))) | (apart < lane[a] + lane[b])
+    ok = np.where(open_[a] & open_[b], np.isin(stretch, np.fromiter(into, np.int64, len(into))), False) | (apart < lane[a] + lane[b])
     a, b, stretch = a[ok], b[ok], stretch[ok]
     if not len(a):
         return []
@@ -303,8 +307,15 @@ def shared_ground(network, sm, reach):
     # height: #691's rows held Vienna's ramp to within 0.1 m of a street it passes 3.95 m under, no answer, #708)
     foot = np.where(t > 0.5, np.minimum(j + 1, sm.off[pid[b] + 1] - 1), j)
     road = np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
-    merging = np.isin(stretch, np.fromiter(into, np.int64, len(into))) & road[a] & road[foot] & (level[a] >= 0) & (level[foot] >= 0)
-    ok = open_[foot] & ((level[a] == level[foot]) | merging)
+    joining = np.isin(stretch, np.fromiter(into, np.int64, len(into)))
+    merging = joining & road[a] & road[foot] & (level[a] >= 0) & (level[foot] >= 0)
+    tube = ~(open_[a] & open_[foot])
+    split = joining & tube & (d < lane[a] + lane[foot])
+    for k in np.flatnonzero(split).tolist():    # (as far along the one road as along the other from a join of theirs)
+        at = {int(pid[a[k]]): float(sm.s[a[k]]), int(pid[foot[k]]): float(sm.s[foot[k]])}
+        split[k] = any(abs(abs(at[int(pid[x])] - float(sm.s[x])) - abs(at[int(pid[y])] - float(sm.s[y]))) <= lane[a[k]] + lane[foot[k]]
+                       for x, y in into[int(stretch[k])])
+    ok = np.where(tube, split, (level[a] == level[foot]) | merging)
     return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[y]), int(jj - sm.off[pid[y]]), float(tt), float(dd), int(c))
             for x, y, jj, tt, dd, c in zip(a[ok].tolist(), b[ok].tolist(), j[ok].tolist(), t[ok].tolist(),
                                            d[ok].tolist(), stretch[ok].tolist())]

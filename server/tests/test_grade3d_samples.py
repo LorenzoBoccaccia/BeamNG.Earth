@@ -266,6 +266,36 @@ def test_two_roads_climbing_side_by_side_out_of_their_tunnels_are_one_surface_al
     samples.grounded(net, sm, np.zeros(len(sm)))
     assert one() == was
 
+
+def test_a_road_that_splits_into_a_tunnel_and_a_ramp_is_one_surface_until_the_two_are_side_by_side():
+    # (Vienna's S1 at Rautenweg, #791: the ramp left at the road's height alone, 0.6 m over the tunnel's road 4 m on)
+    net = network.build([_m("road", _line(-300, 0, 0, 0, 31)), _m("road", _line(0, 0, 200, 0, 21), "tunnel", -1.0),
+                         _m("ramp", np.array([[0.0, 0.0], [40.0, 14.0], [160.0, 50.0]]))])
+    sm = samples.sample(net, layers.order(net))
+    tube, ramp = net.at[1][0], net.at[2][0]
+    assert tube != ramp
+    x = [float(sm.xy[int(sm.off[a]) + i, 0]) for a, i, b, _j, _t, d, _c in sm.shared if (a, b) == (ramp, tube)]
+    assert x and any(v > 3.0 for v in x), "one surface past the split"
+    assert max(x) < 26.0, "and none once their lanes are side by side"
+
+
+def test_a_road_that_leaves_another_and_comes_back_beside_it_in_a_tunnel_shares_no_surface_with_it_there():
+    # (Porte Maillot's service road ab1594ff: 527 m round from its join with the trunk road, its tunnel 9 m off that road's
+    # line was held to its surface, and also 5.85 m under it: no answer)
+    net = network.build([_m("road", _line(-300, 0, 300, 0, 61)), _m("loop", np.array([[0.0, 0.0], [-30.0, 40.0], [10.0, 40.0], [4.0, 7.0]])),
+                         _m("loop", _line(4, 7, 100, 7, 25), "tunnel", -1.0)])
+    sm = samples.sample(net, layers.order(net))
+    tube = [m.kind == "tunnel" for m in net.members]
+    assert sm.shared, "one surface at their join"
+    assert not [x for x in sm.shared if tube[sm.member[int(sm.off[x[0]]) + x[1]]] or tube[sm.member[int(sm.off[x[2]]) + x[3]]]]
+
+
+def test_a_ramp_beside_a_tunnel_it_never_joins_shares_no_surface_with_it():
+    net = network.build([_m("tube", _line(-100, 0, 100, 0, 21), "tunnel", -1.0), _m("ramp", _line(-100, 5, 100, 5, 21))])
+    sm = samples.sample(net, layers.order(net))
+    assert not sm.shared
+
+
 def test_a_road_is_at_its_bridge_s_level_only_as_far_as_it_needs_to_come_down():
     # (#791, Dallas: US 75 on the ground 1.2 km from its own bridge, no join between, read at that bridge's level, was one
     # surface with the ramp on its own bridge beside it, which a branch of the ramp clears)
