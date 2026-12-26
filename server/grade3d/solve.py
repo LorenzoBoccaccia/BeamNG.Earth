@@ -651,7 +651,7 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
     group [("grade" | "curve" | "drive", path)], at (k,): its station on the path}.
     - z'' at each breakpoint, by its vertical curve law and by its drive law, a row each: v^2 |z''| / g, v the speed the
       law is read at. The curve law's is the road's own there (the chain's "v", laws.driven), so a fast road resists by
-      itself; the drive law's is the speed it is written at (laws.drive_radius);
+      itself; the drive law's is the speed it is written at, its class's (laws.drive_radius);
     - the grade's coefficients and the segments of _grade_span: the grade is the g along the road, times (v / REF)^2."""
     from . import laws as _laws
     M, lim, lows, highs, g, m, group, where = [], [], [], [], [], [], [], []
@@ -692,7 +692,7 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
         b, own = _bounds(c, u), _bounds({**c, "land": np.zeros(len(c["s"]), bool)}, u)["curve"]
         bend = np.asarray(_curves.basis(c["curve"], u, 2) @ np.asarray(c["tau"], np.float64)).ravel()
         cv, dr = np.where(b["curve"] > 0, b["curve"], np.inf), np.where(b["drive"] > 0, b["drive"], np.inf)
-        # (the drive law's radius is V^2 / (DRIVE_LIFT_G g), V the speed it is written at: V^2 / g is DRIVE_LIFT_G times it)
+        # (the drive law's radius is V^2 / (DRIVE_LIFT_G g), V its class's speed: V^2 / g is DRIVE_LIFT_G times it)
         for law, least, per in (("curve", cv, _speed(c, u) ** 2 / _laws.DRIVE_G),
                                 ("drive", dr, _laws.DRIVE_LIFT_G * _limit(c, u, "drive"))):
             on = np.flatnonzero(np.isfinite(least))
