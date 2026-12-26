@@ -5,6 +5,8 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -212,6 +214,22 @@ class ScoreTest(unittest.TestCase):
 
     def test_drivable_is_zero(self):
         self.assertEqual(dv.score({"parts": {}}), 0)
+
+
+class CornerSpeedTest(unittest.TestCase):
+    def test_a_road_all_bridge_is_slowed_by_the_bends_it_lies_between(self):
+        # (M1 Ireland's roundabout bridge, 87 m between two bends taken at 13 m/s: read at its posted 80 km/h)
+        lines = {"west": [(-60.0, 60.0), (-60.0, 10.0), (-55.0, 0.0), (-40.0, 0.0)], "deck": [(-40.0, 0.0), (40.0, 0.0)],
+                 "east": [(40.0, 0.0), (55.0, 0.0), (60.0, 10.0), (60.0, 60.0)]}
+        spec = SimpleNamespace(cls="primary", width=8.0)
+        cell = SimpleNamespace(ids=list(lines), parts=lambda i: [[np.array(list(lines.values())[i])]])
+        only = lambda *ids: lambda f: [spec if k in ids else None for k in f.ids]
+        roads = SimpleNamespace(road_specs=only("west", "east"), bridge_specs=only("deck"), tunnel_specs=only())
+        nodes = {"west": [("a", -40.0, 0.0)], "deck": [("a", -40.0, 0.0), ("b", 40.0, 0.0)], "east": [("b", 40.0, 0.0)]}
+        with mock.patch.object(dv.mapgeom, "enu_xy", lambda f, frame, ring: (ring[:, 0], ring[:, 1])):
+            speed = dv._corner_speeds([cell], None, nodes, roads)
+        cap = speed("deck", np.array([[-40.0, 0.0], [0.0, 0.0], [40.0, 0.0]]))
+        self.assertTrue(np.isfinite(cap).all() and cap[1] > cap[0] and cap[1] > cap[2], cap)
 
 
 class TrackTest(unittest.TestCase):

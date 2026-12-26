@@ -388,11 +388,11 @@ def _inside(xy):
 
 def _corner_speeds(cells, frame, nodes, roads):
     """(feature id, xy (k, 2)) -> m/s the map's corners let its road be driven at there (cornerspeed.caps, the solve's):
-    each driven road's whole line, joined where the map has a node of both."""
+    each driven road's whole line, one that is all bridge or tunnel too, joined where the map has a node of both."""
     at, lines, half = {}, [], []
     for f in cells:
-        for i, spec in enumerate(roads.road_specs(f)):
-            fid = str(f.ids[i])
+        for i, specs in enumerate(zip(roads.road_specs(f), roads.bridge_specs(f), roads.tunnel_specs(f))):
+            fid, spec = str(f.ids[i]), next((sp for sp in specs if sp is not None), None)
             rings = [r for part in f.parts(i) for r in part if len(r) >= 2]
             if spec is None or fid in at or not rings or network.is_foot(spec.cls):
                 continue
