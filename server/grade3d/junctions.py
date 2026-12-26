@@ -152,6 +152,9 @@ class Junctions:
             ties.append((a, b))
             if len(c) > 6 and c[6] > 0:     # (a foot between two samples is on both)
                 ties.append((a, min(b + 1, int(off[c[2] + 1]) - 1)))
+            if c[4] == "on" and c[10]:      # (and the pavement's edges: all of the other road under it)
+                ks = [0] + [e[1] for e in c[10]]
+                ties += [(a, b + m) for m in range(min(ks), max(ks) + 2) if m not in (0, 1) and b + m < off[c[2] + 1]]
             k = len(ties) - len(hard)
             hard, along, low = hard + [c[4] != "ge"] * k, along + [x] * k, low + [u] * k
         t, hard, along = np.array(ties, np.int64).reshape(-1, 2), np.array(hard, bool), np.array(along, bool)
@@ -506,6 +509,8 @@ class Junctions:
                 lo = np.array(chains[ca]["lo"], np.float64)
                 lo[i] = max(lo[i], low + float(c[5]))
                 chains[ca]["lo"] = lo
+            return
+        if c[4] == "on" and c[7] is None:   # (the two give way to what either is held by)
             return
         b1, d, lim = min(b + 1, int(self.off[c[2] + 1]) - 1), 0.0, float(c[5])
         if c[4] == "on":

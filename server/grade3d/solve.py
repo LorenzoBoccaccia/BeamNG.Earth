@@ -673,11 +673,20 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
         R = sp.vstack([D[on], _curves.basis(curve, mid, 1)], format="csr") if len(mid) else D[on]
         M.append(_shift(R, int(coff[p]), N))
         s = np.asarray(c["s"], np.float64)
-        rise = np.diff(np.asarray(c["t"], np.float64)) / np.maximum(np.diff(s), 1e-9)      # (its ground's grade, one a segment)
+        ds = np.maximum(np.diff(s), 1e-9)
+        rise = np.diff(np.asarray(c["t"], np.float64)) / ds                                 # (its ground's grade, one a segment)
+        ring = np.diff(np.asarray(_curves.basis(curve, s) @ np.asarray(c["tau"], np.float64)).ravel()) / ds          # (and tau's)
+        # (whether tau goes as its ground on each: within the fit's tolerance at both ends)
+        as_ground = np.abs(ring - rise) <= 2.0 * _curves.FIT_TOL_M / ds
         first = np.clip(np.searchsorted(s, np.r_[u[1:curve.n_control][on], mid] + 1e-9, "right") - 1, 0, len(rise) - 1)
         last = np.clip(np.searchsorted(s, np.r_[u[4:curve.n_control + 3][on], mid] - 1e-9, "left") - 1, first, len(rise) - 1)
-        sided(np.r_[glim[on], glm], np.r_[_grade_limit(off_land)[on], np.asarray(c["glim"], np.float64)[np.searchsorted(s, mid, "right") - 1]], np.array([rise[a:b + 1].min() for a, b in zip(first, last)]),
-              np.array([rise[a:b + 1].max() for a, b in zip(first, last)]))
+        most, up, down = np.r_[glim[on], glm], [], []
+        for a, b, top in zip(first.tolist(), last.tolist(), most.tolist()):
+            # (a coefficient is past the grades it stands for where they change: the ground's own is tau's, where tau goes as it)
+            r, own_way = rise[a:b + 1], as_ground[a:b + 1].all()
+            up.append(top if own_way and r.max() > 0.0 else r.max())
+            down.append(-top if own_way and r.min() < 0.0 else r.min())
+        sided(most, np.r_[_grade_limit(off_land)[on], np.asarray(c["glim"], np.float64)[np.searchsorted(s, mid, "right") - 1]], np.array(down), np.array(up))
         g.append(np.ones(len(at)))
         ds = np.r_[np.diff(s), 0.0]
         seg = ds[np.clip(np.searchsorted(s, mid, "right") - 1, 0, len(s) - 1)]
@@ -813,9 +822,9 @@ def _surface_rows(problem, off, coff, N, Z, E, bank0):
     """(csr (k, N), rhs (k,), [coupling]) of the "on" couplings (surfaces): the heights, the tangents, the cross slopes."""
     chains, M, rhs, who = problem.chains, [], [], []
     for k, c in enumerate(problem.couplings):
-        if c[4] != "on":
+        if c[4] != "on" or c[7] is None:    # (None: its height alone, _edge_rows')
             continue
-        pa, ia, pb, jb, _kind, d, t, (cos, sin), height, tangent = c
+        pa, ia, pb, jb, _kind, d, t, (cos, sin), height, tangent, _edges = c
         a, j = int(off[pa]) + ia, int(off[pb]) + jb
         j1 = min(j + 1, int(off[pb + 1]) - 1)
         e, b = (1.0 - t) * E[j] + t * E[j1], (1.0 - t) * bank0[j] + t * bank0[j1]
@@ -907,6 +916,32 @@ def _corner_rows(chains, off, coff, N, E, bank0, unit):
     return dict(M=M, lo=lo, hi=hi, m=[0.0] * len(M), k=k, cost=cost)
 
 
+def _edge_rows(problem, off, coff, N, Z, E, bank0, unit):
+    """{as _corner_rows'}: a road on another's surface (surfaces' "edges") at that one's height at the edge of the pavement they share. A
+    step there is weighed as a corner's is."""
+    chains, M, lo, hi, cost, k = problem.chains, [], [], [], [], []
+    for c in problem.couplings:
+        if c[4] != "on":
+            continue
+        pa, a, pb = c[0], int(off[c[0]]) + c[1], c[2]
+        s = np.asarray(chains[pb]["s"], np.float64)
+        for e, dj, t, d in c[10]:
+            j = c[3] + dj
+            if not 0 <= j < len(s) - 1:     # (the road past the program's end)
+                continue
+            i = int(off[pb]) + j
+            row = Z[a] + e * E[a] - _shift(_curves.basis(chains[pb]["curve"], [s[j] + t * (s[j + 1] - s[j])]), int(coff[pb]), N) \
+                - d * ((1.0 - t) * E[i] + t * E[i + 1])
+            bank = e * bank0[a] - d * ((1.0 - t) * bank0[i] + t * bank0[i + 1])
+            for free, share in ((0.0, CURVE_SHARE), (LAW_KNEE_G, 1.0 - CURVE_SHARE)):
+                M.append(row)
+                lo.append(-bank - free)
+                hi.append(-bank + free)
+                cost.append(share * LAW_W * unit[pa])
+                k.append(-1 - pa)
+    return dict(M=M, lo=lo, hi=hi, m=[0.0] * len(M), k=k, cost=cost)
+
+
 def _taus(chains):
     """(N,) the chains' tau, 0 at their cross slopes' columns."""
     return np.concatenate([np.r_[np.asarray(c["tau"], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
@@ -973,6 +1008,8 @@ def program(problem):
     under = _under(chains, couplings)
     ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
     corner = _corner_rows(chains, off, coff, N, E, bank0, unit)
+    for name, more in _edge_rows(problem, off, coff, N, Z, E, bank0, unit).items():
+        corner[name] = corner[name] + more
     price = corner.pop("cost")
     for name, more in corner.items():
         near[name] = near[name] + more

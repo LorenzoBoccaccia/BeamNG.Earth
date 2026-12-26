@@ -480,6 +480,22 @@ def test_two_carriageways_along_each_other_are_one_surface_between_their_interse
         off.append(abs(z[a] - (1 - t) * (z[b] + d * js.lean[b]) - t * (z[b1] + d * js.lean[b1])))
     assert max(off) < 0.02, max(off)
 
+def test_a_road_ending_in_a_wide_road_s_middle_is_one_surface_with_it_to_its_edge():
+    # (#959, Porte Maillot: a ramp of 50 km/h, the leading surface, curved 0.3 m down within the 11 m half width of the 30 km/h
+    # primary it ends in, whose carriageway lay flat over it: a ledge of 0.12 m along the primary's edge)
+    ms = [_m("wide", _line(-300, 0, 300, 0), cls="primary")._replace(kmh=30.0, half=14.0, lane=10.0, paint=11.0),
+          _m("ramp", _line(0, -300, 0, 0), cls="primary_link")._replace(kmh=50.0, half=8.0, lane=3.3, paint=5.0)]
+    net, sm, pr, js, z = _solve(ms, lambda xy: 10.0 + 0.10 * np.minimum(xy[:, 1] + 4.0, 0.0))
+    wide, ramp = _path(net, "wide"), _path(net, "ramp")
+    (row,) = [c for c in pr.couplings if c[4] == "on" and c[0] == wide and c[2] == ramp and np.hypot(*sm.xy[js._flat(wide, c[1])]) < 0.01]
+    at = np.array([1.0, 4.0, 8.0, 11.0])        # (m into the ramp from the wide road's line, to its carriageway's edge)
+    k = np.argsort(sm.xy[sm.of(ramp), 1])
+    of_ramp = np.interp(-at, sm.xy[sm.of(ramp), 1][k], z[sm.of(ramp)][k])
+    w = js._flat(wide, row[1])
+    of_wide = z[w] - at * js.lean[w]
+    assert np.abs(of_ramp - of_wide).max() < 0.03, (of_ramp, of_wide)
+    assert z[w] - 10.0 > -1.0 and z[sm.of(ramp)][k][0] < -15.0        # (and the ramp goes on down its hill)
+
 
 def test_a_fork_whose_roads_end_along_each_other_is_an_intersection_of_its_own():
     # (Kempttal, the A1 a001bb3b and 0a00eeca, #956: the lines of the fork's roads end 2 to 7 m apart, no join of the map. With a road
@@ -513,6 +529,21 @@ def test_a_road_that_ends_at_a_junction_with_no_answer_says_what_contradicts_the
     (at,) = [why for _at, why in js.failed if why.startswith("the junction of")]
     ends = [why for _at, why in js.failed if why.startswith("the road ")]
     assert "clearance" in at and ends and all(at in why for why in ends), js.failed
+
+
+def test_a_road_leaving_another_on_its_bridge_s_approach_is_one_surface_with_it_while_their_pavements_overlap():
+    # (#959, the M1's 50650fc2 off 26d463d8: apart for the ground there, which neither is on, a ledge of 0.39 m between them)
+    ms = [_m("up", _line(-400, 0, -20, 0))._replace(paint=7.0), _m("deck", _line(-20, 0, 20, 0), "deck", level=1.0),
+          _m("down", _line(20, 0, 400, 0)), _m("low", _line(0, -300, 0, 300)), _m("off", _line(-50, 0, -5, -142))._replace(paint=7.0)]
+    net, sm, pr, js, z = _solve(ms, lambda xy: np.full(len(xy), 10.0))
+    up, off = sm.of(_path(net, "up")), sm.of(_path(net, "off"))
+    i = np.flatnonzero((sm.xy[off][:, 1] < -5.0) & (sm.xy[off][:, 1] > -8.0))
+    assert len(i)
+    x, y = sm.xy[off][i].T
+    of_up = np.interp(x, sm.xy[up][:, 0], z[up]) + y * np.interp(x, sm.xy[up][:, 0], js.lean[up])
+    assert np.abs(z[off][i] - of_up).max() < 0.03, (z[off][i], of_up)
+    low = sm.of(_path(net, "low"))
+    assert np.abs(z[low] - 10.0).max() < 0.2 and np.abs(z[off][-10:] - 10.0).max() < 0.1       # (each at its ground past it, AGENTS.md 3)
 
 
 def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():

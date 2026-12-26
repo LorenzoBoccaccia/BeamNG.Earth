@@ -47,6 +47,8 @@ class Samples:
     crossings: list
     volumes: list = field(default_factory=list)
     shared: list = field(default_factory=list)      # (shared_ground: the roads on the ground that are one pavement)
+    loose: list = field(default_factory=list)       # (grounded's: shared's rows of two roads on the ground, one surface as far as
+                            # their laws let them)
     runs: tuple = None      # (shared_ground's, for unstacked: every overlap of two carriageways, its stretch; the stretches that
                             # run into a join; each sample's level)
 
@@ -381,7 +383,8 @@ def grounded(network, sm, z):
       0dcf4de6, back over the road it left 73 m before);
     - a one-surface pair, one of its two clearing a road at its ground and the other at its own ground too near there. The
       same ramp comes down beside trunk 0b9cdf88, which clears that street until 16 m before the join: one surface as far as
-      that, the junction stood 45 m up."""
+      that, the junction stood 45 m up. Two roads on the ground go to sm.loose: the solve need not leave them at their ground (the
+      M1's 50650fc2 leaves 26d463d8 on that one's bridge approach, both 2.7 m up: a ledge of 0.39 m between them there)."""
     from .curves import MIN_KNOT_M
     from .laws import law_of
     level, reach = _levels(network, sm, sm.reach), sm.reach
@@ -479,7 +482,13 @@ def grounded(network, sm, z):
         pa, ia, pb, jb, t, _d, _c = x
         a, b = int(sm.off[pa]) + ia, min(int(sm.off[pb]) + jb + int(t > 0.5), int(sm.off[pb + 1]) - 1)
         return level[a] == level[b] == 0 or meets(pa, a, pb, b) and meets(pb, b, pa, a)
-    sm.shared = [x for x in sm.shared if one(x)]
+    kept = [one(x) for x in sm.shared]
+    ms, off = network.members, sm.off
+
+    def earth(x):
+        return all(ms[int(sm.member[int(off[p]) + i])].kind == "ground" for p, i in (x[:2], x[2:4]))
+    sm.loose = [x for x, k in zip(sm.shared, kept) if not k and earth(x)]
+    sm.shared = [x for x, k in zip(sm.shared, kept) if k]
 
 
 def approaches(network, sm):

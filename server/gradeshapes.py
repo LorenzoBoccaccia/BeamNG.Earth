@@ -100,8 +100,8 @@ RAILS = ("rail", "rail_deck")
 # steepest road the laws allow (gradelaw: a link in a village, 17 %), a track's grade is railways.GRADE: so a track costs
 # that ratio times a road's dip to move, the least it can cost, and it moves only where nothing cheaper closes the conflict.
 
-Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park ramp layered under ring",
-                    defaults=(None, False, None, None, None, False, None, False, False, False))
+Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park ramp layered under ring paint",
+                    defaults=(None, False, None, None, None, False, None, False, False, False, None))
 # key: hashable, unique, the same from every cell; line (k, 2) frame ENU; kind: "ground", "deck", "tunnel", "rail",
 # "rail_deck"; cls: road class ("rail" for track); kmh: speed limit or None; level: the map's level (OSM's layer) of a
 # deck or a rail deck, 0 on the ground (_over: the order of two crossing members of one kind); half: half
@@ -122,6 +122,8 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # is a car park's road or ramp (grade3d.layers)
 # under: a tunnel the map has under the ground (roads.tunnel_under): its roof stays under the ground over it (grade3d.ground)
 # ring: a mapped roundabout's ring (roads.is_ring): level across (grade3d.surfaces)
+# paint: the half width of a road on the ground's painted carriageway (grading.plan_halves), None: its lane; where two overlap they
+# are one surface (grade3d.surfaces, #959)
 
 # a car park's (roads.CAR_PARK_CURVE_M, CAR_PARK_SLAB_M; grading sets them from there): the tightest vertical curve of its
 # roads, and the structure under its storey (its floor slab)

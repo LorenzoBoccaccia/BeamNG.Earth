@@ -3697,14 +3697,14 @@ class _Planner:
         # climbed onto its level-2 deck at a motorway's 934 m curves and 6.5 %, not a link's 278 m and 10 %, and its
         # block had no answer)
         gl = c.get("ground_link") or [False] * len(c["ground"])
-        for (line, half, cls), gid, kmh, lk, lane, core, ring in zip(
-                c["ground"], c.get("ground_ids", []), gk, gl, c["ground_lane"], c["ground_core"],
+        for (line, half, cls), gid, kmh, lk, lane, core, paint, ring in zip(
+                c["ground"], c.get("ground_ids", []), gk, gl, c["ground_lane"], c["ground_core"], c["ground_paint"],
                 c.get("ground_ring") or [False] * len(c["ground"])):
             line = np.asarray(line, np.float64)[:, :2]
             ids, at = _piece_nodes(nodes, gid[0], line)
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
-                                   _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core), ring=ring,
+                                   _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core), ring=ring, paint=float(paint),
                                    park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims)))
         nb = len(c["bridges"])
         for line, cls, fid, lv, h, kmh, lane, ly in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
@@ -4417,6 +4417,7 @@ class _Planner:
         ground_link = []                # (per ground part: a freeway's link: the junction raise, _end_lift_raw)
         ground_core = []                # (per ground part: its graded core's half, plan_halves: what the shoulders
                                         # fit beside its lanes, grade3d.shoulders, #161)
+        ground_paint = []               # (and its painted carriageway's)
         ground_lane = []                # (per ground part: half its travel width, roads.travel_width: its volume's,
                                         # #155)
         blane = []                      # (per bridge: the same)
@@ -4452,7 +4453,9 @@ class _Planner:
                 ground_ids.append((fid, j, profile_sigma(sp), profile_median(sp)))
                 ground_link.append(_is_link(sp))
                 ground_lane.append(roadsmod.travel_width(sp) / 2)
-                ground_core.append(plan_halves(sp)[1])
+                paint, core = plan_halves(sp)
+                ground_core.append(core)
+                ground_paint.append(paint)
                 ground_ring.append(round_)
                 gkmh.append(getattr(sp, "kmh", None))
         rail_xy, rail_gxy = [], []
@@ -4494,7 +4497,7 @@ class _Planner:
                 "bridge_levels": blevels, "bridge_layered": blayered,
                 "bridge_half": bhalf, "bridge_lane": blane, "ground": ground_l, "ground_ids": ground_ids,
                 "ground_link": ground_link,
-                "ground_lane": ground_lane, "ground_core": ground_core, "ground_ring": ground_ring,
+                "ground_lane": ground_lane, "ground_core": ground_core, "ground_paint": ground_paint, "ground_ring": ground_ring,
                 "ground_kmh": gkmh, "bridge_kmh": bkmh,
                 "end_of": end_of, "span_bridges": span_xy,
                 "ends": np.asarray(ends, np.float64).reshape(-1, 2), "rail_bridges": rail_xy, "rail_ground": rail_gxy,

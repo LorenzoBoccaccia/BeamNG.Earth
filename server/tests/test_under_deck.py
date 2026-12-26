@@ -11,7 +11,9 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import dnp  # noqa: E402
 import grading  # noqa: E402
+import mapcells  # noqa: E402
 import roads  # noqa: E402
+from grade3d import layers, network  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 
@@ -277,15 +279,27 @@ class UnderDeckTest(unittest.TestCase):
         # (AGENTS.md 3: "A road that is neither an overpass nor a tunnel stays at ground level. ... It is not dug under
         # its ground, nor lifted off it, to make room for another structure." The road under keeps its ground, read
         # beside the deck as the build's plan reads it (grading.deck_capped: the elevation holds the deck as ground);
-        # the deck on the embankment, DIG short of clearing it there, yields: its approaches rise over the embankment)
+        # the deck on the embankment, DIG short of clearing it there, yields: it rises over the embankment at the crossing
+        # by the clearance the solve holds between the two there, and its approaches come back down to the embankment)
         under = z[np.abs(ys) <= 4.0]
         self.assertGreater(under.min(), ROAD - 0.1, "the road under is not dug under its ground")
         side = ROAD + BANK * np.clip((20.0 - (grading.UNDER_DECK_SIDE_M + 4.0)) / 8.0, 0.0, 1.0)
         self.assertLess(under.max(), max(ROAD, side) + 0.1, "the road under is not lifted onto the embankment")
-        xs = np.array([-40.0, -30.0, -20.0, 20.0, 30.0, 40.0])
-        la, lo, _ = FRAME.enu_to_geodetic(xs, np.zeros(len(xs)), 0.0)
-        top = np.asarray(g.apply(la, lo, hump(la, lo)), np.float64)
-        self.assertGreater(top.min(), ROAD + BANK + DIG - 0.1, "the deck's approaches rise to clear the road under")
+        la, lo, _ = FRAME.enu_to_geodetic(np.zeros(1), np.zeros(1), 0.0)
+        key = mapcells.cell_of(float(la[0]), float(lo[0]))
+        planner = g.store.planner_of_cell(key)
+        (crossing,) = layers.order(network.build(planner._shape_members(key)))
+        at = np.array([v[0] for v in planner.frame.geodetic_to_enu(la, lo, 0.0)[:2]], np.float64)
+        shapes = planner._shape_region(key)
+
+        def solved(fid, mode):
+            (xy, z_), = [it[:2] for it in shapes[fid] if it[2] == mode]
+            k = int(np.argmin(np.hypot(*(np.asarray(xy)[:, :2] - at).T)))
+            self.assertLess(np.hypot(*(np.asarray(xy)[k, :2] - at)), 0.01)
+            return float(z_[k])
+        self.assertGreater(crossing.need, BANK, "the embankment is short of the clearance: the deck has to rise")
+        self.assertGreaterEqual(solved("tartu", "deck") - solved("jarve", "set"), crossing.need - 1e-3,
+                                "the deck clears the road under it")
 
 
 if __name__ == "__main__":
