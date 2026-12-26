@@ -93,3 +93,18 @@ def test_an_approach_in_the_cutting_keeps_its_ground():
              _m("e", [[30, 4], [60, 40]])._replace(kind="tunnel", level=-1.0)]
     net, sm, raw, got = _over(trunk, _pit)
     assert np.array_equal(got, raw)
+
+
+def test_a_ramp_from_a_road_in_the_cutting_keeps_its_ground():
+    # (Porte Maillot's ramp 0b436258 leaves the trunk in the cutting and climbs out: the ground it is read at is its own)
+    ramp = [_m("trunk", [[-80, 7], [-40, 7], [0, 7], [80, 7]]), _m("ramp", [[-40, 7], [0, 4], [30, 7], [60, 30], [60, 60]])]
+    net, sm, raw, got = _over(ramp, _pit)
+    assert raw[_on(net, sm, "ramp")].max() == 10.0 and np.array_equal(got, raw)
+
+
+def test_a_street_over_two_tunnels_has_the_higher_of_their_banks():
+    # (Porte Maillot's 0415c1f3: beside one of the tunnels under it lies the next one's open cutting, beside the other the street)
+    other = _m("other", [[k, k + 1] for k in range(-45, 46, 6)])._replace(kind="tunnel", level=-1.0, half=6.0, under=True)
+    net, sm, raw, got = _over([_across("street", 0), other], lambda xy: np.where(np.hypot(xy[:, 0] - 16, xy[:, 1] + 16) < 7, 5.0, _pit(xy)))
+    on = _on(net, sm, "street")
+    assert raw[on].min() == 3.0 and np.allclose(got[on], 10.0)

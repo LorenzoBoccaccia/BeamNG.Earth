@@ -84,6 +84,9 @@ BESIDE_M = (2.0, 5.0, 10.0, 15.0)   # m past a tunnel's edge, either side, where
                             # cut slope over a mouth (1 in 2.5) rises the depth of a tube and its roof within the last
 
 
+NEAR_N = 16                 # places along a tunnel looked at in one go (over_cuttings: as many as keep to a few tunnels)
+
+
 def over_cuttings(network, samples, elev, raw):
     """raw with the ground of every road and track on the ground (laws.EARTH_KINDS) over a tunnel the map has under the ground
     (Member.under) raised to the ground beside the tunnel's cutting; never lowered. The elevation may read the cutting, its
@@ -99,7 +102,6 @@ def over_cuttings(network, samples, elev, raw):
     So a slope a tunnel runs along or into is left as it is (0.3 m at most at Goeschenen), and no road is raised over
     what lies beside the tunnel."""
     from . import laws as _laws
-    from .problem import _off_line
     raw, members, at = np.asarray(raw, np.float64), network.members, network.at
     tube = np.array([m.kind == "tunnel" and bool(m.under) for m in members], bool)
     earth = np.isin(np.array([m.kind for m in members], dtype=object), _laws.EARTH_KINDS)
@@ -107,20 +109,31 @@ def over_cuttings(network, samples, elev, raw):
     pairs = sorted({(at[o[2]][0], at[o[0]][0]) for o in over if o is not None and earth[o[0]] and tube[o[2]]})
     if not pairs:
         return raw
-    tubes = [(np.asarray(members[i].line, np.float64)[:, :2], float(members[i].half)) for i in np.flatnonzero(tube)]
-    box = np.array([np.r_[line.min(0) - half, line.max(0) + half] for line, half in tubes])
+    lines = [np.asarray(members[i].line, np.float64)[:, :2] for i in np.flatnonzero(tube)]
+    lines = [np.repeat(v, 2, axis=0) if len(v) < 2 else v for v in lines]
+    seg, run = np.concatenate([v[:-1] for v in lines]), np.concatenate([np.diff(v, axis=0) for v in lines])
+    wide = np.repeat([float(members[i].half) for i in np.flatnonzero(tube)], [len(v) - 1 for v in lines])
+    long2 = np.maximum((run * run).sum(-1), 1e-12)
+    least, most = np.minimum(seg, seg + run) - wide[:, None], np.maximum(seg, seg + run) + wide[:, None]
     far, steps = BESIDE_M[-1], np.arange(1.0, BESIDE_M[-1] + 0.5)
 
+    def inside(pts):
+        """Which of the points (k, 2) are in a tunnel's footprint."""
+        near = np.flatnonzero((least <= pts.max(0)).all(1) & (most >= pts.min(0)).all(1))
+        d = pts[:, None] - seg[near]
+        t = np.clip((d * run[near]).sum(-1) / long2[near], 0.0, 1.0)
+        return (np.hypot(*(seg[near] + run[near] * t[..., None] - pts[:, None]).transpose(2, 0, 1)) <= wide[near]).any(1)
+
     def past(c, side, edge):
-        """m from c along side to BESIDE_M's farthest past the tunnels there, from the edge of c's own on."""
-        while True:
-            pts = c + (edge + steps)[:, None] * side
-            hit = np.zeros(len(pts), bool)
-            for k in np.flatnonzero((box[:, :2] <= pts.max(0)).all(1) & (box[:, 2:] >= pts.min(0)).all(1)):
-                hit |= _off_line(pts, tubes[k][0]) <= tubes[k][1]
-            if not hit.any():
-                return edge + far
-            edge += float(steps[hit][-1])
+        """(k,) m from each c along its side to BESIDE_M's farthest past the tunnels there, from the edge of c's own on."""
+        edge, left = np.array(edge, np.float64), np.arange(len(c))
+        while len(left):
+            # (a few places in a row at a time: only the tunnels round them)
+            hit = np.concatenate([inside((c[k, None] + (edge[k, None] + steps)[..., None] * side[k, None]).reshape(-1, 2)).reshape(len(k), -1)
+                                  for k in np.split(left, range(NEAR_N, len(left), NEAR_N))])
+            left, hit = left[hit.any(1)], hit[hit.any(1)]
+            edge[left] += np.where(hit, steps, 0.0).max(1)
+        return edge + far
     on, tube = earth[samples.member], tube[samples.member]
     half = np.array([float(m.half) for m in members])[samples.member]
     bank = np.full(len(samples), -np.inf)
@@ -139,8 +152,7 @@ def over_cuttings(network, samples, elev, raw):
         q, back = np.unique(k[ok], return_inverse=True)
         if not len(q):
             continue
-        lo = -np.array([past(xy[c], -side[c], half[sb][c]) for c in q])
-        hi = np.array([past(xy[c], side[c], half[sb][c]) for c in q])
+        lo, hi = -past(xy[q], -side[q], half[sb][q]), past(xy[q], side[q], half[sb][q])
         z = np.asarray(elev(np.concatenate([xy[q] + e[:, None] * side[q] for e in (lo, hi)])), np.float64).reshape(2, -1).min(0)
         i, u = i[ok], u[ok]
         near = (lo[back] < u) & (u < hi[back]) & np.isfinite(z[back])
