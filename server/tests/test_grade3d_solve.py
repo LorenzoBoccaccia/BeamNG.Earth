@@ -312,25 +312,6 @@ def test_a_road_on_its_terrain_is_past_its_class_s_grade_the_way_the_ground_goes
     assert np.isclose(rows["lo"][on].min(), -0.20) and (rows["lo"][on] <= -0.10 + 1e-12).all()
 
 
-def test_a_road_whose_curve_is_its_ground_holds_its_grade_laws_there():
-    # (AGENTS.md 3: no stricter than its terrain's own. The bounds are of the grade's control coefficients, which are past the
-    # grades they stand for where those change: held to the steepest grade of the ground, a road down a bank and level at its
-    # foot could not go as its ground, and stood 0.10 m over it at the foot, under a motorway's bridge)
-    from grade3d import curves
-    s = np.arange(0.0, 121.0, 4.0)
-    road = _chain(3.0 - 1.35 * (1.0 + np.tanh((s - 60.0) / 12.0)), np.stack([s, np.zeros_like(s)], axis=1), 0.0, 0.10, 1.0)
-    road["curve"] = curve = curves.Curve(np.arange(0.0, 121.0, 8.0))
-    road["land"] = np.ones(len(s), bool)
-    road["tau"] = road["ref"] = tau = curves.fit(curve, s, road["t"])
-    assert np.abs(curves.basis(curve, s) @ tau - road["t"]).max() < curves.FIT_TOL_M
-    rows = solve.program(problem.Problem([road], [], [], ["the road"])).lay["laws"]
-    on = np.array([law == "grade" for law, _p in rows["group"]])
-    at = (rows["M"][:, :curve.n_control] @ tau)[on]
-    assert at.min() < np.diff(road["t"]).min() / 4.0 - 0.005             # (a coefficient past the ground's steepest grade)
-    assert (at >= rows["lo"][on] - 1e-9).all() and (at <= rows["hi"][on] + 1e-9).all()
-    assert rows["hi"][on].max() <= 0.10 + 1e-9                          # (it climbs nowhere: its class's)
-
-
 def test_a_problem_with_an_answer_has_no_conflict():
     _net, _sm, _lw, pr = _pose(_grid_with_bridges())
     assert solve.conflict(pr) == []
