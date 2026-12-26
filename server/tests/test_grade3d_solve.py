@@ -315,6 +315,25 @@ def test_a_road_on_its_terrain_is_past_its_class_s_grade_the_way_the_ground_goes
     assert np.isclose(rows["lo"][on].min(), -0.20) and (rows["lo"][on] <= -0.10 + 1e-12).all()
 
 
+def test_a_street_past_the_tunnel_it_crosses_goes_as_its_ground_however_long_its_curve_s_pieces():
+    # (Goeschenen's 28da6d74, #957: an 11 % hill, its first 43 m over the Gotthard's tunnels and held to 8 % there. The curve's
+    # pieces reach past that, and it climbed at 8 % for 100 m more, 1.3 m over its ground)
+    from grade3d import curves
+    s = np.arange(0.0, 241.0, 4.0)
+    road = _chain(10.0 + 0.11 * s, np.stack([s, np.zeros_like(s)], axis=1), 0.0, 0.08, 1.0)
+    road["curve"] = curve = curves.Curve(np.arange(0.0, 241.0, 40.0))
+    road["land"] = s > 40.0
+    road["tau"] = road["ref"] = curves.fit(curve, s, road["t"])
+    lim, mid, glm = solve._grade_span(road)
+    assert np.isclose(lim[0], 0.08) and np.allclose(lim[-3:], 0.11)
+    assert (mid < 44.0).all() and np.allclose(glm, 0.08)                 # (each segment off its land: its class's)
+    pr = problem.Problem([road], [], [], ["the street"])
+    sol = solve.solve(pr)
+    assert solve.measure(pr, sol)["grade_excess_max"] < 1e-6 and not sol.diagnostics["past"]
+    grade = np.diff(sol.z) / np.diff(s)
+    assert grade[s[1:] <= 40.0].max() < 0.08 + 2e-3 and np.allclose(grade[s[:-1] > 90.0], 0.11, atol=2e-3), grade
+
+
 def test_a_road_whose_curve_is_its_ground_holds_its_grade_laws_there():
     # (AGENTS.md 3: no stricter than its terrain's own. The bounds are of the grade's control coefficients, which are past the
     # grades they stand for where those change: held to the steepest grade of the ground, a road down a bank and level at its
@@ -543,6 +562,68 @@ def test_a_tunnel_into_a_hill_or_in_a_cutting_the_heightmap_shows_keeps_its_entr
         net, sm, sol = _alone_in_a_tunnel(elev)
         assert np.allclose(sol.z, _alone_in_a_tunnel(elev, under=False)[2].z, atol=0.02)
 
+
+def test_a_tunnel_begins_at_its_roads_ground_where_a_viaduct_s_approach_costs_nothing():
+    # (Popoli's two motorway tunnels, #957: 20 m of road between the viaduct over the valley's roads and the mouth, all of it within
+    # the viaduct's reach and free, so no entrance was held there: they began 3.8 m under their road's ground)
+    ms = [_m("w", _line(-700, 0, -200, 0, 51)), _m("deck", _line(-200, 0, -20, 0, 19), "deck", level=1.0),
+          _m("approach", _line(-20, 0, 0, 0, 3)), _m("tube", _line(0, 0, 300, 0, 31), "tunnel", level=-1.0),
+          _m("e", _line(300, 0, 700, 0, 41)), _m("street", _line(-100, -300, -100, 300, 61), cls="residential")]
+
+    def elev(xy):
+        x = xy[:, 0]
+        return np.where((x > 12.0) & (x < 288.0), 50.0, np.interp(x, [-200.0, -190.0, -30.0, -20.0, 298.0, 320.0], [10.0, 0.0, 0.0, 14.0, 14.0, 4.0]))
+    net, sm, lw, _pr, sol, _got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    p = net.at[[str(m.key) for m in net.members].index("approach")][0]
+    k = np.flatnonzero(np.abs(sm.xy[sm.of(p)][:, 0] + 10.0) < 9.0)
+    assert (lw.w[sm.of(p)][k] == 0).all()                       # (its earthwork costs nothing)
+    assert abs(_z(net, sm, sol, "tube", x=0.0) - 14.0) < 0.1
+
+
+def test_an_entrance_past_a_viaduct_gives_way_as_little_as_the_laws_need():
+    # (AGENTS.md 1: the grade and curve laws can't bring the road from over the street back to its ground by the mouth, 45 m on. It
+    # comes down on its curve, then as steep as its class may, and what is left is the entrance's: #957)
+    ms = [_m("w", _line(-700, 0, -100, 0, 61)), _m("deck", _line(-100, 0, -20, 0, 9), "deck", level=1.0),
+          _m("approach", _line(-20, 0, 0, 0, 3)), _m("tube", _line(0, 0, 300, 0, 31), "tunnel", level=-1.0),
+          _m("e", _line(300, 0, 700, 0, 41)), _m("street", _line(-45, -300, -45, 300, 61), cls="residential")]
+    elev = lambda xy: np.where((xy[:, 0] > 12.0) & (xy[:, 0] < 288.0), 60.0, 10.0)
+    net, sm, _lw, pr, sol, got = _run(ms, elev)
+    p = net.at[[str(m.key) for m in net.members].index("approach")][0]
+    x, z, c = sm.xy[sm.of(p)][:, 0], sol.z[sm.of(p)], pr.chains[p]
+    mouth = _z(net, sm, sol, "tube", x=0.0)
+    lp = solve.program(pr)                                       # (the lowest the mouth can be with every law held)
+    n = len(lp.lay["laws"]["lim"])
+    base = lp.lay["base"]
+    lp.col_hi[base:base + 4 * n] = 0.0
+    row = np.asarray(lp.lay["Z"][int(lp.lay["off"][p]) + int(np.abs(x).argmin())].todense()).ravel()
+    lp.cost[:] = 0.0
+    lp.cost[:len(row)] = row
+    lp.first, lp.held = None, []
+    least = float(row @ solve.highs(lp).x[:len(row)])
+    assert got["clear_short_max"] < 1e-5 and got["curve_excess_max"] < 1e-6, got
+    # (the entrance buys no grade: the first solve, for the entrances, leaves none past its law. The second weighs a grade past its
+    # law against the earth it saves, solve.LAW_W: 0.0024 g in the tube for the road's fill behind it. 0.003 is that and no more)
+    first = solve.program(pr)
+    first.cost, first.first, first.held = first.first, None, []
+    assert solve.highs(first).x[base:base + 4 * n].max() < 1e-6 and got["grade_excess_max"] < 0.003, got
+    assert 10.5 < mouth < 10.0 + max(float(q[5]) for q in pr.couplings if q[4] == "ge")
+    assert abs(mouth - least) < 2 * solve.PORTAL_HOLD_M, (mouth, least)
+
+def test_a_road_whose_leaning_moves_no_earth_stands_level_across():
+    # (Tamar's link on its bridge's approach, #957: its cross slope there cost nothing and was 2 % one way or the other)
+    ms = [_m("w", _line(-300, 0, -40, 0, 27)), _m("deck", _line(-40, 0, 40, 0, 9), "deck", level=1.0), _m("e", _line(40, 0, 300, 0, 27)),
+          _m("under", _line(0, -300, 0, 300, 61)), _m("side", _line(60, 0, 300, 120, 25))]
+    _net, _sm, _lw, pr = _pose(ms)
+    lp = solve.program(pr)
+    col = np.unique(lp.lay["E"].tocoo().col)
+    cost = solve._scaled(lp.cost)[0]                              # (as HiGHS reads it, whose least is 1e-7)
+    A = lp.A.tocsc()
+    assert len(col)
+    for c in col.tolist():                                       # (each cross slope's own off-level columns cost something)
+        rows = A[:, [c]].tocoo().row
+        ref = [r for r in rows.tolist() if lp.groups[r] is None and (A.getrow(r) if hasattr(A, "getrow") else A[[r]]).nnz == 3]
+        assert any(cost[A[[r]].tocoo().col].max() > 1e-6 for r in ref), c
 
 def _viaduct(ms, elev):
     """(net, sm, pr, sol, got) of a solved network whose laws and joins hold."""

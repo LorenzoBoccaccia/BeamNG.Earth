@@ -82,6 +82,8 @@ TIE_FIRST = 1.0             # m of a tunnel entrance's offset a m2 of an inferre
                             # its limit over a m of road, _tie_rows): 100 m2 of it weigh as much as 1 g m of grade or curve
 TIE_HOLD_M2 = 1.0e-5        # m2: the ties' least excess (the first solve's) is held to within this after it
 TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a height that costs no earthwork, off its reference
+LEAN_FREE = 1.0e-4          # ... and a cross slope that moves no earth, off level: at TIE_FREE half of Tamar's were under the 1e-7
+                            # HiGHS reads as no cost once the program's costs are in COST_MAX's units
 AIM_M = 100.0               # m of road: a metre an end that goes on past the program (a chain's "aim") is off where it aims costs what the
                             # earth of so much road a metre up does
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
@@ -440,9 +442,9 @@ def _grade_span(c):
     """(lim, mid, glm): the grade law as the program and the measure apply it.
     lim (n_control - 1,): the bound of each control coefficient of the grade (curves.grade_rows: d_k is the grade's
     coefficient on [u_{k+1}, u_{k+4}] of the full knot vector u): the loosest of the segment limits its span covers (a
-    span of one law is that law). Where every sample of its span is on land (laws), no stricter than the coefficient of
+    span of one law is that law). Where its span is on land anywhere (laws), no stricter than the coefficient of
     tau, the road's own terrain curve: tau always holds its limit, so a road on its ground never has to leave it.
-    mid, glm (k,): one exact row per segment stricter than the loosest limit of a coefficient whose span mixes laws: its
+    mid, glm (k,): one exact row per segment stricter than the bound of a coefficient whose span mixes laws, or land and not: its
     midpoint and its own limit there (on land, no stricter than tau's own grade there). A span's single minimum spread
     a short stricter stretch over the whole span: a car park ramp's 5 m landing at 5 % held the ramp's first 16 m to
     5 % (#867)."""
@@ -458,22 +460,21 @@ def _grade_span(c):
     gg = np.where(g > 0, g, np.inf)
     lo_sp = np.array([gg[a:max(a, b) + 1].min() for a, b in zip(i0.tolist(), i1.tolist())])
     hi_sp = np.array([gg[a:max(a, b) + 1].max() for a, b in zip(i0.tolist(), i1.tolist())])
-    mixed = hi_sp > lo_sp
-    out = np.where(mixed, hi_sp, lo_sp)
-    segs = sorted({j for k in np.flatnonzero(mixed).tolist() for j in range(i0[k], max(i0[k], i1[k]) + 1)
-                   if gg[j] < hi_sp[k]})
-    mid = ((s[segs] + s[np.minimum(np.asarray(segs, np.int64) + 1, len(s) - 1)]) / 2.0) if segs else np.zeros(0)
-    glm = gg[segs] if segs else np.zeros(0)
+    out = hi_sp.copy()
     land = np.asarray(c.get("land", np.zeros(len(s), bool)), bool)
     if land.any():
-        D, _den = _curves.grade_rows(curve)
-        own = np.abs(np.asarray(D @ np.asarray(c["tau"], np.float64)).ravel())
-        run = np.r_[0, np.cumsum(~land)]
-        whole = run[i1 + 2] - run[i0] == 0          # (segments i0 .. i1: samples i0 .. i1 + 1)
-        out = np.where(whole & np.isfinite(out), np.maximum(out, own), out)
-        if segs:
-            ownm = np.abs(np.asarray(_curves.basis(curve, mid, 1) @ np.asarray(c["tau"], np.float64)).ravel())
-            glm = np.where(_land(c, mid), np.maximum(glm, ownm), glm)
+        # (a coefficient is no stricter than tau's own wherever its span is on land: held to the class's over all of it, a street
+        # past the tunnels it crosses climbed its 10 % hill at 8 % for 100 m on, 1.3 m over its ground at Goeschenen, #957)
+        own = np.abs(np.asarray(_curves.grade_rows(curve)[0] @ np.asarray(c["tau"], np.float64)).ravel())
+        on = np.r_[0, np.cumsum(land[:-1] & land[1:])]
+        out = np.where((on[np.maximum(i0, i1) + 1] > on[i0]) & np.isfinite(out), np.maximum(out, own), out)
+    segs = sorted({j for k in np.flatnonzero(out > lo_sp).tolist() for j in range(i0[k], max(i0[k], i1[k]) + 1)
+                   if gg[j] < out[k] and (gg[j] < hi_sp[k] or not (land[j] and land[j + 1]))})
+    mid = ((s[segs] + s[np.minimum(np.asarray(segs, np.int64) + 1, len(s) - 1)]) / 2.0) if segs else np.zeros(0)
+    glm = gg[segs] if segs else np.zeros(0)
+    if land.any() and segs:
+        ownm = np.abs(np.asarray(_curves.basis(curve, mid, 1) @ np.asarray(c["tau"], np.float64)).ravel())
+        glm = np.where(_land(c, mid), np.maximum(glm, ownm), glm)
     return out, mid, glm
 
 
@@ -559,9 +560,10 @@ def _lifts(chains, couplings, ab, at_tau, off):
     return out
 
 
-def _portals(chains, wm):
+def _portals(chains):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
-    on the ground whose earthwork costs something: the station of the member boundary between the two samples, the
+    on the ground, one whose own earthwork costs nothing too (a bridge's approach, laws.yields: Popoli's two motorway tunnels past
+    their viaduct began 3.8 m under their road's ground, #957): the station of the member boundary between the two samples, the
     approach's terrain at its sample; and each end of a tunnel joined to nothing (chain "mouths"), at the ground there."""
     out = []
     for p, c in enumerate(chains):
@@ -570,9 +572,6 @@ def _portals(chains, wm):
         for i in np.flatnonzero(tube[:-1] != tube[1:]).tolist():
             a, b = (i, i + 1) if not tube[i] else (i + 1, i)           # (the approach's sample, the tube's)
             if not on[a]:
-                continue
-            near = wm[p][max(0, a - 5):a + 6]
-            if not (near > 0).any():
                 continue
             st = np.asarray(c["starts"], np.float64)
             at = st[(st > min(s[a], s[b]) - 1e-9) & (st <= max(s[a], s[b]) + 1e-9)]
@@ -673,7 +672,6 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
         at = np.r_[(u[1:curve.n_control] + u[4:curve.n_control + 3])[on] / 2.0, mid]
         R = sp.vstack([D[on], _curves.basis(curve, mid, 1)], format="csr") if len(mid) else D[on]
         M.append(_shift(R, int(coff[p]), N))
-        own = _grade_span(off_land)
         s = np.asarray(c["s"], np.float64)
         ds = np.maximum(np.diff(s), 1e-9)
         rise = np.diff(np.asarray(c["t"], np.float64)) / ds                                 # (its ground's grade, one a segment)
@@ -688,7 +686,7 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
             r, own_way = rise[a:b + 1], as_ground[a:b + 1].all()
             up.append(top if own_way and r.max() > 0.0 else r.max())
             down.append(-top if own_way and r.min() < 0.0 else r.min())
-        sided(most, np.r_[own[0][on], own[2]], np.array(down), np.array(up))
+        sided(most, np.r_[_grade_limit(off_land)[on], np.asarray(c["glim"], np.float64)[np.searchsorted(s, mid, "right") - 1]], np.array(down), np.array(up))
         g.append(np.ones(len(at)))
         ds = np.r_[np.diff(s), 0.0]
         seg = ds[np.clip(np.searchsorted(s, mid, "right") - 1, 0, len(s) - 1)]
@@ -977,10 +975,12 @@ def program(problem):
     of = piece[pid]
     unit = np.array([float(np.median(per_m[cost & (of == g)])) if (cost & (of == g)).any() else 1.0
                      for g in range(int(piece.max(initial=0)) + 1)])[piece]              # (per chain)
-    wc = np.asarray(Z.T @ w).ravel() + TIE_FREE * np.asarray(Z.T @ (sl * ~cost * unit[pid])).ravel()
-    # (leaning costs the earth it moves: half its half width, m of height a unit of cross slope)
+    free = sl * ~cost * unit[pid]
+    wc = np.asarray(Z.T @ (w + TIE_FREE * free)).ravel()
+    # (leaning costs the earth it moves: half its half width, m of height a unit of cross slope; where it moves none, a
+    # little: priced nothing, Tamar's link leaned 2 % one way or the other as another road changed, #957)
     lane = np.concatenate([np.asarray(c.get("lane", np.zeros(len(c["s"]))), np.float64) for c in chains])
-    wc += np.asarray(E.T @ (w * lane / 2.0)).ravel()
+    wc += np.asarray(E.T @ ((w + LEAN_FREE * free) * lane / 2.0)).ravel()
     tau, ref = (np.concatenate([np.r_[np.asarray(c[k], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
                 for k in ("tau", "ref"))
     mw = np.flatnonzero(wc > 0)
@@ -991,8 +991,7 @@ def program(problem):
         if bp_at else sp.csr_matrix((0, N))
     K = Dd.shape[0]
     span = np.concatenate([(np.r_[u[1:], u[-1]] - np.r_[u[0], u[:-1]]) / 2.0 for _p, u in bp_at]) if bp_at else np.zeros(0)
-    wm = [per_m[off[p]:off[p + 1]] for p in range(len(chains))]
-    portals = _portals(chains, wm)
+    portals = _portals(chains)
     kp = len(portals)
     Zp = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), N) for p, s, _h in portals],
                    format="csr") if kp else sp.csr_matrix((0, N))
