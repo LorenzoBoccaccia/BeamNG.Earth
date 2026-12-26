@@ -13,7 +13,9 @@ between its samples j and j + 1 at t of the way, d m to b's left of it, the angl
 - edges [(e, k, t, d)]: the two are one surface as far across a as their painted carriageways overlap (edges, solve._edge_rows): the
   point e m to a's left is d m to the left of b's line, at t of the way from b's sample j + k to the next. b's own curve went on
   bending under the carriageway that lay flat over it: Porte Maillot's ramp fell 0.3 m within the 11 m half width of the primary
-  it ends in, a ledge of 0.12 m along the primary's edge (#959).
+  it ends in, a ledge of 0.12 m along the primary's edge (#959). Roads on the ground alone, that meet across each other: where a
+  runs along b (problem.parallels) or goes on into it from their join (_goes_on), its pavement lies along b's line and not over
+  its bends.
 
 Inside a corner tighter than its own lanes a road is over itself: a point there is as near to the one leg as to the other. The
 two are at one height at the inside edge of its lanes (corners; solve._corner_rows): a car's inside wheel climbed 0.11 to
@@ -122,10 +124,13 @@ def edges(xa, i, wa, xb, sb, j, t, d, wb):
     """The "edges" of the module's docstring: of the line xa at its sample i, wa m wide either side, on the line xb (its stations sb),
     wb m either side, where the foot of i is d m to its left, at t between its samples j and j + 1. None between those two: b's
     heights are read at its samples."""
+    from .problem import MERGE_DEG
     if len(xa) < 2 or len(xb) < 2:
         return ()
     u, v = _unit(xa, i - 1, i + 1), _unit(xb, j, j + 1)
     n, cos = np.array([-u[1], u[0]]), float(u @ v)
+    if abs(cos) > np.cos(np.radians(MERGE_DEG)):
+        return ()
     lo, hi = -wa, wa
     if abs(cos) > 1e-9:
         lo, hi = max(lo, min((-wb - d) / cos, (wb - d) / cos)), min(hi, max((-wb - d) / cos, (wb - d) / cos))
@@ -144,6 +149,25 @@ def edges(xa, i, wa, xb, sb, j, t, d, wb):
             w = _unit(xb, k, k + 1)
             out.append((float(e), k - j, r, float((xa[i] + e * n - xb[k] - r * (xb[k + 1] - xb[k])) @ np.array([-w[1], w[0]]))))
     return tuple(out)
+
+
+def _goes_on(samples, at, pa):
+    """Path pa's samples in at ({sample: (the road whose surface it is on, j, t)}) on a road it goes on into at a join of the two
+    (within problem.MERGE_DEG of its direction there, as the solve ties their grades), each run of them from the join on."""
+    from .problem import MERGE_DEG, tangent
+    out, least = set(), np.cos(np.radians(MERGE_DEG))
+    for x in samples.joins:
+        for p, i, q, j in (x, (x[2], x[3], x[0], x[1])):
+            n, m = (int(samples.off[r + 1] - samples.off[r]) for r in (p, q))
+            i, j = i % n, j % m
+            if p != pa or i not in (0, n - 1) or i not in at or at[i][0] != q or \
+                    abs(float(np.dot(tangent(samples, p, i), tangent(samples, q, j)))) < least:
+                continue
+            step = 1 if i == 0 else -1
+            while i in at and at[i][0] == q:
+                out.add(i)
+                i += step
+    return out
 
 
 def lay(network, samples, chains, held):
@@ -201,6 +225,7 @@ def lay(network, samples, chains, held):
                 if 0 <= q < n:
                     must.update(q + step * m for m in range(1, FREE_KNOTS + 1) if i < q + step * m < k)
         chains[pa]["must"] = np.union1d(np.asarray(chains[pa]["s"], np.float64)[sorted(must)], chains[pa]["must"])
+        along = _goes_on(samples, at, pa)
         for i in own:
             pb, j, t = at[i]
             xb = samples.xy[samples.of(pb)]
@@ -210,7 +235,9 @@ def lay(network, samples, chains, held):
             level = pb in joined.get((pa, i), ()) and abs(d) < 0.01       # (the map's own join holds the two at one height)
             a, b = (int(samples.member[int(samples.off[p]) + k]) for p, k in ((pa, i), (pb, j)))
             sb = np.asarray(chains[pb]["s"], np.float64)
-            over = edges(xa, i, paint[a], xb, sb, j, float(t), d, paint[b]) if road[a] and road[b] else ()
+            over = edges(xa, i, paint[a], xb, sb, j, float(t), d, paint[b]) if road[a] and road[b] and i not in along else ()
+            earth = road[samples.member[samples.of(pb)]]
+            over = tuple(e for e in over if earth[[j + e[1], j + e[1] + 1]].all())
             # (where the pavement over it ends b's own curve goes on)
             chains[pb]["must"] = np.union1d(chains[pb]["must"], sb[[j + k + int(r > 0.5) for _e, k, r, _d in over]])
             out.append((pa, i, pb, j, "on", d, float(t), (float(u @ v), float(u[0] * v[1] - u[1] * v[0])), not level,
