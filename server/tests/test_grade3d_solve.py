@@ -635,7 +635,7 @@ def test_a_tunnel_long_under_the_street_it_joins_is_under_it_from_where_its_own_
         elif x < need / g - 8.0:
             assert lay.upper is None and lay.why in ("merge", "joined"), (x, lay.why)
     assert _z(net, sm, sol, "street", x=-150.0) - _z(net, sm, sol, "ramp", x=-150.0) >= need - 1e-5
-    _held(got)
+    _held(got, sol)
 
 
 def test_a_link_deck_leaving_the_street_it_runs_along_climbs_onto_its_grade_on_its_drive_curve():
