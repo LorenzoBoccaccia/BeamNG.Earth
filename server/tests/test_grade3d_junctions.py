@@ -531,6 +531,21 @@ def test_a_road_that_ends_at_a_junction_with_no_answer_says_what_contradicts_the
     assert "clearance" in at and ends and all(at in why for why in ends), js.failed
 
 
+def test_a_road_leaving_another_on_its_bridge_s_approach_is_one_surface_with_it_while_their_pavements_overlap():
+    # (#959, the M1's 50650fc2 off 26d463d8: apart for the ground there, which neither is on, a ledge of 0.39 m between them)
+    ms = [_m("up", _line(-400, 0, -20, 0))._replace(paint=7.0), _m("deck", _line(-20, 0, 20, 0), "deck", level=1.0),
+          _m("down", _line(20, 0, 400, 0)), _m("low", _line(0, -300, 0, 300)), _m("off", _line(-50, 0, -5, -142))._replace(paint=7.0)]
+    net, sm, pr, js, z = _solve(ms, lambda xy: np.full(len(xy), 10.0))
+    up, off = sm.of(_path(net, "up")), sm.of(_path(net, "off"))
+    i = np.flatnonzero((sm.xy[off][:, 1] < -5.0) & (sm.xy[off][:, 1] > -8.0))
+    assert len(i)
+    x, y = sm.xy[off][i].T
+    of_up = np.interp(x, sm.xy[up][:, 0], z[up]) + y * np.interp(x, sm.xy[up][:, 0], js.lean[up])
+    assert np.abs(z[off][i] - of_up).max() < 0.03, (z[off][i], of_up)
+    low = sm.of(_path(net, "low"))
+    assert np.abs(z[low] - 10.0).max() < 0.2 and np.abs(z[off][-10:] - 10.0).max() < 0.1       # (each at its ground past it, AGENTS.md 3)
+
+
 def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     # (Tamar, Silistra, Vienna's Kennedybruecke: an inside wheel climbed 0.11 to 0.18 m from the one leg to the other in a metre)
     line = np.concatenate([_line(-300, 0, 0, 0)[:-1], _line(0, 0, 0, 300)])
