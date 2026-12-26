@@ -643,17 +643,25 @@ def _profile(chains, joined, off, coff, N, Z):
 
 
 def _law_rows(chains, coff, N, bp_at, Dd, span):
-    """The rows of the laws that may give way (the user, 2026-12-23, #555), |row x controls| <= lim + excess, the excess
-    in g: {M csr (k, N), lim (k,), g (k,): the g a unit of the row is, m (k,): the metres of road it stands for, times how
-    its speed weighs a grade, group [("grade" | "curve" | "drive", path)], at (k,): its station on the path}.
+    """The rows of the laws that may give way (the user, 2026-12-23, #555), lo - excess <= row x controls <= hi + excess, the
+    excess in g: {M csr (k, N), lim (k,) the larger of |lo| and hi, lo (k,), hi (k,): the class's own limit either way, and its
+    terrain's the way its terrain goes alone (AGENTS.md 3), a grade no steeper than its ground is there: tau rings where its
+    pieces are short, and read off tau alone a busway at Vienna's Kennedybruecke climbed at 19 % over flat ground,
+    g (k,): the g a unit of the row is, m (k,): the metres of road it stands for, times how its speed weighs a grade,
+    group [("grade" | "curve" | "drive", path)], at (k,): its station on the path}.
     - z'' at each breakpoint, by its vertical curve law and by its drive law, a row each: v^2 |z''| / g, v the speed the
       law is read at. The curve law's is the road's own there (the chain's "v", laws.driven), so a fast road resists by
       itself; the drive law's is the speed it is written at, its class's (laws.drive_radius);
     - the grade's coefficients and the segments of _grade_span: the grade is the g along the road, times (v / REF)^2."""
     from . import laws as _laws
-    M, lim, g, m, group, where = [], [], [], [], [], []
+    M, lim, lows, highs, g, m, group, where = [], [], [], [], [], [], [], []
+
+    def sided(most, own, down, up):         # (most: with the terrain's, own: the class's; down, up: the terrain's least and most)
+        lim.append(most)
+        lows.append(-np.clip(-down, np.minimum(own, most), most))
+        highs.append(np.clip(up, np.minimum(own, most), most))
     for p, c in enumerate(chains):
-        curve = c["curve"]
+        curve, off_land = c["curve"], {**c, "land": np.zeros(len(c["s"]), bool)}
         D, den = _curves.grade_rows(curve)
         if not D.shape[0]:
             continue
@@ -663,9 +671,14 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
         at = np.r_[(u[1:curve.n_control] + u[4:curve.n_control + 3])[on] / 2.0, mid]
         R = sp.vstack([D[on], _curves.basis(curve, mid, 1)], format="csr") if len(mid) else D[on]
         M.append(_shift(R, int(coff[p]), N))
-        lim.append(np.r_[glim[on], glm])
-        g.append(np.ones(len(at)))
+        own = _grade_span(off_land)
         s = np.asarray(c["s"], np.float64)
+        rise = np.diff(np.asarray(c["t"], np.float64)) / np.maximum(np.diff(s), 1e-9)      # (its ground's grade, one a segment)
+        first = np.clip(np.searchsorted(s, np.r_[u[1:curve.n_control][on], mid] + 1e-9, "right") - 1, 0, len(rise) - 1)
+        last = np.clip(np.searchsorted(s, np.r_[u[4:curve.n_control + 3][on], mid] - 1e-9, "left") - 1, first, len(rise) - 1)
+        sided(np.r_[glim[on], glm], np.r_[own[0][on], own[2]], np.array([rise[a:b + 1].min() for a, b in zip(first, last)]),
+              np.array([rise[a:b + 1].max() for a, b in zip(first, last)]))
+        g.append(np.ones(len(at)))
         ds = np.r_[np.diff(s), 0.0]
         seg = ds[np.clip(np.searchsorted(s, mid, "right") - 1, 0, len(s) - 1)]
         m.append(np.r_[den[on] / 3.0, seg] * (_speed(c, at) * 3.6 / _laws.REF_KMH) ** 2)
@@ -676,7 +689,8 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
         c = chains[p]
         rows = np.arange(k0, k0 + len(u))
         k0 += len(u)
-        b = _bounds(c, u)
+        b, own = _bounds(c, u), _bounds({**c, "land": np.zeros(len(c["s"]), bool)}, u)["curve"]
+        bend = np.asarray(_curves.basis(c["curve"], u, 2) @ np.asarray(c["tau"], np.float64)).ravel()
         cv, dr = np.where(b["curve"] > 0, b["curve"], np.inf), np.where(b["drive"] > 0, b["drive"], np.inf)
         # (the drive law's radius is V^2 / (DRIVE_LIFT_G g), V its class's speed: V^2 / g is DRIVE_LIFT_G times it)
         for law, least, per in (("curve", cv, _speed(c, u) ** 2 / _laws.DRIVE_G),
@@ -684,15 +698,16 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
             on = np.flatnonzero(np.isfinite(least))
             if len(on):
                 M.append(Dd[rows[on]])
-                lim.append(least[on])
+                sided(least[on], own[on] if law == "curve" else least[on], bend[on], bend[on])
                 g.append(per[on])
                 m.append(span[rows[on]])
                 where.append(np.asarray(u, np.float64)[on])
                 group += [(law, p)] * len(on)
     if not M:
-        return dict(M=sp.csr_matrix((0, N)), lim=np.zeros(0), g=np.zeros(0), m=np.zeros(0), group=[], at=np.zeros(0))
-    return dict(M=sp.vstack(M, format="csr"), lim=np.concatenate(lim), g=np.concatenate(g), m=np.concatenate(m), group=group,
-                at=np.concatenate(where))
+        return dict(M=sp.csr_matrix((0, N)), lim=np.zeros(0), lo=np.zeros(0), hi=np.zeros(0), g=np.zeros(0),
+                    m=np.zeros(0), group=[], at=np.zeros(0))
+    return dict(M=sp.vstack(M, format="csr"), lim=np.concatenate(lim), lo=np.concatenate(lows), hi=np.concatenate(highs),
+                g=np.concatenate(g), m=np.concatenate(m), group=group, at=np.concatenate(where))
 
 
 def _tie_rows(couplings, off, ab, Z, chains, sl):
@@ -1016,10 +1031,10 @@ def program(problem):
         fin = np.flatnonzero(np.isfinite(lo))
         if len(fin):
             rows.add(-Zc[off[p] + fin], -lo[fin], ("floor", p))
-    if kl:      # (|row| <= lim + its excess: E1 + E2 above, F1 + F2 below, each in g)
+    if kl:      # (lo <= row <= hi, but for its excess: E1 + E2 above, F1 + F2 below, each in g)
         inv = sp.diags(1.0 / laws["g"])
-        rows.two(sp.hstack([laws["M"], sp.csr_matrix((kl, base - N)), -inv, -inv, inv, inv, sp.csr_matrix((kl, 2 * kq + 2 * ka))],
-                           format="csr"), laws["lim"], laws["group"])
+        rows.between(sp.hstack([laws["M"], sp.csr_matrix((kl, base - N)), -inv, -inv, inv, inv, sp.csr_matrix((kl, 2 * kq + 2 * ka))],
+                           format="csr"), laws["lo"], laws["hi"], laws["group"])
     if kq:      # (|z_a - z_b| <= the tie's limit + its excess: one above, one below, in m)
         rows.between(sp.hstack([ties["M"], sp.csr_matrix((kq, base - N + 4 * kl)), -sp.identity(kq), sp.identity(kq), sp.csr_matrix((kq, 2 * ka))],
                            format="csr"), ties["lo"], ties["hi"], [why[k] if k >= 0 else ("ease", -1 - k) for k in ties["k"]])

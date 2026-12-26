@@ -295,6 +295,23 @@ def test_a_short_stricter_grade_stretch_is_held_at_its_midpoint_not_across_its_c
     assert abs(float(sol.z[1:1 + len(s)][-1]) - 22.0) < 1e-4
 
 
+def test_a_road_on_its_terrain_is_past_its_class_s_grade_the_way_the_ground_goes_alone():
+    # (Vienna, Kennedybruecke's busway: tau rang where its pieces are short, 38 % at a place whose ground is flat, and the
+    # limit read off it let the road climb at 19 % there. Here the ground is flat, then falls at 20 %; its class has 10 %)
+    from grade3d import curves
+    s = np.arange(0.0, 121.0, 4.0)
+    road = _chain(10.0 - 0.2 * np.maximum(s - 60.0, 0.0), np.stack([s, np.zeros_like(s)], axis=1), 0.0, 0.10, 1.0)
+    road["curve"] = curve = curves.Curve([0.0, 40.0, 80.0, 120.0])
+    road["land"] = np.ones(len(s), bool)
+    ringing = curves.fit(curve, s, road["t"]) + np.where(np.arange(curve.n_control) == 1, 6.0, 0.0)
+    road["tau"] = road["ref"] = ringing
+    rows = solve.program(problem.Problem([road], [], [], ["the road"])).lay["laws"]
+    on = np.array([law == "grade" for law, _p in rows["group"]])
+    assert rows["lim"][on].max() > 0.3                                   # (what tau alone would allow)
+    assert np.allclose(rows["hi"][on], 0.10)                             # (it climbs nowhere: its class's)
+    assert np.isclose(rows["lo"][on].min(), -0.20) and (rows["lo"][on] <= -0.10 + 1e-12).all()
+
+
 def test_a_problem_with_an_answer_has_no_conflict():
     _net, _sm, _lw, pr = _pose(_grid_with_bridges())
     assert solve.conflict(pr) == []
