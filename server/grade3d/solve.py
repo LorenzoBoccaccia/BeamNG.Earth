@@ -438,9 +438,9 @@ def _grade_span(c):
     """(lim, mid, glm): the grade law as the program and the measure apply it.
     lim (n_control - 1,): the bound of each control coefficient of the grade (curves.grade_rows: d_k is the grade's
     coefficient on [u_{k+1}, u_{k+4}] of the full knot vector u): the loosest of the segment limits its span covers (a
-    span of one law is that law). Where every sample of its span is on land (laws), no stricter than the coefficient of
+    span of one law is that law). Where its span is on land anywhere (laws), no stricter than the coefficient of
     tau, the road's own terrain curve: tau always holds its limit, so a road on its ground never has to leave it.
-    mid, glm (k,): one exact row per segment stricter than the loosest limit of a coefficient whose span mixes laws: its
+    mid, glm (k,): one exact row per segment stricter than the bound of a coefficient whose span mixes laws, or land and not: its
     midpoint and its own limit there (on land, no stricter than tau's own grade there). A span's single minimum spread
     a short stricter stretch over the whole span: a car park ramp's 5 m landing at 5 % held the ramp's first 16 m to
     5 % (#867)."""
@@ -456,22 +456,21 @@ def _grade_span(c):
     gg = np.where(g > 0, g, np.inf)
     lo_sp = np.array([gg[a:max(a, b) + 1].min() for a, b in zip(i0.tolist(), i1.tolist())])
     hi_sp = np.array([gg[a:max(a, b) + 1].max() for a, b in zip(i0.tolist(), i1.tolist())])
-    mixed = hi_sp > lo_sp
-    out = np.where(mixed, hi_sp, lo_sp)
-    segs = sorted({j for k in np.flatnonzero(mixed).tolist() for j in range(i0[k], max(i0[k], i1[k]) + 1)
-                   if gg[j] < hi_sp[k]})
-    mid = ((s[segs] + s[np.minimum(np.asarray(segs, np.int64) + 1, len(s) - 1)]) / 2.0) if segs else np.zeros(0)
-    glm = gg[segs] if segs else np.zeros(0)
+    out = hi_sp.copy()
     land = np.asarray(c.get("land", np.zeros(len(s), bool)), bool)
     if land.any():
-        D, _den = _curves.grade_rows(curve)
-        own = np.abs(np.asarray(D @ np.asarray(c["tau"], np.float64)).ravel())
-        run = np.r_[0, np.cumsum(~land)]
-        whole = run[i1 + 2] - run[i0] == 0          # (segments i0 .. i1: samples i0 .. i1 + 1)
-        out = np.where(whole & np.isfinite(out), np.maximum(out, own), out)
-        if segs:
-            ownm = np.abs(np.asarray(_curves.basis(curve, mid, 1) @ np.asarray(c["tau"], np.float64)).ravel())
-            glm = np.where(_land(c, mid), np.maximum(glm, ownm), glm)
+        # (a coefficient is no stricter than tau's own wherever its span is on land: held to the class's over all of it, a street
+        # past the tunnels it crosses climbed its 10 % hill at 8 % for 100 m on, 1.3 m over its ground at Goeschenen, #957)
+        own = np.abs(np.asarray(_curves.grade_rows(curve)[0] @ np.asarray(c["tau"], np.float64)).ravel())
+        on = np.r_[0, np.cumsum(land[:-1] & land[1:])]
+        out = np.where((on[np.maximum(i0, i1) + 1] > on[i0]) & np.isfinite(out), np.maximum(out, own), out)
+    segs = sorted({j for k in np.flatnonzero(out > lo_sp).tolist() for j in range(i0[k], max(i0[k], i1[k]) + 1)
+                   if gg[j] < out[k] and (gg[j] < hi_sp[k] or not (land[j] and land[j + 1]))})
+    mid = ((s[segs] + s[np.minimum(np.asarray(segs, np.int64) + 1, len(s) - 1)]) / 2.0) if segs else np.zeros(0)
+    glm = gg[segs] if segs else np.zeros(0)
+    if land.any() and segs:
+        ownm = np.abs(np.asarray(_curves.basis(curve, mid, 1) @ np.asarray(c["tau"], np.float64)).ravel())
+        glm = np.where(_land(c, mid), np.maximum(glm, ownm), glm)
     return out, mid, glm
 
 
@@ -671,12 +670,11 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
         at = np.r_[(u[1:curve.n_control] + u[4:curve.n_control + 3])[on] / 2.0, mid]
         R = sp.vstack([D[on], _curves.basis(curve, mid, 1)], format="csr") if len(mid) else D[on]
         M.append(_shift(R, int(coff[p]), N))
-        own = _grade_span(off_land)
         s = np.asarray(c["s"], np.float64)
         rise = np.diff(np.asarray(c["t"], np.float64)) / np.maximum(np.diff(s), 1e-9)      # (its ground's grade, one a segment)
         first = np.clip(np.searchsorted(s, np.r_[u[1:curve.n_control][on], mid] + 1e-9, "right") - 1, 0, len(rise) - 1)
         last = np.clip(np.searchsorted(s, np.r_[u[4:curve.n_control + 3][on], mid] - 1e-9, "left") - 1, first, len(rise) - 1)
-        sided(np.r_[glim[on], glm], np.r_[own[0][on], own[2]], np.array([rise[a:b + 1].min() for a, b in zip(first, last)]),
+        sided(np.r_[glim[on], glm], np.r_[_grade_limit(off_land)[on], np.asarray(c["glim"], np.float64)[np.searchsorted(s, mid, "right") - 1]], np.array([rise[a:b + 1].min() for a, b in zip(first, last)]),
               np.array([rise[a:b + 1].max() for a, b in zip(first, last)]))
         g.append(np.ones(len(at)))
         ds = np.r_[np.diff(s), 0.0]

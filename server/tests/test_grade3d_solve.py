@@ -312,6 +312,25 @@ def test_a_road_on_its_terrain_is_past_its_class_s_grade_the_way_the_ground_goes
     assert np.isclose(rows["lo"][on].min(), -0.20) and (rows["lo"][on] <= -0.10 + 1e-12).all()
 
 
+def test_a_street_past_the_tunnel_it_crosses_goes_as_its_ground_however_long_its_curve_s_pieces():
+    # (Goeschenen's 28da6d74, #957: an 11 % hill, its first 43 m over the Gotthard's tunnels and held to 8 % there. The curve's
+    # pieces reach past that, and it climbed at 8 % for 100 m more, 1.3 m over its ground)
+    from grade3d import curves
+    s = np.arange(0.0, 241.0, 4.0)
+    road = _chain(10.0 + 0.11 * s, np.stack([s, np.zeros_like(s)], axis=1), 0.0, 0.08, 1.0)
+    road["curve"] = curve = curves.Curve(np.arange(0.0, 241.0, 40.0))
+    road["land"] = s > 40.0
+    road["tau"] = road["ref"] = curves.fit(curve, s, road["t"])
+    lim, mid, glm = solve._grade_span(road)
+    assert np.isclose(lim[0], 0.08) and np.allclose(lim[-3:], 0.11)
+    assert (mid < 44.0).all() and np.allclose(glm, 0.08)                 # (each segment off its land: its class's)
+    pr = problem.Problem([road], [], [], ["the street"])
+    sol = solve.solve(pr)
+    assert solve.measure(pr, sol)["grade_excess_max"] < 1e-6 and not sol.diagnostics["past"]
+    grade = np.diff(sol.z) / np.diff(s)
+    assert grade[s[1:] <= 40.0].max() < 0.08 + 2e-3 and np.allclose(grade[s[:-1] > 90.0], 0.11, atol=2e-3), grade
+
+
 def test_a_problem_with_an_answer_has_no_conflict():
     _net, _sm, _lw, pr = _pose(_grid_with_bridges())
     assert solve.conflict(pr) == []
