@@ -541,6 +541,39 @@ def test_a_tunnel_into_a_hill_or_in_a_cutting_the_heightmap_shows_keeps_its_entr
         assert np.allclose(sol.z, _alone_in_a_tunnel(elev, under=False)[2].z, atol=0.02)
 
 
+def test_a_tunnel_begins_at_its_roads_ground_where_a_viaduct_s_approach_costs_nothing():
+    # (Popoli's two motorway tunnels, #957: 20 m of road between the viaduct over the valley's roads and the mouth, all of it within
+    # the viaduct's reach and free, so no entrance was held there: they began 3.8 m under their road's ground)
+    ms = [_m("w", _line(-700, 0, -200, 0, 51)), _m("deck", _line(-200, 0, -20, 0, 19), "deck", level=1.0),
+          _m("approach", _line(-20, 0, 0, 0, 3)), _m("tube", _line(0, 0, 300, 0, 31), "tunnel", level=-1.0),
+          _m("e", _line(300, 0, 700, 0, 41)), _m("street", _line(-100, -300, -100, 300, 61), cls="residential")]
+
+    def elev(xy):
+        x = xy[:, 0]
+        return np.where((x > 12.0) & (x < 288.0), 50.0, np.interp(x, [-200.0, -190.0, -30.0, -20.0, 298.0, 320.0], [10.0, 0.0, 0.0, 14.0, 14.0, 4.0]))
+    net, sm, lw, _pr, sol, _got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    p = net.at[[str(m.key) for m in net.members].index("approach")][0]
+    k = np.flatnonzero(np.abs(sm.xy[sm.of(p)][:, 0] + 10.0) < 9.0)
+    assert (lw.w[sm.of(p)][k] == 0).all()                       # (its earthwork costs nothing)
+    assert abs(_z(net, sm, sol, "tube", x=0.0) - 14.0) < 0.1
+
+
+def test_a_road_whose_leaning_moves_no_earth_stands_level_across():
+    # (Tamar's link on its bridge's approach, #957: its cross slope there cost nothing and was 2 % one way or the other)
+    ms = [_m("w", _line(-300, 0, -40, 0, 27)), _m("deck", _line(-40, 0, 40, 0, 9), "deck", level=1.0), _m("e", _line(40, 0, 300, 0, 27)),
+          _m("under", _line(0, -300, 0, 300, 61)), _m("side", _line(60, 0, 300, 120, 25))]
+    _net, _sm, _lw, pr = _pose(ms)
+    lp = solve.program(pr)
+    col = np.unique(lp.lay["E"].tocoo().col)
+    cost = np.asarray(lp.cost)
+    A = lp.A.tocsc()
+    assert len(col)
+    for c in col.tolist():                                       # (each cross slope's own off-level columns cost something)
+        rows = A[:, [c]].tocoo().row
+        ref = [r for r in rows.tolist() if lp.groups[r] is None and (A.getrow(r) if hasattr(A, "getrow") else A[[r]]).nnz == 3]
+        assert any(cost[A[[r]].tocoo().col].max() > 0 for r in ref), c
+
 def _viaduct(ms, elev):
     """(net, sm, pr, sol, got) of a solved network whose laws and joins hold."""
     net, sm, _lw, pr, sol, got = _run(ms, elev)

@@ -453,24 +453,24 @@ def _grade_span(c):
     s = np.asarray(c["s"], np.float64)
     i0 = np.clip(np.searchsorted(s, u[1:nc], "right") - 1, 0, len(g) - 1)
     i1 = np.clip(np.searchsorted(s, u[4:nc + 3], "left") - 1, 0, len(g) - 1)
-    gg = np.where(g > 0, g, np.inf)
-    lo_sp = np.array([gg[a:max(a, b) + 1].min() for a, b in zip(i0.tolist(), i1.tolist())])
-    hi_sp = np.array([gg[a:max(a, b) + 1].max() for a, b in zip(i0.tolist(), i1.tolist())])
-    out = hi_sp.copy()
-    land = np.asarray(c.get("land", np.zeros(len(s), bool)), bool)
+    cls = np.where(g > 0, g, np.inf)
+    gg, land = cls, np.asarray(c.get("land", np.zeros(len(s), bool)), bool)
+    land = land[:-1] & land[1:]
+    if land.any():                      # (a segment's own limit: on land its terrain's, where that is steeper)
+        tau = np.asarray(c["tau"], np.float64)
+        gg = np.where(land, np.maximum(cls, np.abs(np.asarray(_curves.basis(curve, (s[:-1] + s[1:]) / 2.0, 1) @ tau).ravel())), cls)
+    spans = [slice(a, max(a, b) + 1) for a, b in zip(i0.tolist(), i1.tolist())]
+    # (the loosest, a stretch on land's too: held to its class's over all of a piece that begins stacked, a street past the
+    # tunnels it crosses climbed its 11 % hill at 8 % for 100 m on, 1.3 m over its ground at Goeschenen, #957)
+    out = np.array([gg[k].max() for k in spans])
     if land.any():
-        # (a coefficient is no stricter than tau's own wherever its span is on land: held to the class's over all of it, a street
-        # past the tunnels it crosses climbed its 10 % hill at 8 % for 100 m on, 1.3 m over its ground at Goeschenen, #957)
-        own = np.abs(np.asarray(_curves.grade_rows(curve)[0] @ np.asarray(c["tau"], np.float64)).ravel())
-        on = np.r_[0, np.cumsum(land[:-1] & land[1:])]
-        out = np.where((on[np.maximum(i0, i1) + 1] > on[i0]) & np.isfinite(out), np.maximum(out, own), out)
-    segs = sorted({j for k in np.flatnonzero(out > lo_sp).tolist() for j in range(i0[k], max(i0[k], i1[k]) + 1)
-                   if gg[j] < out[k] and (gg[j] < hi_sp[k] or not (land[j] and land[j + 1]))})
-    mid = ((s[segs] + s[np.minimum(np.asarray(segs, np.int64) + 1, len(s) - 1)]) / 2.0) if segs else np.zeros(0)
-    glm = gg[segs] if segs else np.zeros(0)
-    if land.any() and segs:
-        ownm = np.abs(np.asarray(_curves.basis(curve, mid, 1) @ np.asarray(c["tau"], np.float64)).ravel())
-        glm = np.where(_land(c, mid), np.maximum(glm, ownm), glm)
+        whole = np.array([land[k].all() for k in spans]) & np.isfinite(out)
+        out = np.where(whole, np.maximum(out, np.abs(np.asarray(_curves.grade_rows(curve)[0] @ tau).ravel())), out)
+    strict = np.zeros(len(g), bool)
+    for k, most in zip(spans, out):
+        strict[k] |= np.where(land[k], cls[k] < cls[k].max(), cls[k] < most)
+    segs = np.flatnonzero(strict)
+    mid, glm = (s[segs] + s[segs + 1]) / 2.0, gg[segs]
     return out, mid, glm
 
 
@@ -556,9 +556,10 @@ def _lifts(chains, couplings, ab, at_tau, off):
     return out
 
 
-def _portals(chains, wm):
+def _portals(chains):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
-    on the ground whose earthwork costs something: the station of the member boundary between the two samples, the
+    on the ground, one whose own earthwork costs nothing too (a bridge's approach, laws.yields: Popoli's two motorway tunnels past
+    their viaduct began 3.8 m under their road's ground, #957): the station of the member boundary between the two samples, the
     approach's terrain at its sample; and each end of a tunnel joined to nothing (chain "mouths"), at the ground there."""
     out = []
     for p, c in enumerate(chains):
@@ -567,9 +568,6 @@ def _portals(chains, wm):
         for i in np.flatnonzero(tube[:-1] != tube[1:]).tolist():
             a, b = (i, i + 1) if not tube[i] else (i + 1, i)           # (the approach's sample, the tube's)
             if not on[a]:
-                continue
-            near = wm[p][max(0, a - 5):a + 6]
-            if not (near > 0).any():
                 continue
             st = np.asarray(c["starts"], np.float64)
             at = st[(st > min(s[a], s[b]) - 1e-9) & (st <= max(s[a], s[b]) + 1e-9)]
@@ -938,10 +936,12 @@ def program(problem):
     of = piece[pid]
     unit = np.array([float(np.median(per_m[cost & (of == g)])) if (cost & (of == g)).any() else 1.0
                      for g in range(int(piece.max(initial=0)) + 1)])[piece]              # (per chain)
-    wc = np.asarray(Z.T @ w).ravel() + TIE_FREE * np.asarray(Z.T @ (sl * ~cost * unit[pid])).ravel()
-    # (leaning costs the earth it moves: half its half width, m of height a unit of cross slope)
+    price = w + TIE_FREE * sl * ~cost * unit[pid]
+    wc = np.asarray(Z.T @ price).ravel()
+    # (leaning costs the earth it moves: half its half width, m of height a unit of cross slope; where it moves none, as its height
+    # does: priced nothing, Tamar's link leaned 2 % one way or the other as another road changed, #957)
     lane = np.concatenate([np.asarray(c.get("lane", np.zeros(len(c["s"]))), np.float64) for c in chains])
-    wc += np.asarray(E.T @ (w * lane / 2.0)).ravel()
+    wc += np.asarray(E.T @ (price * lane / 2.0)).ravel()
     tau, ref = (np.concatenate([np.r_[np.asarray(c[k], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
                 for k in ("tau", "ref"))
     mw = np.flatnonzero(wc > 0)
@@ -952,8 +952,7 @@ def program(problem):
         if bp_at else sp.csr_matrix((0, N))
     K = Dd.shape[0]
     span = np.concatenate([(np.r_[u[1:], u[-1]] - np.r_[u[0], u[:-1]]) / 2.0 for _p, u in bp_at]) if bp_at else np.zeros(0)
-    wm = [per_m[off[p]:off[p + 1]] for p in range(len(chains))]
-    portals = _portals(chains, wm)
+    portals = _portals(chains)
     kp = len(portals)
     Zp = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), N) for p, s, _h in portals],
                    format="csr") if kp else sp.csr_matrix((0, N))
@@ -970,14 +969,14 @@ def program(problem):
     under = _under(chains, couplings)
     ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
     corner = _corner_rows(chains, off, coff, N, E, bank0, unit)
-    price = corner.pop("cost")
+    bent = corner.pop("cost")
     for name, more in corner.items():
         near[name] = near[name] + more
     if ease["M"] or near["M"]:
         ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"], np.zeros(len(near["M"]))],
                     m=np.r_[ties["m"], ease["m"], near["m"]], k=ties["k"] + ease["k"] + near["k"])
     kq = len(ties["lim"])
-    wq = np.r_[np.zeros(kq - len(price)), price]
+    wq = np.r_[np.zeros(kq - len(bent)), bent]
     own = ties["lim"][:kq - len(near["M"])]
     ties["lo"], ties["hi"] = np.r_[-own, near["lo"]], np.r_[own, near["hi"]]
     aims = [(p, *a) for p, c in enumerate(chains) for a in c.get("aim", ())]
