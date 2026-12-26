@@ -157,7 +157,7 @@ def _lean(parts, fid, xy):
     """lean_at, of the parts."""
     tan = _tangents(xy)
     out = _nearest(parts, "leans", fid, outputs.MODE["ground"], xy, tan, np.full((len(xy), 3), np.nan))
-    return out[:, 0] * np.sign((out[:, 1:] * tan).sum(1))
+    return out[:, 0] * np.sign((out[:, 1:] * tan).sum(1)) + 0.0         # (a level road's is 0, whichever way it ran: never -0)
 
 
 def shore(planner, net, sm, g):
@@ -458,10 +458,15 @@ class _Segments:
     """A part's piece of one feature and mode, indexed once (z_at): its segments a (m, 2), ab, za, zb (m,), each one's
     direction, and a tree of their midpoints. Searched within NEAR_M plus the longest half segment of their midpoints, a
     point meets only the segments that can lie within NEAR_M of it (a cell's every point against every segment of its road:
-    12.8 million distances for one cell at Compiègne, #206)."""
+    12.8 million distances for one cell at Compiègne, #206). Each is read from the end whose place comes first: a value between its
+    two is the same to the last bit whichever way the road's path ran (#791)."""
 
     def __init__(self, a, b, za, zb):
         from scipy.spatial import cKDTree
+        back = (a[:, 0] > b[:, 0]) | (a[:, 0] == b[:, 0]) & (a[:, 1] > b[:, 1])
+        a, b = np.where(back[:, None], b, a), np.where(back[:, None], a, b)
+        across = back if za.ndim == 1 else back[:, None]
+        za, zb = np.where(across, zb, za), np.where(across, za, zb)
         self.a, self.za, self.zb = a, za, zb
         self.ab = b - a
         self.L2 = np.maximum((self.ab * self.ab).sum(1), 1e-12)

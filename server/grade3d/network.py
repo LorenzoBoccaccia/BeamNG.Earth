@@ -32,7 +32,7 @@ def placed(x):
     same samples, to the last bit, however much of the map its path goes on over. Measured from the path's start in
     round-off, a breakpoint half way between two samples an even step apart fell on the one or the other with how much of the
     map was read: Perth's railway 779a461b, solved before or with its neighbour cell, 17 mm apart."""
-    return np.round(np.asarray(x, np.float64) / PLACE_M) * PLACE_M
+    return np.round(np.asarray(x, np.float64) / PLACE_M) * PLACE_M + 0.0        # (never -0)
 
 
 def family(kind):
@@ -75,8 +75,7 @@ class Network:
         p, k = self.at[i]
         path = self.paths[p]
         _i, forward = path.parts[k]
-        L = float(self.net.L[i])
-        return p, float(path.start[k] + placed(s if forward else L - s))
+        return p, float(path.start[k] + (placed(s) if forward else placed(self.net.L[i]) - placed(s)))
 
 
 def area(planner, lo, hi):

@@ -3,7 +3,8 @@
     lay(network, samples, chains, held) -> [coupling]     the joining roads' rows; each chain's cross slope unknowns set on it
 
 A sample of a road inside another's pavement is on that road's surface: a plane across the road that goes along its line,
-leaning by its cross slope (m per m toward its left). Each sample is on one road's surface at most, the first in the one order of the roads that meet there (order), so the roads round a node never contradict each other. A coupling
+leaning by its cross slope (m per m toward its left); at a sample of its line, across the direction from the one before to
+the next. Each sample is on one road's surface at most, the first in the one order of the roads that meet there (order), so the roads round a node never contradict each other. A coupling
 (path a, sample i, path b, sample j, "on", d, t, (cos, sin), height, tangent) says of a's sample i, with its foot on b's line
 between its samples j and j + 1 at t of the way, d m to b's left of it, the angle from a's direction to b's (cos, sin):
 - height: z_a = z_b + d x b's cross slope;
@@ -83,15 +84,24 @@ def _unit(xy, i, j):
 
 
 def _foot(xy, q):
-    """(j, t) of the point q's foot on the line xy; None past either end."""
+    """(j, t) of the point q's foot on the line xy, of two as near the one on the stretch whose place comes first; None past either
+    end."""
     a, ab = xy[:-1], np.diff(xy, axis=0)
     L2 = np.maximum((ab * ab).sum(1), 1e-12)
     t = ((q - a) * ab).sum(1) / L2
     tc = np.clip(t, 0.0, 1.0)
-    j = int(np.argmin(np.hypot(*(a + tc[:, None] * ab - q).T)))
+    d = np.hypot(*(a + tc[:, None] * ab - q).T)
+    near = np.flatnonzero(d <= d.min() + _network.PLACE_M)
+    j = min(near.tolist(), key=lambda j: (2.0 * a[j] + ab[j]).tolist())
     if (j == 0 and t[j] < 0.0) or (j == len(ab) - 1 and t[j] > 1.0):
         return None
-    return j, float(tc[j])
+    at = float(_network.placed(tc[j]))
+    return (j, at) if at < 1.0 else (j + 1, 0.0)        # (at a sample: that one, whichever way the line runs)
+
+
+def _way(xy, j, t):
+    """The direction of the line xy at its foot (j, t): its segment's, at a sample that from the one before to the next."""
+    return _unit(xy, j, j + 1) if t > 0 else _unit(xy, j - 1, j + 1)
 
 
 def corners(xy, s, lane, ground):
@@ -106,16 +116,16 @@ def corners(xy, s, lane, ground):
         d = float(np.sign(turn[i - 1]) * lane[i])
         u = np.arange(FOLD_STEP_M, min(3.0 * abs(d), s[i] - s[0], s[-1] - s[i]) + 1e-9, FOLD_STEP_M)
         legs = []
-        for at in (s[i] - u, s[i] + u):
-            k = np.clip(np.searchsorted(s, at, side="right") - 1, 0, len(way) - 1)
+        for at, side in ((s[i] - u, "right"), (s[i] + u, "left")):      # (at a sample: the segment nearer the corner)
+            k = np.clip(np.searchsorted(s, at, side=side) - 1, 0, len(way) - 1)
             legs.append((np.column_stack([np.interp(at, s, xy[:, 0]), np.interp(at, s, xy[:, 1])])
                          + d * np.column_stack([-way[k, 1], way[k, 0]]), way[k]))
         (a, wa), (b, wb) = legs
         past = np.flatnonzero(((b - a) * (wa + wb)).sum(1) >= 0.0)
         if len(past) and u[past[0]] >= FOLD_M:
-            found.append((float(u[past[0]]), float(s[i]), d))
+            found.append((float(u[past[0]]), xy[i].tolist(), float(s[i]), d))
     out = []
-    for u, at, d in sorted(found, key=lambda f: -f[0]):       # (the corners of one bend: the widest)
+    for u, _xy, at, d in sorted(found, key=lambda f: (-f[0], f[1])):       # (the corners of one bend: the widest)
         if all(at + u <= a or at - u >= b for a, b, _d in out):
             out.append((at - u, at + u, d))
     return sorted(out)
@@ -137,7 +147,7 @@ def _own_bank(network, samples, p, ground):
         b = _grading.bank(xy[k], spec, (k[0] > 0 and not on[0], k[-1] + 1 < len(xy) and not on[1]), (int(on[0]), int(on[1])))
         if b is not None:
             out[k] = b
-    return out
+    return _network.placed(out)
 
 
 def lay(network, samples, chains, held):
@@ -160,8 +170,8 @@ def lay(network, samples, chains, held):
         if rb > ra or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
             continue
         xa, xb = samples.xy[samples.of(pa)], samples.xy[samples.of(pb)]
-        cos = float(_unit(xa, ia - 1, ia + 1) @ _unit(xb, jb, jb + 1))
-        if d >= chains[pb]["lane"][jb] + chains[pa]["lane"][ia] * abs(cos):
+        cos = float(_unit(xa, ia - 1, ia + 1) @ _way(xb, jb, t))
+        if d >= chains[pb]["lane"][jb + (t > 0.5)] + chains[pa]["lane"][ia] * abs(cos):
             continue                        # (no part of a's width there is on b)
         got = on.setdefault(pa, {}).get(ia)
         if got is None or rb < rank[off[got[0]] + got[1]]:
@@ -202,9 +212,9 @@ def lay(network, samples, chains, held):
         for i in own:
             pb, j, t = at[i]
             xb = samples.xy[samples.of(pb)]
-            u, v = _unit(xa, i - 1, i + 1), _unit(xb, j, j + 1)
+            u, v = _unit(xa, i - 1, i + 1), _way(xb, j, t)
             foot = xb[j] + t * (xb[min(j + 1, len(xb) - 1)] - xb[j])
-            d = float((xa[i] - foot) @ np.array([-v[1], v[0]]))
+            d = float(_network.placed((xa[i] - foot) @ np.array([-v[1], v[0]])))
             level = pb in joined.get((pa, i), ()) and abs(d) < 0.01       # (the map's own join holds the two at one height)
             out.append((pa, i, pb, j, "on", d, float(t), (float(u @ v), float(u[0] * v[1] - u[1] * v[0])), not level,
                         i in tangent))
@@ -213,9 +223,11 @@ def lay(network, samples, chains, held):
 
 
 def _corner_knots(c):
-    """The samples of chain c nearest its corners' stations and between them: its curve has breakpoints of its own there."""
+    """The samples of chain c nearest its corners' stations and between them (of two as near, the one nearer the corner): its
+    curve has breakpoints of its own there."""
     s = np.asarray(c["s"], np.float64)
-    on = [np.abs(s - v).argmin() for a, b, _d in c["corners"] for v in (a, (a + b) / 2.0, b)]
+    on = [k for a, b, _d in c["corners"] for k in (len(s) - 1 - np.abs(s[::-1] - a).argmin(), np.abs(s - (a + b) / 2.0).argmin(),
+                                                   np.abs(s - b).argmin())]
     return s[np.unique(np.array(on, np.int64))]
 
 

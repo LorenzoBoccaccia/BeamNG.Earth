@@ -15,6 +15,7 @@ mapped decks taken out)."""
 import numpy as np
 
 import grading as _grading
+from .network import placed
 
 MEDIAN_M = 12.0
 SIGMA_M = 6.0
@@ -117,7 +118,8 @@ def smooth(samples, raw, off=None, median_m=MEDIAN_M, sigma_m=SIGMA_M):
     """Each path's raw ground, its running median over median_m, then a Gaussian of sigma_m (paths of fewer than 5
     samples as they are). off (N,) bool: the samples not on their ground (in a tunnel). A road's ground is smoothed with
     its own alone, straight on over them; within FACE_M of them it is no higher than that line from farther out (AGENTS.md
-    1: the approach's line, not the hillside the portal is cut into)."""
+    1: the approach's line, not the hillside the portal is cut into). Placed, as the samples are: a path is summed over as far as
+    it was read."""
     raw = np.asarray(raw, np.float64)
     out = raw.copy()
 
@@ -136,4 +138,4 @@ def smooth(samples, raw, off=None, median_m=MEDIAN_M, sigma_m=SIGMA_M):
                 if far.any():
                     z = np.where(on & ~far, np.minimum(z, np.interp(s, s[far], z[far])), z)
                 out[sl] = np.where(on, smoothed(np.interp(s, s[on], z[on]), h), out[sl])
-    return out
+    return placed(out)

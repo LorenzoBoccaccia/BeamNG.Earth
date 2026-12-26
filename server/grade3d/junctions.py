@@ -83,10 +83,19 @@ def _length(D, q0, q1, g, R):
     return (2.0 * g - q0 - q1) * R + (D - (g * g - (q0 * q0 + q1 * q1) / 2.0) * R) / g
 
 
-def _pieces(s, a, b):
+def _forward(xy, a, b):
+    """Whether a road's samples xy come in the order of their places round its a .. b: the one way it is read there, whichever
+    way its path runs."""
+    return xy[max(a - 1, 0)].tolist() <= xy[min(b + 1, len(xy) - 1)].tolist()
+
+
+def _pieces(s, a, b, forward):
     """The core a .. b of a road's samples at s, its ends breakpoints of the road's curve: to the road's end where that is
-    nearer than a piece, and a point or a piece long at least."""
+    nearer than a piece, and a point or a piece long at least, longer the way the road is read there (_forward) first."""
     last = len(s) - 1
+    if not forward:
+        a, b = _pieces(s[-1] - s[::-1], last - b, last - a, True)
+        return last - b, last - a
     a = 0 if s[a] < KNOT_M else a
     b = last if s[last] - s[b] < KNOT_M else b
     if 0.0 < s[b] - s[a] < KNOT_M:
@@ -195,11 +204,12 @@ class Junctions:
                 for a, b in runs:
                     seg = not firm[o + a:o + b + 1].any()       # (a street at its ground under a bridge or over a tunnel)
                     if not seg:
-                        a, b = _pieces(s, a, b)
+                        a, b = _pieces(s, a, b, _forward(self.sm.xy[self.sm.of(p)], a, b))
                     else:
                         a, b = 0 if s[a] < KNOT_M else a, last if s[last] - s[b] < KNOT_M else b
                         if a == b and last > 0:                 # (two samples at least: its end has a grade)
-                            a, b = (a, b + 1) if b < last else (a - 1, b)
+                            on = _forward(self.sm.xy[self.sm.of(p)], a, b)
+                            a, b = (a, b + 1) if b < last and (on or a == 0) else (a - 1, b)
                     if mine and not self._room(p, mine[-1][1], a, seg or mine[-1][2]):
                         mine[-1] = [mine[-1][0], max(b, mine[-1][1]), seg and mine[-1][2]]
                     else:
@@ -466,13 +476,16 @@ class Junctions:
                 chains.append(self._part(p, i0, i1, n, more, core=q, own=(u - i0, v - i0), left=(a is not None, b is not None),
                                          kept=(x, y), aim=aim))
         cps, why, z = [], [], np.where(np.isfinite(self.given), self.given, self.z)
+
+        def places(v):                      # ({junction: (chain, its sample)} of sample v)
+            q = where.get(int(self.home[v]))
+            return out.get(v) or ({chains[q[0]]["piece"]: (q[0], v - int(self.off[self.pid[v]]) - q[1])} if q else {})
         for c, w, along in zip(self.pr.couplings, self.pr.why, self.along) if chains else ():
-            a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
+            a, b, b1 = self._feet(c)
             x, y = where.get(int(self.home[a])), where.get(int(self.home[b]))
-            if along and (a in out or b in out):    # (the roads along each other go on so past it: it leaves them as they can)
-                u = out.get(a) or ({chains[x[0]]["piece"]: (x[0], a - int(self.off[c[0]]) - x[1])} if x else {})
-                v = out.get(b) or ({chains[y[0]]["piece"]: (y[0], b - int(self.off[c[2]]) - y[1])} if y else {})
-                for n in sorted(u.keys() & v.keys()):
+            if along and (a in out or b in out or b1 in out):   # (the roads along each other go on so past it: it leaves them as they can)
+                u, v = places(a), places(b)
+                for n in sorted(u.keys() & v.keys() & places(b1).keys()):
                     cps.append((*u[n], *v[n], *c[4:]))
                     why.append(w)
             elif along and (x is None) != (y is None):
@@ -554,16 +567,17 @@ class Junctions:
                                      beside=None))
         cps, why, z = [], [], np.where(np.isfinite(self.given), self.given, self.z)
         for c, w, along in zip(self.pr.couplings, self.pr.why, self.along) if chains else ():
-            a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
-            if not along or self.link[a] < 0 and self.link[b] < 0:
+            a, b, b1 = self._feet(c)
+            if not along or self.link[a] < 0 and self.link[b] < 0 and self.link[b1] < 0:
                 continue                    # (between two intersections' own samples it is theirs)
-            x, y = at.get(a), at.get(b)
+            x, y, y1 = at.get(a), at.get(b), at.get(b1)
+            y = y if y1 and y and y1[0] == y[0] else None
             if x and y:
-                if all(k in (0, len(chains[q]["s"]) - 1) for q, k in (x, y)):
+                if x[1] in (0, len(chains[x[0]]["s"]) - 1) and {y[1], y1[1]} & {0, len(chains[y[0]]["s"]) - 1}:
                     continue                # (two ends, their junctions')
                 cps.append((*x, *y, *c[4:]))
                 why.append(w)
-            elif x and self.link[a] >= 0 or y and self.link[b] >= 0:
+            elif x and self.link[a] >= 0 or y and max(self.link[b], self.link[b1]) >= 0:
                 self._known(chains, z, c, a, b, *(x or (None, None)), *(y or (None, None)))
         piece, m = np.zeros(0, np.int64), len(chains)
         if m:                               # (the roads along each other are one connector)
@@ -573,7 +587,8 @@ class Junctions:
             ch["piece"] = g
         for ch, z, _grade in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
             o = int(self.off[ch["path"]]) + ch["first"]
-            self.z[o:o + len(z)] = z            # (its ends too: its first and last metres have heights with it)
+            self.z[o:o + len(z)] = np.r_[ch["held"][0][2][0], z[1:-1], ch["held"][1][2][0]]     # (its ends too: its first and last
+                                                                                                # metres have heights with it)
 
     def _lone(self, paths):
         """The paths no road meets, each alone."""
@@ -584,15 +599,19 @@ class Junctions:
     def _solved(self, chains, cps, why, count, what, log):
         """[(chain, its heights, its grades)] of those with an answer, of count pieces (each chain's "piece") posed as one
         program and solved each by itself. What each is goes to log, self.past, .parted, .joined and .failed, the cross slopes to
-        self.lean; nothing where log is None. They are posed in the order of their own places, and what ties them in theirs: a
-        path's number is its members' least key, another where more of the map is read, and a program in another order is
-        solved to other last bits."""
+        self.lean; nothing where log is None. They are posed in the order of their own places, each read from the end
+        whose places come first, and what ties them in theirs: a path's number is its members' least key and its way that of most of
+        its length, others where more of the map is read, and a program in another order is solved to other last bits."""
         if not chains:
             return []
         xy = [ch["xy"].tolist() for ch in chains]
+        turn = [v > v[::-1] for v in xy]
+        xy = [v[::-1] if back else v for v, back in zip(xy, turn)]
         order = sorted(range(len(chains)), key=xy.__getitem__)
         to = {c: n for n, c in enumerate(order)}
-        chains = [chains[c] for c in order]
+        cps = [_problem.turned_tie(c, *(len(xy[q]) if turn[q] else None for q in (c[0], c[2]))) if turn[c[0]] or turn[c[2]] else c for c in cps]
+        asked, turn = [chains[c] for c in order], [turn[c] for c in order]
+        chains = [_problem.turned(ch) if back else ch for ch, back in zip(asked, turn)]
         for ch in chains:
             if "near" in ch:
                 ch["near"] = sorted(ch["near"])
@@ -627,12 +646,14 @@ class Junctions:
                 ch, o = chains[c], int(self.off[chains[c]["path"]]) + chains[c]["first"]
                 x = whole[lp.lay["coff"][c]:lp.lay["coff"][c] + _solve.width(ch)]
                 on = np.flatnonzero(ch["tilt"])
-                if log is not None:         # (a junction's own samples alone, as its heights: its connector reaches the next one's first)
-                    u, v = ch.get("own", (0, len(ch["s"]) - 1))
+                if log is not None:         # (a junction's own samples alone, as its heights: its connector reaches the next one's first;
+                    ends = int("held" in ch)            # a connector's between its ends, which are its junctions' to the last bit)
+                    u, v = ch.get("own", (ends, len(ch["s"]) - 1 - ends))
                     mine = (on >= u) & (on <= v)
-                    self.lean[o + on[mine]] = np.asarray(ch["bank0"], np.float64)[on[mine]] + x[ch["curve"].n_control:][mine]
+                    lean = np.asarray(ch["bank0"], np.float64)[on[mine]] + x[ch["curve"].n_control:][mine]
+                    self.lean[o + (len(ch["s"]) - 1 - on[mine] if turn[c] else on[mine])] = 0.0 - lean if turn[c] else lean
                 z, grade = (np.asarray(_curves.basis(ch["curve"], ch["s"], k) @ x[:ch["curve"].n_control]).ravel() for k in (0, 1))
-                out.append((ch, z, grade))
+                out.append((asked[c], z[::-1], -grade[::-1]) if turn[c] else (ch, z, grade))
         if log is None:
             return out
         got = _solve._surface_rows(problem, lp.lay["off"], lp.lay["coff"], lp.lay["N"], lp.lay["Z"], lp.lay["E"], lp.lay["bank0"])

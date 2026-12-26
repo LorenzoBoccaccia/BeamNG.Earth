@@ -64,18 +64,27 @@ def intervals(length, step=STEP_M):
     return n, float(length) / n
 
 
+def _joint(m):
+    """The order of two members at the place where the one goes on into the other: a deck, the ground, a tunnel (its entrance is
+    its approach's place, AGENTS.md 1), then the farther from the ground, then by the map's name."""
+    return ("deck", "rail_deck", "ground", "rail", "tunnel").index(m.kind), -abs(float(m.level)), str(m.key)
+
+
 def _along(net, path, s):
-    """(xy (k, 2), member (k,)) of the path at its arc lengths s (sorted)."""
+    """(xy (k, 2), member (k,)) of the path at its arc lengths s (sorted). The place where one part goes on into the next is the
+    first's of the two in _joint's order: the next part's, it was another member's with the way the path runs (#791)."""
     xy = np.empty((len(s), 2))
     mem = np.empty(len(s), np.int64)
     k = np.clip(np.searchsorted(path.start, s, side="right") - 1, 0, len(path.parts) - 1)
+    first = np.array([n > 0 and _joint(net.m[path.parts[n - 1][0]]) < _joint(net.m[i]) for n, (i, _f) in enumerate(path.parts)], bool)
+    k = np.where(first[k] & (s == np.asarray(path.start)[k]), k - 1, k)
     for part in np.unique(k):
         sel = k == part
         i, forward = path.parts[part]
         line, cum = net.lines[i], np.asarray(net.s[i], np.float64)
         local = s[sel] - path.start[part]
         if not forward:
-            local = float(net.L[i]) - local
+            local = float(placed(net.L[i])) - local
         local = np.clip(local, 0.0, float(net.L[i]))
         if len(line) < 2:
             xy[sel] = line[0]
@@ -104,25 +113,36 @@ def locate(network, path_s, i, s):
     return p, k
 
 
-def grid(length, events, step=STEP_M, starts=()):
+def grid(length, events, step=STEP_M, starts=(), forward=None):
     """The arc lengths of a path's samples: an even step (intervals) along each of its parts (starts: where each but the first
     begins), so a part's samples are its own whatever the path goes on into, with a sample exactly at each event (a join's or
     a crossing's place on it): the nearest even sample moved there where that keeps it more than MIN_GAP of the step
     from its neighbours, else one put in (events within EVENT_MERGE_M of each other are one). All of them placed, each part's
-    measured from its own start."""
+    measured from its own start (forward, one a part: its member's, its end on the path where that is False)."""
     if length <= 0:
         return np.zeros(1)
     length = float(placed(length))
-    ends = np.unique(np.clip(np.r_[0.0, placed(starts), length], 0.0, length))
-    ends = ends[np.r_[True, np.diff(ends) > EVENT_MERGE_M]]
+    ends = np.clip(np.r_[0.0, placed(starts), length], 0.0, length)
+    way = np.ones(len(ends) - 1, bool) if forward is None else np.asarray(forward, bool)
+    keep = np.r_[True, np.diff(ends) > EVENT_MERGE_M]
+    ends, way = ends[keep], way[keep[1:]] if len(keep) == len(way) + 1 else way
     ends[-1] = length
-    s = np.unique(np.concatenate([a + placed(np.linspace(0.0, b - a, intervals(b - a, step)[0] + 1)) for a, b in zip(ends, ends[1:])]))
-    n, h = len(s) - 1, step
-    if not len(events):
-        return s
     ev = np.unique(np.clip(placed(events), 0.0, length))
+    out = []
+    for a, b, on in zip(ends, ends[1:], way):
+        mine = ev[(ev >= a) & (ev <= b)]
+        out.append(a + _part_grid(b - a, mine - a, step) if on else b - _part_grid(b - a, (b - mine)[::-1], step))
+    return np.unique(np.concatenate(out)) if out else np.array([0.0, length])
+
+
+def _part_grid(length, ev, step):
+    """grid of one part, its events ev (ascending) and its samples from its own start."""
+    s = placed(np.linspace(0.0, length, intervals(length, step)[0] + 1))
+    n, h = len(s) - 1, step
+    if not len(ev):
+        return s
     ev = ev[np.r_[True, np.diff(ev) > EVENT_MERGE_M]]
-    moved = np.isin(s, ends)
+    moved = np.r_[True, np.zeros(n - 1, bool), True]
     extra = []
     for e in ev.tolist():
         k = int(np.clip(np.searchsorted(s, e), 1, n))
@@ -145,7 +165,7 @@ def grid(length, events, step=STEP_M, starts=()):
 def sample(network, layers=()):
     """The Samples of the network's paths (step 1) and its crossings' Layers (step 2; their order is the network's
     crossings'), a sample exactly at each join and crossing, and at each part start (a portal, a bridge end, a level
-    change: the first sample of the part that starts there; a breakpoint and a tunnel entrance's row are read there, #755)."""
+    change: _along's of the two parts; a breakpoint and a tunnel entrance's row are read there, #755)."""
     net = network.net
     events = [[float(x) for x in path.start[1:]] for path in network.paths]
     for a, sa, b, sb in network.joins:
@@ -159,7 +179,7 @@ def sample(network, layers=()):
     xys, ss, mems, hs, off = [], [], [], [], [0]
     for path, ev in zip(network.paths, events):
         h = min(float(path.length), STEP_M)
-        s = grid(path.length, ev, starts=path.start[1:])
+        s = grid(path.length, ev, starts=path.start[1:], forward=[f for _i, f in path.parts])
         xy, mem = _along(net, path, s)
         xys.append(placed(xy))
         ss.append(s)
@@ -286,15 +306,17 @@ def shared_ground(network, sm, reach):
     if not len(a):
         return []
     j, t, d = _foot(sm, pid, a, b)
+    d = placed(d)
     # (a foot this near one of its two samples is at it, as an event is (EVENT_MERGE_M): a sample at a node the two roads
     # share falls a micrometre off the other's, and its row would read the next sample's by that sliver, #755)
     seg = sm.s[np.minimum(j + 1, sm.off[pid[b] + 1] - 1)] - sm.s[j]
-    t = np.where(t * seg <= EVENT_MERGE_M, 0.0, np.where((1.0 - t) * seg <= EVENT_MERGE_M, 1.0, t))
+    t = placed(np.where(t * seg <= EVENT_MERGE_M, 0.0, np.where((1.0 - t) * seg <= EVENT_MERGE_M, 1.0, t)))
+    j, t = np.where(t == 1.0, j + 1, j), np.where(t == 1.0, 0.0, t)     # (at a sample: that one, whichever way the path runs)
     # (past the other path's end a sample is not beside it: two streets going on into each other at a node are each other's
     # way on, and what they climb along it is no lean)
     lo, hi = sm.off[pid[b]], sm.off[pid[b] + 1] - 1
     first, last = (j == lo) & (t == 0.0), np.minimum(j + 1, hi) == hi
-    last &= (t == 1.0) | (j == hi)
+    last &= j == hi
     n0, n1 = np.where(first, lo, hi - 1), np.where(first, lo + 1, hi)
     u = (sm.xy[np.minimum(n1, hi)] - sm.xy[np.maximum(n0, lo)]) * np.where(first, -1.0, 1.0)[:, None]
     past = np.einsum("ij,ij->i", sm.xy[a] - sm.xy[np.where(first, lo, hi)], u) / np.maximum(np.hypot(*u.T), 1e-9)
@@ -360,7 +382,7 @@ def unstacked(sm, reach):
 
     def one(x):
         pa, ia, pb, jb, t, _d, c = x
-        a, b = int(sm.off[pa]) + ia, int(sm.off[pb]) + jb
+        a, b = int(sm.off[pa]) + ia, int(sm.off[pb]) + jb + (t > 0.5)
         if level[a] == level[b] == 0:
             return True
         at = {pa: float(sm.s[a]), pb: float(sm.s[b])}
@@ -702,7 +724,7 @@ def volumes(network, sm, reach):
     if not len(pr):
         return []
     a, b = _near(sm, pid, np.r_[pr[:, 0], pr[:, 1]], np.r_[pr[:, 1], pr[:, 0]], np.zeros(len(sm.s)), lane)
-    d = _to_line(sm, pid, a, b)
+    d = placed(_to_line(sm, pid, a, b))
     ok = d <= lane[b]
     a, b, d = a[ok], b[ok], d[ok]
     stretch = _stretches(sm, pid, a, b) if len(a) else np.zeros(0, np.int64)
@@ -727,7 +749,7 @@ def volumes(network, sm, reach):
         for (i, f), s0 in zip(path.parts, path.start):
             start[i], fwd[i] = s0, f
     mem = sm.member
-    ms_s = np.where(fwd[mem], sm.s - start[mem], np.asarray(network.net.L, np.float64)[mem] - (sm.s - start[mem]))
+    ms_s = np.where(fwd[mem], sm.s - start[mem], placed(network.net.L)[mem] - (sm.s - start[mem]))
     crossed = _crossed(network, sm, pid, pairs, stretch)
     out, orders = [], {}
     for (ka, kb), c in zip(pairs.tolist(), stretch.tolist()):

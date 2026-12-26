@@ -32,7 +32,7 @@ import numpy as np
 
 import grading as _grading
 
-from . import curves as _curves, landings as _landings, surfaces as _surfaces
+from . import curves as _curves, landings as _landings, network as _network, surfaces as _surfaces
 
 CLEAR_PAD_M = 1.5           # m past the upper's half width the lower is held under it (a shoulder, a parapet)
 MIN_STEP_M = 0.5            # m: a path whose step is shorter has no vertical curve
@@ -206,7 +206,7 @@ def reference(network, samples, p, ch, lines):
         z = lines.heights(network.members[k], xy[member == k])
         if z is None:
             return None
-        y[member == k] = z
+        y[member == k] = _network.placed(z)
     return y
 
 
@@ -261,6 +261,48 @@ def part(ch, i0, i1):
         v = np.asarray(ch[k], np.float64)
         out[k] = v[(v >= s[i0]) & (v <= s[i1])] - s[i0]
     return out
+
+
+def turned(ch):
+    """The chain ch (part's, with what junctions gives it) read from its other end."""
+    s = np.asarray(ch["s"], np.float64)
+    S, n, out = float(s[-1]), len(s), dict(ch)
+    for k, v in ch.items():
+        if k in ("s", "starts", "mouths", "events", "must"):
+            out[k] = S - np.asarray(v, np.float64)[::-1]
+        elif k == "bank0":                  # (toward its left)
+            out[k] = 0.0 - v[::-1]
+        elif isinstance(v, np.ndarray):
+            out[k] = v[::-1]
+    out["corners"] = [(S - b, S - a, -d) for a, b, d in ch["corners"][::-1]]
+    if "own" in ch:
+        (u, v), (x, y) = ch["own"], ch["kept"]
+        out.update(own=(n - 1 - v, n - 1 - u), kept=(S - y, S - x), aim=[(S - at, z, -g, m) for at, z, g, m in ch["aim"][::-1]])
+    if "held" in ch:
+        out["held"] = [(S - at, 1 - end, (z, -g, 0.0 - lean)) for at, end, (z, g, lean) in ch["held"][::-1]]
+    if "near" in ch:
+        out["near"] = [(*turned_foot(n, j, t), 0.0 - d, z, most) for j, t, d, z, most in ch["near"]]
+    return out
+
+
+def turned_foot(n, j, t):
+    """The place t of the way from a chain's sample j (of n) to the next, read from its other end."""
+    return (n - 2 - j, 1.0 - t) if t > 0 and j < n - 1 else (n - 1 - j, 0.0)
+
+
+def turned_tie(c, na, nb):
+    """The coupling c, its road a read from its other end (na: its samples; None: as it is) and b (nb)."""
+    a, i, b, j, kind, *v = c
+    way = -1.0 if (na is None) != (nb is None) else 1.0
+    i = i if na is None else na - 1 - i
+    if kind == "on":
+        d, t, (cos, sin), *on = v
+        j, t = (j, t) if nb is None else turned_foot(nb, j, t)
+        return (a, i, b, j, kind, d if nb is None else 0.0 - d, t, (way * cos, way * sin), *on)
+    if kind == "lean":
+        j, t = (j, v[1]) if nb is None else turned_foot(nb, j, v[1])
+        return a, i, b, j, kind, v[0], t
+    return (a, i, b, j if nb is None else nb - 1 - j, kind, way * v[0] if kind == "grade" else v[0], *v[1:])
 
 
 def _need(D, g, R):
@@ -488,19 +530,18 @@ def pavement(network, samples, held, add, chains):
     parts (held: (path, sample, other path)) is none."""
     posed = set()
     for pa, ia, pb, jb, t, d, c in samples.shared:
-        la, lb = float(chains[pa]["lane"][ia]), float(chains[pb]["lane"][jb])
+        la, lb = float(chains[pa]["lane"][ia]), float(chains[pb]["lane"][jb + (t > 0.5)])
         if d <= la + lb or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
             continue
         # (a lean whose foot is the other path's sample is a law of two samples, the same from either: posed once)
-        foot = jb if t == 0.0 else jb + 1 if t == 1.0 else None
-        if foot is not None:
-            key = frozenset(((pa, ia), (pb, foot)))
+        if t == 0.0:
+            key = frozenset(((pa, ia), (pb, jb)))
             if key in posed:
                 continue
             posed.add(key)
         ta, tb = np.asarray(chains[pa]["t"], np.float64), np.asarray(chains[pb]["t"], np.float64)
         hill = abs(float(ta[ia]) - float(tb[jb] + t * (tb[min(jb + 1, len(tb) - 1)] - tb[jb])))
-        add((pa, ia, pb, jb, "lean", max(lean(d, la, lb), hill), float(t)), ("ground", c))
+        add((pa, ia, pb, jb, "lean", float(_network.placed(max(lean(d, la, lb), hill))), float(t)), ("ground", c))
 
 
 def lean(d, la, lb):

@@ -130,7 +130,7 @@ def corners(network, samples):
             on = np.flatnonzero(mem == i)
             if i in k and len(on):
                 local = s[on] - float(start)
-                out[sl.start + on] = cap(k[i], local if forward else float(net.L[i]) - local)
+                out[sl.start + on] = cap(k[i], local if forward else float(_network.placed(net.L[i])) - local)
     return out
 
 
@@ -405,7 +405,7 @@ def lay(network, samples, ground, shore=None, over=None):
         # (the class's grade of a segment across a joint of two members, the joint inside it: the steeper of either; its
         # terrain's own, where the road is on land, is read off the fitted curve tau, solve._grade_limit)
         glim[sl.start:sl.stop - 1] = np.maximum(grade[sl][:-1], grade[sl][1:])
-    corner = corners(network, samples)
+    corner = _network.placed(corners(network, samples))
     v = np.minimum(v, corner)
     slow = np.isfinite(corner)
     R[slow] = np.minimum(R[slow], np.maximum(_gsh.R_MIN_ROAD_M, corner[slow] ** 2 / _gsh.A_VERT))

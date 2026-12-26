@@ -493,24 +493,6 @@ def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     assert abs(edge[0] - edge[1]) < 0.03, edge
 
 
-def test_the_order_of_the_roads_at_a_place_is_read_there():
-    # (#791: the faster first, read over the whole path, changed when a road was read as far as where it is a trunk road; two as
-    # fast and as wide were ordered by how far each had been read)
-    from grade3d import surfaces
-    ms = [_m("a", _line(-300, 0, 0, 0), cls="tertiary"), _m("b", _line(0, -300, 0, 300), cls="tertiary")]
-    on = [_m("a1", _line(-300, 0, -1500, 0), cls="tertiary"), _m("a2", _line(-1500, 0, -2600, 0), cls="trunk")]
-    first = []
-    for more in ([], on[:1], on):
-        linenet.reset()
-        net, sm, pr, _js = _posed(ms + more)
-        rank = surfaces.order(net, sm, pr.chains)
-        at = {k: rank[int(np.flatnonzero(sm.member == [str(m.key) for m in net.members].index(k))[
-            np.hypot(*sm.xy[sm.member == [str(m.key) for m in net.members].index(k)].T).argmin()])] for k in "ab"}
-        assert min(at.values()) >= 0 and at["a"] != at["b"]
-        first.append(min(at, key=at.get))
-    assert len(set(first)) == 1, first
-
-
 def _window(ms, elev=_hills):
     """The heights and the cross slopes of the roads of ms within 800 m of the origin, solved with the junctions of those within
     400 m: {member key: (its samples' places, heights, cross slopes toward its line's left)}, read the way it is drawn."""
@@ -542,6 +524,35 @@ def _same(a, b):
     return keys
 
 
+def _bend(cls):
+    """A road with a bend, narrower from its middle on, on a deck over a street and in a tunnel under another, two side roads and
+    a third running into it, and a bridge over it."""
+    x = np.linspace(-1700, 1700, 341)
+    main = np.c_[x, 40.0 * np.sin(x / 260.0)]
+    at = lambda v: (v, 40.0 * np.sin(v / 260.0))
+    k = [0, 125, 129, 176, 234, 254, 340]           # (x = -450, -410, 60, 640, 840)
+    parts = [_m("main%d" % n, main[i:j + 1], ("deck" if n == 1 else "tunnel" if n == 4 else "ground"), cls, (n == 1) - (n == 4))
+             for n, (i, j) in enumerate(zip(k, k[1:]))]
+    parts = [m._replace(half=3.0, lane=3.0) if n > 2 else m for n, m in enumerate(parts)]
+    parts += [_m("under", _line(-430, -300, -430, 300), cls="residential"), _m("above", _line(740, -300, 740, 300), cls="residential")]
+    a, b, c = at(-150.0), at(40.0), at(130.0)
+    ms = parts + [_m("side", _line(*a, a[0] + 70, a[1] + 300), cls="residential"),
+          _m("tight", np.r_[_line(*b, b[0] + 20, b[1] - 60), _line(b[0] + 35, b[1] - 62, b[0] + 300, b[1] - 90)], cls="residential"),
+          _m("into", _line(c[0] - 260, c[1] - 45, *c), cls="tertiary")]
+    return ms + _bridge(300.0, "a")
+
+
+def test_a_road_is_solved_the_same_to_the_last_bit_whichever_way_its_path_runs():
+    # (the A61's 92f5130b: a path runs the way most of its length is drawn, the other way once a longer way of it was read)
+    for cls in ("secondary", "residential"):
+        ms = _bend(cls)
+        end = ms[0].line[0]             # (the longer way of it is drawn away from there)
+        there, _p = _window(ms)
+        back, _p = _window(ms + [_m("on", _line(*end, end[0] - 4000.0, end[1]), cls=cls)])
+        assert there["main2"][3] and not back["main2"][3]
+        assert {"main1", "main2", "main3", "side", "tight", "into", "under"} <= set(_same(there, back))
+
+
 def test_what_a_junction_aims_at_is_read_off_its_own_stretch_of_the_road():
     # (the A61, #791: the line a connector's far end aims at was the whole path's, solved as far as it had been read)
     ms = [_m("main", _line(-1700, 0, 1700, 0), cls="primary")] + _bridge(0.0, "a")
@@ -549,3 +560,21 @@ def test_what_a_junction_aims_at_is_read_off_its_own_stretch_of_the_road():
     near, _p = _window(ms, steep)
     far, _p = _window(ms + [_m("on", _line(1700, 0, 2900, 0), cls="primary")], steep)
     assert "main" in _same(near, far)
+
+
+def test_the_order_of_the_roads_at_a_place_is_read_there():
+    # (#791: the faster first, read over the whole path, changed when a road was read as far as where it is a trunk road; two as
+    # fast and as wide were ordered by how far each had been read)
+    from grade3d import surfaces
+    ms = [_m("a", _line(-300, 0, 0, 0), cls="tertiary"), _m("b", _line(0, -300, 0, 300), cls="tertiary")]
+    on = [_m("a1", _line(-300, 0, -1500, 0), cls="tertiary"), _m("a2", _line(-1500, 0, -2600, 0), cls="trunk")]
+    first = []
+    for more in ([], on[:1], on):
+        linenet.reset()
+        net, sm, pr, _js = _posed(ms + more)
+        rank = surfaces.order(net, sm, pr.chains)
+        at = {k: rank[int(np.flatnonzero(sm.member == [str(m.key) for m in net.members].index(k))[
+            np.hypot(*sm.xy[sm.member == [str(m.key) for m in net.members].index(k)].T).argmin()])] for k in "ab"}
+        assert min(at.values()) >= 0 and at["a"] != at["b"]
+        first.append(min(at, key=at.get))
+    assert len(set(first)) == 1, first
