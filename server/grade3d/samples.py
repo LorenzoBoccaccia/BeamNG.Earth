@@ -278,8 +278,10 @@ def shared_ground(network, sm, reach):
     off, #321). Two the map joins leave their node side by side one pavement for as long as no wall fits between them
     (their lines nearer than their lanes' half widths and a wall's band, shoulders.wall_band: the stretch of their overlap
     that runs into a join of the two, _stretches and _merging: Kawazu's forks, #410). By their lanes, not by the width
-    they are built to. At one level: both on the ground, or on decks of one level and the ground leading onto them
-    (_levels). A tunnel shares its road's pavement only where it runs into a join of the two, for as long as their lanes
+    they are built to. At one level: on decks of one level and the ground leading onto them (_levels), or both on the
+    ground, where one of two whose lanes overlap may lead into a tunnel or onto a deck: the map has neither over the other
+    there (Porte Maillot's trunk 90b3b3be, on the ground on its way into its tunnel, stood 0.97 m over the link b755f0f6 its
+    lanes run into, #791); not a road leaving a bridge's span, which is up there with it. A tunnel shares its road's pavement only where it runs into a join of the two, for as long as their lanes
     overlap, whatever the levels: a road splitting into a tunnel and a ramp is one surface until the two are side by side
     (Vienna's S1 at Rautenweg: 4 m past the split the ramp stood 0.6 m over the tunnel's road, their lanes over each other,
     #791); as far from their join along the one as along the other: a service road at Porte Maillot leaves a trunk road and
@@ -307,7 +309,7 @@ def shared_ground(network, sm, reach):
         return []
     stretch = _stretches(sm, pid, a, b)
     into = _merging(sm, a, b, stretch)
-    level = _levels(network, sm, reach)
+    level, _on, span = _approached(network, sm, reach)
     key, at = np.unique(a.astype(np.int64) * len(sm.h) + pid[b], return_index=True)
     sm.runs = key, stretch[at], set(into), level
     ok = np.where(open_[a] & open_[b], np.isin(stretch, np.fromiter(into, np.int64, len(into))), False) | (apart < lane[a] + lane[b])
@@ -351,7 +353,9 @@ def shared_ground(network, sm, reach):
         at = {int(pid[a[k]]): float(sm.s[a[k]]), int(pid[foot[k]]): float(sm.s[foot[k]])}
         split[k] = any(abs(abs(at[int(pid[x])] - float(sm.s[x])) - abs(at[int(pid[y])] - float(sm.s[y]))) <= lane[a[k]] + lane[foot[k]]
                        for x, y in into[int(stretch[k])])
-    ok = np.where(tube, split, (level[a] == level[foot]) | merging)
+    ground = road & ~span
+    lapped = ground[a] & ground[foot] & (d < lane[a] + lane[foot])
+    ok = np.where(tube, split, (level[a] == level[foot]) | merging | lapped)
     return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[y]), int(jj - sm.off[pid[y]]), float(tt), float(dd), int(c))
             for x, y, jj, tt, dd, c in zip(a[ok].tolist(), b[ok].tolist(), j[ok].tolist(), t[ok].tolist(),
                                            d[ok].tolist(), stretch[ok].tolist())]
@@ -523,12 +527,18 @@ def approaches(network, sm):
     on the span (one such, its join sample tied one pavement with the service road under the bridge, kept the block with
     no answer)."""
     from .layers import Reach
-    return _levels(network, sm, Reach(network), True)
+    return _approached(network, sm, Reach(network))[1]
 
 
-def _levels(network, sm, reach, approach=False):
+def _levels(network, sm, reach):
     """(N,): the level each sample is at: a structure's own (Member.level), on an approach (approaches) its structure's, else
-    0. approach: (N,) bool instead, the samples on an approach.
+    0."""
+    return _approached(network, sm, reach)[0]
+
+
+def _approached(network, sm, reach):
+    """(level, approach, span), (N,) each: _levels', whether a sample is on an approach (approaches), and whether that
+    approach is one from a structure's middle: a road leaving a bridge's span, up there with it.
 
     A road on the ground is at its structure's level only as far from it as its laws need to come down: a clearance over a
     road like itself for each level, level at both ends (reach.eased). Dallas's US 75, on the ground 1.2 km from its own
@@ -537,19 +547,20 @@ def _levels(network, sm, reach, approach=False):
     kind = np.array([m.kind for m in network.members], dtype=object)[sm.member]
     ground = np.isin(kind, ("ground", "rail"))
     own = np.array([float(m.level) for m in network.members])[sm.member]
-    out, level = np.zeros(len(sm.s), bool), np.where(ground, 0.0, own)
+    out, level, span = np.zeros(len(sm.s), bool), np.where(ground, 0.0, own), np.zeros(len(sm.s), bool)
     joined = {}
     for pa, ia, pb, ib in sm.joins:
         for p, i in ((pa, ia), (pb, ib)):
             joined.setdefault(p, set()).add(int(i) % int(sm.off[p + 1] - sm.off[p]))
 
-    def run(p, k, step, j, k0):             # (from the ground sample k on; member j: the structure, at sample k0)
+    def run(p, k, step, j, k0, mid):        # (from the ground sample k on; member j: the structure, at sample k0; mid: its middle)
         lo, hi = int(sm.off[p]), int(sm.off[p + 1])
         js, at, s0 = joined.get(p, ()), float(network.members[j].level), float(sm.s[lo + k0])
         high = max(1.0, abs(at)) * _gsh.clearance_need(net, j, j)
         while 0 <= k < hi - lo and ground[lo + k] and k not in js and \
                 2.0 * reach.eased(p, s0, 0.5 * (s0 + float(sm.s[lo + k]))) < high:
             out[lo + k], level[lo + k] = True, at
+            span[lo + k] |= mid
             k += step
     net = network.net
     for p in range(len(sm.h)):
@@ -559,7 +570,7 @@ def _levels(network, sm, reach, approach=False):
             continue
         for i in np.flatnonzero(g[:-1] != g[1:]).tolist():
             k, step, k0 = (i, -1, i + 1) if g[i] else (i + 1, 1, i)     # (the ground sample at the structure's end, going away)
-            run(p, k, step, int(sm.member[lo + k0]), k0)
+            run(p, k, step, int(sm.member[lo + k0]), k0, False)
     for (a, sa, b, sb), (pa, ia, pb, ib) in zip(network.joins, sm.joins):
         for (i, si, p, k), (j, sj) in (((a, sa, pa, ia), (b, sb)), ((b, sb, pb, ib), (a, sa))):
             mj = network.members[j]
@@ -569,11 +580,12 @@ def _levels(network, sm, reach, approach=False):
                 continue                # (at the structure's end: its own path's approach, above, or a join of ends)
             n = int(sm.off[p + 1] - sm.off[p])
             k = int(k) % n
+            span[int(sm.off[p]) + k] = True
             out[int(sm.off[p]) + k], level[int(sm.off[p]) + k] = True, float(mj.level)      # (the join's own sample too: it is at the deck's height, on its span)
             for step in (-1, 1):        # (from the join's own sample, each way along the path)
                 if 0 <= k + step < n:
-                    run(p, k + step, step, j, k)
-    return out if approach else level
+                    run(p, k + step, step, j, k, True)
+    return level, out, span
 
 
 
