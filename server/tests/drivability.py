@@ -402,16 +402,20 @@ def _arcs(line, xy):
     return s[k] + t[n, k] * (s[k + 1] - s[k])
 
 
-def _owned_first(cells, roads):
-    """[(cell, index, spec)] of every road, the copies the cells own before their neighbours'."""
-    return [(f, i, sp) for owned in (True, False) for f in cells for i, sp in enumerate(roads.road_specs(f))
+def _owned_first(cells, specs):
+    """[(cell, index, spec)] of every road specs(cell) has one for, the copies the cells own before their neighbours'."""
+    return [(f, i, sp) for owned in (True, False) for f in cells for i, sp in enumerate(specs(f))
             if sp is not None and (f.own is None or bool(f.own[i])) == owned]
 
 
 def road_lines(cells, frame, roads):
-    """{feature id: its whole line (k, 2)}, where the road is solved, graded and drawn (its placement)."""
+    """{feature id: its whole line (k, 2)}, where the road is solved, graded and drawn (its placement). A road that is a
+    deck or a tube from end to end has no ground spec, only its deck's or its tube's (#967: the M1's bridge at a fork)."""
     placement, out = roads.placement_context(cells), {}
-    for f, i, spec in _owned_first(cells, roads):
+
+    def specs(f):
+        return [g or b or t for g, b, t in zip(roads.road_specs(f), roads.bridge_specs(f), roads.tunnel_specs(f))]
+    for f, i, spec in _owned_first(cells, specs):
         fid = str(f.ids[i])
         rings = [r for part in f.parts(i) for r in part if len(r) >= 2]
         if fid not in out and rings:
@@ -429,7 +433,7 @@ def _measure_ground(report, cells, frame, ground, roads):
     # (a road as the cell that owns it has it, the copy its road tile draws, before a neighbour's: a neighbour's copy
     # may lack its tags, a61's motorway b62acf67 3 lanes wide in 14/8509/5512 with no lane count where its own cell
     # and seven others have its 2 lanes, its wheel track measured 2 m out on the batter, #778)
-    for feats, i, spec in _owned_first(cells, roads):
+    for feats, i, spec in _owned_first(cells, roads.road_specs):
         fid = str(feats.ids[i])
         for j, ring in enumerate(roads.ground_parts(feats, i)):
             if (fid, j) in seen:
@@ -544,70 +548,109 @@ def _joined_at(a, b, end, nodes):
 
 
 def _lead(st, start, structures, ground, nodes, lines):
-    """(xy, z) of LEAD_M before (start) or after st, ordered along the drive: on the nearest deck or tunnel that joins st
-    there and goes on outwards, else on the ground along its own road (_along). Another road's deck or tunnel joins st only where the map
-    joins the two roads (a map node of both at st's end: _joined_at, nodes from map_nodes), the same road's next part
-    where it lies (#143): a structure's end lying within JOIN_M of another's in plan, at any height, was taken for its
-    road going on. Paris's deck over the Porte Maillot went on into a tube 8 m under it, a spike no car drives, and
-    whether it did hung on a 4.8 m against a 5.1 m gap. A joined structure goes on from its point nearest st's end, as the
-    same road's next part does: the map joins a branch to a tube's middle (an 11 m gallery off the Galleria Casagranda
-    to its cliff face), and its lead, the ground straight on, was the hill 20 m over the floor (#468)."""
+    """(xy, z) of LEAD_M before (start) or after st, ordered along the drive: along the roads a car drives on into there
+    (_onward), on the first of them that is a deck or a tunnel at st's end (_joined), else on the ground. The road says
+    which structure it is, not the least gap: at a fork the ramp's deck lies as near as the road's own next one, and
+    Breitenleer Strasse's deck was read back along the ramp that joins it at 115 degrees, 33 m of it left out (#967)."""
     end = st.xy[0] if start else st.xy[-1]
     d = st.xy[0] - st.xy[1] if start else st.xy[-1] - st.xy[-2]
     out = d / dnp.hypot(*d)                                  # (outwards from st's end)
     feature = _feature(st.fid)
-    best = None
-    for other in structures:
-        if other is st:
-            continue
-        same = _feature(other.fid) == feature
-        reach = JOIN_SAME_M if same else JOIN_M
-        if not same and not _joined_at(feature, _feature(other.fid), end, nodes):
-            continue
-        for oxy, oz in ((other.xy, other.z), (other.xy[::-1], other.z[::-1])):     # (from its start, from its end)
-            gap = float(dnp.hypot(*(oxy[0] - end)))
-            if gap > reach:     # (overlapping st's end, or joined in its middle: on from its point nearest it, every metre)
-                pxy, pz = _every_metre(oxy, oz)
-                near = dnp.hypot(pxy[:, 0] - end[0], pxy[:, 1] - end[1])
-                k = int(np.argmin(near))
-                if float(near[k]) <= JOIN_M:
-                    oxy, oz, gap = pxy[k:], pz[k:], float(near[k])
-            ahead = dnp.matmul(oxy - end, out) > 0       # (not back over st: a fork's other deck, a deck past its map end)
-            if gap <= reach and ahead.any() and (best is None or gap < best[0]):
-                best = (gap, oxy[ahead][:LEAD_M], oz[ahead][:LEAD_M])
+    path, roads = _onward(feature, end, out, nodes, lines)
+    best = next((j for j in (_joined(st, end, f, way, structures, nodes) for f, way in roads) if j is not None), None)
     if best is not None:
-        xy, z = best[1], best[2]
+        xy, z = best
     elif _dead_end(feature, end, nodes):
         xy, z = np.zeros((0, 2)), np.zeros(0)
     else:
-        xy = _along(lines.get(feature), end, out)
-        z = ground(xy)
+        xy, z = path, ground(path)
     return (xy[::-1], z[::-1]) if start else (xy, z)        # (from the joined end outwards: reversed before st)
 
 
-def _along(line, end, out):
-    """(LEAD_M, 2) every metre on from a structure's end, outwards (out: its direction there): along its road's line
-    (road_lines; None: straight on), and straight on past the line's own end. Straight on from the end of the deck over
-    the Porte Maillot's tunnel, the lead left its 5.5 m wide road where that bends, and measured the bank beside it as
-    a 0.33 m step in the road."""
-    step = np.arange(1, LEAD_M + 1.0)
-    if line is None:
-        return end + step[:, None] * out
-    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
-    at = float(_arcs(line, end[None])[0])
-    k = min(max(int(np.searchsorted(s, at, side="right")) - 1, 0), len(line) - 2)
-    if float(np.dot(line[k + 1] - line[k], out)) < 0:
-        line, at = line[::-1], s[-1] - at
-        s = s[-1] - s[::-1]
-    left = s[-1] - at               # (m of the road's own line past the end)
-    on = step[step <= left]
-    path = np.c_[dnp.interp(at + on, s, line[:, 0]), dnp.interp(at + on, s, line[:, 1])]
-    if len(on) == LEAD_M:
-        return path
-    if not len(on):                 # (a deck is built up to ~3 m past its road's map end)
-        return end + step[:, None] * out
-    d = line[-1] - line[-2]
-    return np.concatenate([path, line[-1] + (step[len(on):] - left)[:, None] * d / dnp.hypot(*d)])
+def _joined(st, end, feature, way, structures, nodes):
+    """(xy, z) of LEAD_M of the deck or tunnel on which road `feature` goes on from st's end in direction way, from its
+    point nearest that end (the map joins a branch to a tube's middle: an 11 m gallery off the Galleria Casagranda to
+    its cliff face, #468); None without one. Another road's joins st only where the map joins the two roads (a map node
+    of both at st's end: _joined_at, nodes from map_nodes), the same road's next part where it lies (#143): a
+    structure's end lying within JOIN_M of another's in plan, at any height, was taken for its road going on. Paris's
+    deck over the Porte Maillot went on into a tube 8 m under it, a spike no car drives, and whether it did hung on a
+    4.8 m against a 5.1 m gap. Of one road's, the nearest: a spiral's turns lie over each other (Kawazu)."""
+    own = _feature(st.fid)
+    best = None
+    for other in structures:
+        if other is st or _feature(other.fid) != feature:
+            continue
+        if feature != own and not _joined_at(own, feature, end, nodes):
+            continue
+        near = dnp.hypot(other.xy[:, 0] - end[0], other.xy[:, 1] - end[1])
+        k = int(np.argmin(near))
+        gap = float(near[k])
+        if gap > (JOIN_SAME_M if feature == own else JOIN_M) or (best is not None and gap >= best[0]):
+            continue
+        for xy, z in ((other.xy[k:], other.z[k:]), (other.xy[k::-1], other.z[k::-1])):      # (either way along it)
+            if len(xy) < 2 or float(np.dot(xy[min(LEAD_M, len(xy) - 1)] - xy[0], way)) <= 0:
+                continue
+            if float(np.dot(xy[0] - end, xy[1] - xy[0])) <= 0:      # (its nearest metre at the end or just short of it)
+                xy, z = xy[1:], z[1:]
+            best = (gap, xy[:LEAD_M], z[:LEAD_M])
+    return None if best is None else best[1:]
+
+
+def _ways(line, at):
+    """(line, arc length of each vertex, arc length at `at`) along a polyline from its point nearest xy `at`, both ways."""
+    for way in (line, line[::-1]):
+        yield way, np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(way, axis=0).T))], float(_arcs(way, at[None])[0])
+
+
+def _on(way, s, t):
+    """(k, 2) polyline way (s: its vertices' arc lengths) at arc lengths t."""
+    return np.c_[dnp.interp(t, s, way[:, 0]), dnp.interp(t, s, way[:, 1])]
+
+
+def _onward(feature, end, out, nodes, lines):
+    """((LEAD_M, 2) every metre of road on from a structure's end, [(feature id, unit direction)] of the roads it runs
+    along) outwards (out: its direction there): its own road's line (road_lines; None: straight on), and where that ends
+    the straightest of the roads the map joins there (map_nodes), whatever its angle, and so on; straight on where the
+    map tells of none. Straight on from the end of the deck over the Porte Maillot's tunnel, the lead left its 5.5 m
+    wide road where that bends, and measured the bank beside it as a 0.33 m step in the road."""
+    path, roads, at, done = [], [(feature, out)], end, 0.0
+    ways = [w for w in _ways(lines[feature], end) if float(np.dot(_heading(*w), out)) >= 0][:1] if feature in lines else []
+    while done < LEAD_M:
+        if ways:
+            way, s, a = ways[0]
+            step = np.arange(math.floor(done) + 1.0, LEAD_M + 1.0) - done       # (m past `at` of the metres still to come)
+            path.append(_on(way, s, a + step[step <= s[-1] - a]))
+            done += s[-1] - a
+            if s[-1] - a > 0:
+                at, out = way[-1], _heading(way, s, s[-1])
+        if done >= LEAD_M:
+            break
+        own = [(math.hypot(x - at[0], y - at[1]), c) for c, x, y in nodes.get(feature, ())]
+        d, node = min(own, default=(math.inf, None))
+        joined = [f for f, held in nodes.items() if f != feature and f in lines and any(c == node for c, _x, _y in held)] \
+            if d <= JOIN_SAME_M else []
+        found = []
+        for f in joined:
+            for way, s, a in _ways(lines[f], at):
+                if s[-1] - a >= 1.0:
+                    on = _on(way, s, np.array([a, min(a + LEAD_M, s[-1])]))
+                    on = (on[1] - on[0]) / max(dnp.hypot(*(on[1] - on[0])), 1e-9)
+                    found.append((-float(np.dot(on, out)), f, on, (way, s, a)))
+        if not found:
+            step = np.arange(math.floor(done) + 1.0, LEAD_M + 1.0) - done
+            path.append(at + step[:, None] * out)
+            break
+        _turn, feature, on, way = min(found, key=lambda t: t[:2])
+        roads.append((feature, on))
+        ways = [way]
+    return np.concatenate(path), roads
+
+
+def _heading(way, s, a):
+    """The unit direction of polyline way (s: its vertices' arc lengths) at arc length a."""
+    k = min(max(int(np.searchsorted(s, a, side="right")) - 1, 0), len(way) - 2)
+    d = way[k + 1] - way[k]
+    return d / max(dnp.hypot(*d), 1e-9)
 
 
 def _dead_end(feature, end, nodes):
@@ -620,14 +663,6 @@ def _dead_end(feature, end, nodes):
     own = [(math.hypot(x - end[0], y - end[1]), c) for c, x, y in nodes.get(feature, ())]
     d, node = min(own, default=(math.inf, None))
     return d <= JOIN_SAME_M and not any(c == node for f, held in nodes.items() if f != feature for c, _x, _y in held)
-
-
-def _every_metre(xy, z):
-    """xy and z again every metre along the path: a joined structure's end can be several metres from st's (the gap
-    between them is a slope over its length, not a ledge over one metre)."""
-    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-    ss = np.arange(0.0, s[-1] + 1e-9, 1.0)
-    return np.c_[dnp.interp(ss, s, xy[:, 0]), dnp.interp(ss, s, xy[:, 1])], dnp.interp(ss, s, z)
 
 
 def _onto_metres(st, start, xy, z):
