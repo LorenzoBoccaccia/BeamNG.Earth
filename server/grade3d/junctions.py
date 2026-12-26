@@ -119,7 +119,7 @@ class Junctions:
         n = len(samples)
         self.net, self.sm, self.pr = network, samples, problem
         self.given = np.full(n, np.nan) if given is None else np.asarray(given, np.float64)
-        self.cuts = np.zeros(n, bool) if cuts is None else np.asarray(cuts, bool)
+        self.cuts = np.zeros(n, bool) if cuts is None else np.array(cuts, bool)       # (its own: _cores drops some)
         self.grades = np.full(n, np.nan) if grades is None else np.asarray(grades, np.float64)
         self.off = np.asarray(samples.off, np.int64)
         self.pid = np.repeat(np.arange(len(self.off) - 1), np.diff(self.off))
@@ -407,8 +407,10 @@ class Junctions:
     def extent(self, want):
         """The module's docstring."""
         self.want = np.asarray(want, bool) & ~np.isfinite(self.given)
-        links, js, lone = self._asked()
+        links, js, lone, past = self._asked()
         out = np.zeros(len(self.sm), bool)
+        for a, b, _v in past:
+            out[a:b + 1] = True
         for ln in links:
             out[self.off[ln.path] + ln.i:self.off[ln.path] + ln.j + 1] = True
         for p in self.of_path:
@@ -426,7 +428,8 @@ class Junctions:
 
     def _asked(self):
         """([connector with a sample wanted], {junction with one, or at such a connector's end, not solved before}, [path with one
-        that no road meets])."""
+        that no road meets], [(first, last, sample)] flat: a wanted sample past its road's first core or last, and the road from there to
+        its end, where that junction was solved before: with more of the map read a connector goes on from it)."""
         at = np.flatnonzero(self.want)
         ks, near = {k for k in np.unique(self.link[at]).tolist() if k >= 0}, set()
         more = list(ks)
@@ -437,7 +440,7 @@ class Junctions:
             ks |= new
             more += new
         links = [self.all[k] for k in sorted(ks)]
-        js, lone = near | {int(self.of[q]) for ln in links for q in (ln.a, ln.b)}, set()
+        js, lone, past = near | {int(self.of[q]) for ln in links for q in (ln.a, ln.b)}, set(), []
         for v in at[self.link[at] < 0].tolist():
             p, q = int(self.pid[v]), int(self.core[v])
             ids = self.of_path[p][0]
@@ -446,17 +449,24 @@ class Junctions:
                 continue
             if q < 0:                       # (the road past its first core or its last)
                 q = ids[0] if v - self.off[p] < self.cores[ids[0]][1] else ids[-1]
+                if int(self.of[q]) in self.had:
+                    o, (_p, a, b) = int(self.off[p]), self.cores[q]
+                    past.append((o, o + a, v) if v - o < a else (o + b, int(self.off[p + 1]) - 1, v))
             js.add(int(self.of[q]))
-        return links, js - self.had, sorted(lone)
+        return links, js - self.had, sorted(lone), past
 
     # ---- the solve ----
 
     def place(self):
         """The module's docstring."""
-        links, js, lone = self._asked()
+        links, js, lone, past = self._asked()
         self._junctions(sorted(js))
         self._connect(links)
         self._lone(lone)
+        for (a, b), vs in itertools.groupby(sorted(past), key=lambda x: x[:2]):
+            vs = np.array([v for _a, _b, v in vs], np.int64)
+            self.failed.append((vs, "the road %s past a junction solved before has no height, and none is met on to its end" %
+                                self.pr.names[int(self.pid[a])]))
         return self.z
 
     def _line(self, p, k):

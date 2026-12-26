@@ -385,6 +385,23 @@ def test_a_road_that_meets_nothing_is_cut_where_the_map_cuts_it():
     assert dz < 1e-9 and dq < 0.01
 
 
+def test_the_cuts_asked_for_stay_as_they_are():
+    # (Goeschenen's motorway 6e35eb8b, #791: region poses a cell's junctions twice off one array of cuts. The first dropped the cuts
+    # the intersection of its two carriageways had grown from, the second had neither, and 394 m of the road had no height)
+    ms = [_m("one", _line(0, 0, 4000, 0), cls="motorway")] + _bridge(300.0, "a")
+    ms.append(_m("two", np.r_[_line(1300, 300, 1540, 6), _line(1550, 6, 2500, 6), _line(2510, 10, 2800, 300)], cls="motorway"))
+    ms.append(_m("side", _line(2800, 300, 2800, 600)))
+    net, sm, pr, _js = _posed(ms)
+    cuts = np.zeros(len(sm), bool)
+    for x, y in ((1500.0, 0.0), (2400.0, 0.0), (1600.0, 6.0)):
+        cuts[np.hypot(sm.xy[:, 0] - x, sm.xy[:, 1] - y).argmin()] = True
+    asked = cuts.copy()
+    first, again = (junctions.Junctions(net, sm, pr, cuts=cuts) for _ in range(2))
+    on = [(a[0], b[0]) for _j, a, b in _stretches(first, sm, _path(net, "one"))]
+    assert any(a <= 1600.0 <= b for a, b in on), on
+    assert (cuts == asked).all() and again.cores == first.cores and (again.of == first.of).all()
+
+
 def test_a_road_is_solved_the_same_to_the_last_bit_however_far_its_path_goes_on():
     # (Perth's railway 779a461b, #791: solved before its neighbour cell or with it, the map read 619 m further, 17 mm apart)
     got = []
