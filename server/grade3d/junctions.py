@@ -38,6 +38,7 @@ sides at two levels: "a large jump to join unless we get them an approximate ini
 - A junction solved before stays as it is: a connector asked later starts from the height, grade and cross slope it was left
   with, where its heights end (more of the map read may have its core a sample longer: _known_ends)."""
 from concurrent.futures import ThreadPoolExecutor
+import itertools
 import time
 
 import numpy as np
@@ -125,7 +126,6 @@ class Junctions:
         self.want = np.zeros(n, bool)
         kind = np.array([m.kind for m in network.members], dtype=object)[samples.member]
         self.deck = np.isin(kind, _gsh.STRUCTURES)
-        self.own = {}                       # (_roads)
         self.ends = {}                      # ({(core, which end): (height, grade, cross slope)} where a junction solved leaves a
                                             # road to a connector)
         self._cores()
@@ -360,12 +360,17 @@ class Junctions:
                 out[ln.i:ln.j + 1] = np.interp(s[ln.i:ln.j + 1], s[[ln.i, ln.j]], out[[ln.i, ln.j]])
         return np.where(ch["ground"], ch["t"], out)
 
-    def _roads(self, paths):
-        """self.own {path: its heights with nothing tied to it}: of the paths with a drive law, whose terrain may not hold it, so
-        both sides of a connector aim at one road that does."""
-        paths = [p for p in sorted(paths) if p not in self.own and (np.asarray(self.pr.chains[p]["drive"]) > 0).any()]
-        chains = [self._part(p, 0, int(self.off[p + 1] - self.off[p]) - 1, n) for n, p in enumerate(paths)]
-        self.own.update((ch["path"], z) for ch, _x, z in self._solved(chains, [], [], len(chains), "road alone", None))
+    def _roads(self, asked):
+        """{core: ((height, grade) at its stretch's first sample, at its last)} of the stretches asked [(path, first sample, last,
+        core)] (_stretches), each with nothing tied to it: of those with a drive law, whose terrain may not hold it, so a
+        connector aims at a road that does. A stretch is read whole before it is asked (extent); the path past it goes on as
+        far as the map was read, and its curve bent with that."""
+        chains = [self._part(p, i0, i1, n, core=q) for n, (p, i0, i1, q) in enumerate(
+            a for a in asked if a[2] > a[1] and (np.asarray(self.pr.chains[a[0]]["drive"][a[1]:a[2] + 1]) > 0).any())]
+        out = {}
+        for ch, z, grade in self._solved(chains, [], [], len(chains), "road alone", None):
+            out[ch["core"]] = tuple((float(z[k]), float(grade[k])) for k in (0, -1))
+        return out
 
     # ---- what is asked ----
 
@@ -423,10 +428,8 @@ class Junctions:
         return self.z
 
     def _line(self, p, k):
-        """(height, grade) of the line a connector of path p aims along (_roads, else _aim) at its sample k."""
-        s, z = self.sm.s[self.sm.of(p)], self.own.get(p)
-        if z is None:
-            z = self._aim(p)
+        """(height, grade) of the line a connector of path p with no drive law aims along (_aim) at its sample k."""
+        s, z = self.sm.s[self.sm.of(p)], self._aim(p)
         a, b = max(0, k - 1), min(len(s) - 1, k + 1)
         return float(z[k]), float((z[b] - z[a]) / (s[b] - s[a]))
 
@@ -444,21 +447,20 @@ class Junctions:
     def _junctions(self, roots):
         """The junctions roots, each a program: the heights of their cores and of the roads' ends past them, and self.ends."""
         number, chains, where, out = {r: n for n, r in enumerate(roots)}, [], {}, {}
-        self._roads({self.cores[q][0] for q, r in enumerate(self.of.tolist()) if r in number})
-        for p in self.of_path if roots else ():
+        asked = [(p, *st) for p in (self.of_path if roots else ()) for st in self._stretches(p) if int(self.of[st[2]]) in number]
+        alone = self._roads([st[:4] for st in asked])
+        for p, on in itertools.groupby(asked, key=lambda st: st[0]):
             s = self.sm.s[self.sm.of(p)]
-            for i0, i1, q, a, b in self._stretches(p):
-                n = number.get(int(self.of[q]))
-                if n is None:
-                    continue
+            for _p, i0, i1, q, a, b in on:
+                n = number[int(self.of[q])]
                 u, v = self.cores[q][1] if a else i0, self.cores[q][2] if b else i1
                 where[q] = len(chains), i0
                 for i in (*range(i0, u), *range(v + 1, i1 + 1)):        # (its connectors' samples: {sample: {junction: (chain, its sample)}})
                     if self.link[self.off[p] + i] >= 0:
                         out.setdefault(int(self.off[p]) + i, {})[n] = len(chains), i - i0
                 L, x, y = (float(s[k] - s[i0]) for k in (i1, u, v))
-                aim = [(at, *self._line(p, k), float(abs(s[own] - s[k]))) for ln, at, k, own in
-                       ((a, 0.0, i0, u), (b, L, i1, v)) if ln]
+                aim = [(at, *(alone[q][e] if q in alone else self._line(p, k)), float(abs(s[own] - s[k]))) for e, (ln, at, k, own) in
+                       enumerate(((a, 0.0, i0, u), (b, L, i1, v))) if ln]
                 # (each connector two pieces of its curve of its own)
                 more = ([0.5 * x, x] if x >= 2.0 * KNOT_M else []) + ([y, 0.5 * (y + L)] if L - y >= 2.0 * KNOT_M else [])
                 chains.append(self._part(p, i0, i1, n, more, core=q, own=(u - i0, v - i0), left=(a is not None, b is not None),
@@ -479,7 +481,7 @@ class Junctions:
             elif x is not None and y is not None:
                 cps.append((x[0], a - int(self.off[c[0]]) - x[1], y[0], b - int(self.off[c[2]]) - y[1]) + tuple(c[4:]))
                 why.append(w)
-        for ch, x, z in self._solved(chains, cps, why, len(roots), "junction", self.log):
+        for ch, z, grade in self._solved(chains, cps, why, len(roots), "junction", self.log):
             u, v = ch["own"]
             o = int(self.off[ch["path"]]) + ch["first"]
             self.z[o + u:o + v + 1] = z[u:v + 1]
@@ -487,8 +489,13 @@ class Junctions:
             # That end's height, kept as the core's, was a second height at one place: the S1's tunnel at Rautenweg, solved
             # with the cell after, began 4.1 m over the road it goes on from, at the height that road has 530 m back)
             for end, k in ((e, w) for e, w in enumerate((u, v)) if ch["left"][e]):
-                grade = _curves.basis(ch["curve"], [ch["s"][k]], 1) @ x[:ch["curve"].n_control]
-                self.ends[ch["core"], end] = float(z[k]), float(grade[0]), float(self.lean[o + k])
+                self.ends[ch["core"], end] = float(z[k]), float(grade[k]), float(self.lean[o + k])
+
+    def _feet(self, c):
+        """(a, b, b1) flat: the coupling c's sample of the one road, and the two its foot on the other lies between (one twice: at a
+        sample). It is a piece's only where both are: by the first of them alone it changed with the way the path runs."""
+        a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
+        return a, b, min(b + 1, int(self.off[c[2] + 1]) - 1) if len(c) > 6 and c[6] > 0 else b
 
     def _known(self, chains, z, c, a, b, ca, i, cb, j):
         """The coupling c of a sample a to b, one of them solved elsewhere, as a law of the other's chain alone (ca, its sample i, or
@@ -564,18 +571,18 @@ class Junctions:
             piece = connected_components(sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(m, m)), directed=False)[1]
         for ch, g in zip(chains, piece.tolist()):
             ch["piece"] = g
-        for ch, _x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
+        for ch, z, _grade in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
             o = int(self.off[ch["path"]]) + ch["first"]
             self.z[o:o + len(z)] = z            # (its ends too: its first and last metres have heights with it)
 
     def _lone(self, paths):
         """The paths no road meets, each alone."""
         chains = [self._part(p, 0, int(self.off[p + 1] - self.off[p]) - 1, n) for n, p in enumerate(paths)]
-        for ch, _x, z in self._solved(chains, [], [], len(chains), "road alone", []):
+        for ch, z, _grade in self._solved(chains, [], [], len(chains), "road alone", []):
             self.z[self.sm.of(ch["path"])] = z
 
     def _solved(self, chains, cps, why, count, what, log):
-        """[(chain, its unknowns, its heights)] of those with an answer, of count pieces (each chain's "piece") posed as one
+        """[(chain, its heights, its grades)] of those with an answer, of count pieces (each chain's "piece") posed as one
         program and solved each by itself. What each is goes to log, self.past, .parted, .joined and .failed, the cross slopes to
         self.lean; nothing where log is None. They are posed in the order of their own places, and what ties them in theirs: a
         path's number is its members' least key, another where more of the map is read, and a program in another order is
@@ -624,7 +631,8 @@ class Junctions:
                     u, v = ch.get("own", (0, len(ch["s"]) - 1))
                     mine = (on >= u) & (on <= v)
                     self.lean[o + on[mine]] = np.asarray(ch["bank0"], np.float64)[on[mine]] + x[ch["curve"].n_control:][mine]
-                out.append((ch, x, np.asarray(_curves.basis(ch["curve"], ch["s"]) @ x[:ch["curve"].n_control]).ravel()))
+                z, grade = (np.asarray(_curves.basis(ch["curve"], ch["s"], k) @ x[:ch["curve"].n_control]).ravel() for k in (0, 1))
+                out.append((ch, z, grade))
         if log is None:
             return out
         got = _solve._surface_rows(problem, lp.lay["off"], lp.lay["coff"], lp.lay["N"], lp.lay["Z"], lp.lay["E"], lp.lay["bank0"])

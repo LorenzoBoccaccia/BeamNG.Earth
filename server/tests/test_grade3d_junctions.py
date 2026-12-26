@@ -509,3 +509,43 @@ def test_the_order_of_the_roads_at_a_place_is_read_there():
         assert min(at.values()) >= 0 and at["a"] != at["b"]
         first.append(min(at, key=at.get))
     assert len(set(first)) == 1, first
+
+
+def _window(ms, elev=_hills):
+    """The heights and the cross slopes of the roads of ms within 800 m of the origin, solved with the junctions of those within
+    400 m: {member key: (its samples' places, heights, cross slopes toward its line's left)}, read the way it is drawn."""
+    linenet.reset()
+    net, sm, pr, _js = _posed(ms, elev)
+    cuts = np.zeros(len(sm), bool)
+    for x in (-1500.0, -900.0, 900.0, 1500.0):
+        cuts[np.hypot(sm.xy[:, 0] - x, sm.xy[:, 1]).argmin()] = True
+    js = junctions.Junctions(net, sm, pr, cuts=cuts)
+    js.extent((np.abs(sm.xy[:, 0]) < 400.0) & (np.abs(sm.xy[:, 1]) < 400.0))
+    z = js.place()
+    assert not js.failed, js.failed
+    out = {}
+    for p, path in enumerate(net.paths):
+        for i, forward in path.parts:
+            on = np.flatnonzero((sm.member == i) & np.isfinite(z) & (np.hypot(*sm.xy.T) < 800.0))
+            on = on if forward else on[::-1]
+            if len(on):
+                out[str(net.members[i].key)] = sm.xy[on], z[on], js.lean[on] * (1.0 if forward else -1.0), forward
+    return out, pr
+
+
+def _same(a, b):
+    """The members of both (_window), none of whose heights or cross slopes differ in a bit."""
+    keys = sorted(set(a) & set(b))
+    for k in keys:
+        for what, x, y in zip(("places", "heights", "cross slopes"), a[k], b[k]):
+            assert x.shape == y.shape and np.array_equal(x, y), (k, what, np.abs(x - y).max() if x.shape == y.shape else (x.shape, y.shape))
+    return keys
+
+
+def test_what_a_junction_aims_at_is_read_off_its_own_stretch_of_the_road():
+    # (the A61, #791: the line a connector's far end aims at was the whole path's, solved as far as it had been read)
+    ms = [_m("main", _line(-1700, 0, 1700, 0), cls="primary")] + _bridge(0.0, "a")
+    steep = lambda xy: _hills(xy) + 14.0 * np.tanh((xy[:, 0] - 1440.0) / 25.0)
+    near, _p = _window(ms, steep)
+    far, _p = _window(ms + [_m("on", _line(1700, 0, 2900, 0), cls="primary")], steep)
+    assert "main" in _same(near, far)
