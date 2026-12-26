@@ -3,7 +3,7 @@ import numpy as np
 
 import linenet
 from gradeshapes import Member, TRAIN_HALF_M
-from grade3d import curves, ground, junctions, laws, layers, network, outputs, problem, region, samples
+from grade3d import curves, ground, junctions, laws, layers, network, outputs, problem, region, samples, surfaces
 
 
 def _line(x0, y0, x1, y1, step=10.0):
@@ -544,6 +544,29 @@ def test_a_road_leaving_another_on_its_bridge_s_approach_is_one_surface_with_it_
     assert np.abs(z[off][i] - of_up).max() < 0.03, (z[off][i], of_up)
     low = sm.of(_path(net, "low"))
     assert np.abs(z[low] - 10.0).max() < 0.2 and np.abs(z[off][-10:] - 10.0).max() < 0.1       # (each at its ground past it, AGENTS.md 3)
+
+
+def _overlapping(led, point, foot):
+    """The rows of the road along point (its middle sample there), read as overlapping the road led with its foot at that road's sample
+    nearest foot (surfaces._by_height)."""
+    (x, y), way = point, np.array([3.0, 4.0]) / 5.0
+    net, sm, pr, _js = _posed([_m("led", led), _m("other", np.stack([np.array([x, y]) + way * v for v in (-40.0, 0.0, 40.0)]))])
+    p, q = _path(net, "other"), _path(net, "led")
+    i, j = (int(np.argmin(np.hypot(*(sm.xy[sm.of(k)] - at).T))) for k, at in ((p, point), (q, foot)))
+    assert np.hypot(*(sm.xy[sm.of(p)][i] - point)) < 0.01 and np.hypot(*(sm.xy[sm.of(q)][j] - foot)) < 2.1
+    sm.loose = [(p, i, q, j, 0.0, float(np.hypot(*(sm.xy[sm.of(q)][j] - point))), 0)]
+    rank = np.zeros(len(pr.chains), np.int64)
+    rank[p] = 1
+    return surfaces._by_height(net, sm, pr.chains, set(), rank, {}, np.array([True, True]), np.array([4.0, 4.0]))
+
+
+def test_a_road_is_held_to_another_it_overlaps_only_where_it_is_beside_it():
+    # (#959: the street at Orte, 2.6 m past the end of its overbridge's approach and 3.1 m to its side, was held to the approach's height
+    # 3.4 m before that end, and stood 1 m up)
+    assert not _overlapping(_line(-200, 0, 0, 0), (2.6, 3.1), (-4.0, 0.0))
+    assert _overlapping(_line(-200, 0, 0, 0), (-100.0, 3.1), (-100.0, 0.0))
+    # (the outside of a bend: its corner is the nearest place of the line, though the point is square to neither leg)
+    assert _overlapping(np.concatenate([_line(-200, 0, 0, 0)[:-1], _line(0, 0, 0, -200)]), (2.5, 2.5), (0.0, 0.0))
 
 
 def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
