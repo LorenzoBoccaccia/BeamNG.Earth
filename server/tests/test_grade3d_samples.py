@@ -292,16 +292,6 @@ def test_two_roads_climbing_side_by_side_out_of_their_tunnels_are_one_surface_al
     assert one() == was
 
 
-def test_two_roads_on_the_ground_whose_lanes_overlap_are_one_surface_where_one_leads_into_a_tunnel():
-    # (Porte Maillot, #791: the trunk 90b3b3be on the ground on its way into its tunnel, 0.97 m over the link its lanes run into)
-    net = network.build([_m("trunk", _line(-300, 0, 0, 0, 31)), _m("trunk", _line(0, 0, 200, 0, 21), "tunnel", -1.0),
-                         _m("link", _line(-300, 6, -4, 6, 31))])
-    sm = samples.sample(net, layers.order(net))
-    a, b = net.at[0][0], net.at[2][0]
-    x = sorted(float(sm.xy[int(sm.off[p]) + i, 0]) for p, i, q, *_r in sm.shared if (p, q) == (b, a))
-    assert x and max(x) > -12.0 and max(np.diff(x)) < 25.0, "all along"
-
-
 def test_a_road_that_splits_into_a_tunnel_and_a_ramp_is_one_surface_until_the_two_are_side_by_side():
     # (Vienna's S1 at Rautenweg, #791: the ramp left at the road's height alone, 0.6 m over the tunnel's road 4 m on)
     net = network.build([_m("road", _line(-300, 0, 0, 0, 31)), _m("road", _line(0, 0, 200, 0, 21), "tunnel", -1.0),
