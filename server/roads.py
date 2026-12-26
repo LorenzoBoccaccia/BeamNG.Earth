@@ -1962,10 +1962,9 @@ def bridge_levels(feats, i):
     return lv * rings
 
 
-def _tagged(feats, i, want, spans):
-    """[(a flag of that kind, a level rule of its sign)] of each (start, end) span of feature i's off-ground range of kind
-    want ("bridge" | "tunnel"): whether OSM's bridge / tunnel tag (Overture's is_bridge / is_tunnel) overlaps it, and
-    whether its layer (above or below 0) does."""
+def _tag_ranges_of(feats, i, want):
+    """(starts, ends, starts, ends): feature i's stretches with OSM's bridge / tunnel tag (Overture's is_bridge / is_tunnel), by
+    want ("bridge" | "tunnel"), and those with a layer of its sign (above or below 0)."""
     memo = feats.__dict__.get("_layer_rule_rows")
     if memo is None:
         memo = feats.__dict__["_layer_rule_rows"] = (_tag_rule_rows(feats.rules.get("flags"), "flags"),
@@ -1973,8 +1972,7 @@ def _tagged(feats, i, want, spans):
     k = 1 if want == "bridge" else 2
     (ff, fa, fb, fk), (lf, la, lb, lk) = memo
     fs, ls = (ff == i) & (fk == k), (lf == i) & (lk == k)
-    fa, fb, la, lb = fa[fs], fb[fs], la[ls], lb[ls]
-    return [(bool(np.any((fa < e) & (fb > s))), bool(np.any((la < e) & (lb > s)))) for s, e in spans]
+    return fa[fs], fb[fs], la[ls], lb[ls]
 
 
 def _layered(feats, i, want, spans):
@@ -1985,7 +1983,8 @@ def _layered(feats, i, want, spans):
     Maillot's westbound Avenue du General de Gaulle, layer 1 with no bridge tag over the tunnels under it, was held
     6.35 m over its own eastbound carriageway beside it, the two at one node 20 m away, and its block had no answer). A
     range of neither (the lidar's elevated stretch) is a structure."""
-    return [layer and not flag for flag, layer in _tagged(feats, i, want, spans)]
+    fa, fb, la, lb = _tag_ranges_of(feats, i, want)
+    return [bool(((la < e) & (lb > s)).any() and not ((fa < e) & (fb > s)).any()) for s, e in spans]
 
 
 def bridge_layered(feats, i):
@@ -2007,11 +2006,14 @@ def tunnel_layered(feats, i):
 
 
 def tunnel_under(feats, i):
-    """Whether the map has each tunnel_parts(feats, i) under the ground, in the same ring/part order: tagged a tunnel, at a
-    layer below 0. Overture's is_tunnel is any tunnel=*, a building's passage (tunnel=building_passage) too, which is on the
+    """Whether the map has each tunnel_parts(feats, i) under the ground, in the same ring/part order: some of it is both
+    tagged a tunnel and at a layer below 0 (a part joins ways that touch: a building's passage at no layer and the covered
+    way after it at layer -1 are neither under the ground, #973). Overture's is_tunnel is any tunnel=*, a building's passage (tunnel=building_passage) too, which is on the
     ground: OSM gives it no layer (of the 205 tunnel ways of the drivability sites on 2026-12-24, 149 of 154 with tunnel=yes
     have a layer below 0, 45 of 50 passages none)."""
-    got = [flag and layer for flag, layer in _tagged(feats, i, "tunnel", _tunnel_spans(feats, i))]
+    fa, fb, la, lb = _tag_ranges_of(feats, i, "tunnel")
+    start, end = np.maximum.outer(fa, la), np.minimum.outer(fb, lb)
+    got = [bool((np.maximum(start, s) < np.minimum(end, e)).any()) for s, e in _tunnel_spans(feats, i)]
     return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
 
 
