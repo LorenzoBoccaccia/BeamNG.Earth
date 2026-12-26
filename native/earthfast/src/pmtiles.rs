@@ -970,11 +970,14 @@ fn between(v: &J) -> Option<(f64, f64)> {
 /// of it hundreds of metres off (a rail bridge over a road at 50.5407,16.1974 stood 880 m away; the Gotthard's tunnels).
 /// The segment's connectors (each with its `at` and a point in the connector layer) are on the line, so they tie `at`
 /// to the arc along the line we have. `at` -> fraction of OUR line, linear between the connectors and past the ends of
-/// them by their overall scale.
+/// them by their overall scale. A cut line with one connector on it ends before the next one along the segment: that one is
+/// put at the cut, the least the segment can go on, and is no connector of the line we have: no road meets it there (the Gotthard's road tunnel, 17 km with a connector at 0 and the next at
+/// 0.93, was a road on the ground over its last 116 m before the cut, 900 m under the mountain's surface).
 #[derive(Clone, Debug)]
 struct Anchors {
     at: Vec<f64>,
     fr: Vec<f64>,
+    past: Vec<f64>,         // the `at` of the connectors put at a cut
 }
 
 /// m the anchors may differ from the identity (`at` = fraction of our line) by before they are used: a whole line
@@ -1008,6 +1011,9 @@ fn remap(a: &Option<Anchors>, b: Option<(f64, f64)>) -> Option<Option<(f64, f64)
         Some(b) => b,
         None => return Some(None),
     };
+    if s == e && a.past.contains(&s) {
+        return None;
+    }
     let (ms, me) = (a.map(s), a.map(e));
     const EPS: f64 = 1e-6;
     if me < -EPS || ms > 1.0 + EPS {
@@ -1511,11 +1517,13 @@ fn junction_vertices(lines: &mut [Vec<Vec<P>>], p: &Props, conns: &HashMap<Strin
 }
 
 /// The anchors (Anchors) of a line made of lines[..][0] in order: its connectors with 0 <= at <= 1 that are vertices of
-/// it (junction_vertices put the mid-line ones in), in `at` order, each at its arc along the line. None where there
-/// are fewer than two, or where they agree with the identity to ANCHOR_MIN_DEV_M (a line that came whole).
-fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz: u8) -> Option<Anchors> {
+/// it (junction_vertices put the mid-line ones in), in `at` order, each at its arc along the line; where a cut line has
+/// one alone, the next either way at the line's ends. None where there are fewer than two, or where they agree with the
+/// identity to ANCHOR_MIN_DEV_M (a line that came whole).
+fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz: u8, cut: bool) -> Option<Anchors> {
     let js = p.json("connectors");
     let mut cs: Vec<(f64, P)> = vec![];
+    let mut all: Vec<f64> = vec![];
     for x in js.as_array()? {
         let at = match x.get("at").and_then(|v| v.as_f64()) {
             Some(a) => a,
@@ -1524,11 +1532,12 @@ fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz
         if !(0.0..=1.0).contains(&at) {
             continue;
         }
+        all.push(at);
         if let Some(q) = x.get("connector_id").and_then(|v| v.as_str()).and_then(|c| conns.get(c)) {
             cs.push((at, *q));
         }
     }
-    if cs.len() < 2 {
+    if cs.is_empty() || (cs.len() < 2 && !cut) {
         return None;
     }
     cs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -1559,6 +1568,22 @@ fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz
         at.push(a);
         fr.push(f);
     }
+    let mut past = vec![];
+    if cut && at.len() == 1 {
+        let (a, f) = (at[0], fr[0]);
+        let before = all.iter().copied().filter(|&x| x < a).fold(f64::NEG_INFINITY, f64::max);
+        let after = all.iter().copied().filter(|&x| x > a).fold(f64::INFINITY, f64::min);
+        if before.is_finite() && f > 0.0 {
+            at.insert(0, before);
+            fr.insert(0, 0.0);
+            past.push(before);
+        }
+        if after.is_finite() && f < 1.0 {
+            at.push(after);
+            fr.push(1.0);
+            past.push(after);
+        }
+    }
     let n = at.len();
     if n < 2 || at[n - 1] - at[0] <= 0.0 || fr[n - 1] - fr[0] <= 0.0 {
         return None;
@@ -1570,7 +1595,7 @@ fn line_anchors(lines: &[Vec<Vec<P>>], p: &Props, conns: &HashMap<String, P>, tz
     if dev < ANCHOR_MIN_DEV_M {
         return None;
     }
-    Some(Anchors { at, fr })
+    Some(Anchors { at, fr, past })
 }
 
 /// Where a whole feature is owned (mapdata: the cell holding its cx / cy, the bbox centre): the bbox centre, unless
@@ -1678,7 +1703,8 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
         let (ti0, fi0) = occ[0];
         let f0 = &tiles[ti0].lay().unwrap().feats[fi0];
         let kind = f0.gtype;
-        let before = need.want.len();
+        // (the tiles this feature wants, apart from the others': two roads cut at one tile are both cut)
+        let others = std::mem::take(&mut need.want);
         let mut anchors: Option<Anchors> = None;
         let (parts, clipped) = match kind {
             POINT => {
@@ -1703,7 +1729,7 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
                     let p = Props { lay, tags: &f0.tags };
                     junction_vertices(&mut l, &p, cp);
                     if spec.road_rules && anchors_on() {
-                        anchors = line_anchors(&l, &p, cp, tz);
+                        anchors = line_anchors(&l, &p, cp, tz, !need.want.is_empty());
                     }
                 }
                 (l, false)
@@ -1715,10 +1741,11 @@ fn build(tiles: &[Tile], cell: (u8, i64, i64), tz: u8, spec: &Spec, cap: i64) ->
             POLYGON => (whole_polygon(occ, tiles, &parts_of, &mut need), false),
             _ => continue,
         };
-        if need.want.len() > before {
+        if !need.want.is_empty() {
             partial += 1;
             partial_ids.push(id.clone());
         }
+        need.want.extend(others);
         if parts.is_empty() {
             continue;
         }
