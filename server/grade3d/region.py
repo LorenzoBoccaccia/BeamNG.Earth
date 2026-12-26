@@ -361,7 +361,7 @@ def _given(net, sm, parts):
             if d[k] <= END_M:
                 way = np.sign(cos[k])
                 out[v], grade[v], lean[v] = e[k, 4], way * e[k, 5], way * e[k, 6]
-    return out, lean, grade
+    return tuple(junctions.stated(v) for v in (out, lean, grade))
 
 
 def where(planner, pts):

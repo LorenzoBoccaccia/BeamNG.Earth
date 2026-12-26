@@ -10,7 +10,7 @@ import grading
 import linenet
 import mapcells
 from gradeshapes import Member
-from grade3d import outputs, region
+from grade3d import junctions, outputs, region
 
 
 def _line(x0, y0, x1, y1, step=20.0):
@@ -111,6 +111,25 @@ def test_a_cell_is_solved_once(monkeypatch):
     assert b is a and a.prof and solves == [str(home)]
     # (a place on its roads is in it: nothing solved for it)
     assert region.solved_at(pl, [[0.0, 0.0]])[0] is a and solves == [str(home)]
+
+
+def test_a_part_gives_the_next_solve_its_heights_and_cross_slopes_to_the_last_bit(monkeypatch):
+    # (the A20's roads came out 1e-13 m apart by which of its cells was solved first: a slope kept along the map's axes and
+    # turned back to its road's)
+    c, s = np.cos(0.3), np.sin(0.3)
+    pl = _Planner([m._replace(line=m.line @ np.array([[c, s], [-s, c]])) for m in _city(-800, 800)])
+    left, leans = [], region._leans
+    monkeypatch.setattr(region, "_leans", lambda *a: left.append(a) or leans(*a))
+    parts = region.solved(pl, [mapcells.cell_of(45.0, 7.0)])
+    (net, sm, z, _flat), = left
+    lean = junctions.stated(0.05 * np.sin(sm.xy[:, 0] / 70.0))
+    part = region.Part({}, parts[0].prof, 0.0, {}, leans=leans(net, sm, z, lean))
+    got_z, got_lean, _grade = region._given(net, sm, [part])
+    on = np.isfinite(got_z)
+    np.testing.assert_array_equal(got_z[on], z[on])
+    on = np.isfinite(got_lean)
+    assert on.sum() > 100
+    np.testing.assert_array_equal(got_lean[on], lean[on])
 
 
 def test_roads_with_no_answer_are_solved_once_too(monkeypatch, tmp_path):
