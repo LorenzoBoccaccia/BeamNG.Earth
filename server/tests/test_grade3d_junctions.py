@@ -569,6 +569,70 @@ def test_a_road_is_held_to_another_it_overlaps_only_where_it_is_beside_it():
     assert _overlapping(np.concatenate([_line(-200, 0, 0, 0)[:-1], _line(0, 0, 0, -200)]), (2.5, 2.5), (0.0, 0.0))
 
 
+def _looping():
+    """A road along y = 0 whose bridge at x = 0 it passes under itself, southward along x = 0, after a loop of 100 m radius."""
+    turn = np.radians(np.linspace(-90.0, 180.0, 60))
+    round_ = np.stack([100.0 + 100.0 * np.cos(turn), 100.0 + 100.0 * np.sin(turn)], axis=1)
+    down = np.concatenate([_line(40, 0, 100, 0)[:-1], round_[:-1], _line(0, 100, 0, -300)])
+    return [_m("loop", _line(-300, 0, -40, 0)), _m("over", _line(-40, 0, 40, 0), "deck", level=1.0), _m("loop", down)]
+
+
+def _feet(net, sm, pr, key, on):
+    """[(the place of a sample of road key, its foot's on the road on, that foot's station)] of its rows on that road's surface."""
+    p, q = _path(net, key), _path(net, on)
+    a, b, s = sm.xy[sm.of(p)], sm.xy[sm.of(q)], sm.s[sm.of(q)]
+    return [(a[c[1]], b[c[3]] + c[6] * (b[min(c[3] + 1, len(b) - 1)] - b[c[3]]), s[c[3]] + c[6] * (s[min(c[3] + 1, len(s) - 1)] - s[c[3]]))
+            for c in pr.couplings if c[4] == "on" and c[0] == p and c[2] == q]
+
+
+def test_a_road_joining_a_bridge_that_its_road_loops_back_under_is_on_the_bridge_s_surface_to_its_end():
+    # (#968, Zurich's Europabruecke: 8afc499e ends on the ramp 4b40ebb6 half a metre past where the ramp's own ground passes under it. Its
+    # last sample but one, over that ground's line, was held to it: 6.35 m in half a metre, and the bridge stood 98 m up)
+    ms = _looping() + [_m("on", _line(-300, -150.25, -60, -30.25)), _m("on", _line(-60, -30.25, 0.5, 0), "deck", level=1.0)]
+    net, sm, pr, js, z = _solve(ms, lambda xy: np.full(len(xy), 10.0))
+    assert _path(net, "over") == _path(net, "loop")
+    feet = _feet(net, sm, pr, "on", "over")
+    assert any(abs(a[0]) < 0.3 for a, _f, _s in feet) and max(st for _a, _f, st in feet) < 320.0, feet
+    _cleared(net, sm, pr, z)
+    on = sm.of(_path(net, "on"))
+    assert np.abs(np.diff(z[on]) / np.diff(sm.s[on])).max() < 0.15 and z.max() < 20.0, (z[on], z.max())
+
+
+def test_a_road_joining_the_ground_under_a_bridge_of_the_same_road_is_on_the_ground_s_surface():
+    # (#958, Zurich's Duttweilerbruecke: 3c8491b7 joins the tertiary 4f448495 by the bridge that tertiary comes back over itself on. Its first
+    # sample past the pavement is nearer the bridge than the ground it joined, and was held to it, which must clear it: no answer)
+    ms = _looping() + [_m("on", np.array([[0.0, -7.2], [25.0, -7.2], [200.0, -150.0]]))]
+    net, sm, pr, js, z = _solve(ms, lambda xy: np.full(len(xy), 10.0))
+    feet = _feet(net, sm, pr, "on", "loop")
+    assert any(a[0] > 7.5 for a, _f, _s in feet) and min(st for _a, _f, st in feet) > 600.0, feet
+    on = sm.of(_path(net, "on"))
+    assert np.abs(z[on] - 10.0).max() < 0.1, z[on]
+
+
+def test_a_road_joining_a_roundabout_where_its_line_begins_is_on_its_surface_either_side_of_there():
+    turn = np.radians(np.linspace(0.0, 360.0, 49))
+    ring = 25.0 * np.stack([np.cos(turn), np.sin(turn)], axis=1)
+    for side in (1.0, -1.0):                # (from either side of the place the ring's line begins and ends; it leaves the ring and comes back)
+        linenet.reset()
+        slip = np.stack([25.0 * np.cos(np.radians([4.0, -8.0, -25.0, -50.0, -62.0])) * np.array([1.0, 1.08, 1.7, 1.08, 1.0]),
+                         side * 25.0 * np.sin(np.radians([4.0, -8.0, -25.0, -50.0, -62.0])) * np.array([1.0, 1.08, 1.7, 1.08, 1.0])], axis=1)
+        net, sm, pr, js, z = _solve([_m("ring", ring), _m("slip", slip, cls="residential"), _m("out", _line(-25, 0, -200, 0))])
+        feet = _feet(net, sm, pr, "slip", "ring")
+        assert len(feet) > 4 and max(np.hypot(*(a - f)) for a, f, _s in feet) < 25.0
+        line = sm.xy[sm.of(_path(net, "ring"))]
+        for a, f, _s in feet:               # (each at the ring's nearest place: it has no other pass)
+            assert np.hypot(*(a - f)) < np.hypot(*(line - a).T).min() + 1e-6, (a, f)
+
+
+def test_a_foot_goes_on_over_the_first_point_of_a_closed_line_and_past_no_end_of_an_open_one():
+    ring = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]])
+    assert surfaces._foot(ring, 0, 0.1, np.array([-1.0, 3.0])) == (3, 0.7)
+    assert surfaces._foot(ring, 3, 0.9, np.array([4.0, -1.0])) == (0, 0.4)
+    assert surfaces._foot(ring[:4], 0, 0.1, np.array([-1.0, 3.0])) is None and surfaces._foot(ring[:4], 2, 0.9, np.array([-1.0, 9.0])) is None
+    # (the outside of a corner: the corner)
+    assert surfaces._foot(ring, 0, 0.9, np.array([12.0, -1.0])) == (0, 1.0) and surfaces._foot(ring, 1, 0.1, np.array([12.0, -1.0])) == (0, 1.0)
+
+
 def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     # (Tamar, Silistra, Vienna's Kennedybruecke: an inside wheel climbed 0.11 to 0.18 m from the one leg to the other in a metre)
     line = np.concatenate([_line(-300, 0, 0, 0)[:-1], _line(0, 0, 0, 300)])

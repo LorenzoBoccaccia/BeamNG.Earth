@@ -56,16 +56,35 @@ def _unit(xy, i, j):
     return d / n if n > 0 else np.zeros(2)
 
 
-def _foot(xy, q):
-    """(j, t) of the point q's foot on the line xy; None past either end."""
-    a, ab = xy[:-1], np.diff(xy, axis=0)
-    L2 = np.maximum((ab * ab).sum(1), 1e-12)
-    t = ((q - a) * ab).sum(1) / L2
-    tc = np.clip(t, 0.0, 1.0)
-    j = int(np.argmin(np.hypot(*(a + tc[:, None] * ab - q).T)))
-    if (j == 0 and t[j] < 0.0) or (j == len(ab) - 1 and t[j] > 1.0):
-        return None
-    return j, float(tc[j])
+def _closed(xy):
+    """Whether the line xy goes on over its first point."""
+    return len(xy) > 2 and float(np.hypot(*(xy[0] - xy[-1]))) < 1.0
+
+
+def _foot(xy, j, t, q):
+    """(j, t) of the point q's foot on the line xy, on the pass of it that is at t of the way from its sample j to the next: the line is
+    followed from there for as long as it comes nearer to q, over its first point where it is closed. None past either end. Its
+    nearest point of all may be on another pass: at the Europabruecke in Zurich a ramp loops under its own bridge 0.5 m before
+    the road that joins it up there, and that road was held to the ramp's lower pass, 6.35 m down (#968)."""
+    n, loop = len(xy) - 1, _closed(xy)
+
+    def along(k):
+        ab = xy[k + 1] - xy[k]
+        return float((q - xy[k]) @ ab) / max(float(ab @ ab), 1e-12)
+    j = min(j, n - 1)
+    r = along(j)
+    way = int(r > 1.0) - int(r < 0.0)
+    while way and (r > 1.0 if way > 0 else r < 0.0):
+        k = j + way
+        if not 0 <= k < n:
+            if not loop:
+                return None
+            k %= n
+        r = along(k)
+        if (r <= 0.0) if way > 0 else (r >= 1.0):       # (the corner between the two is the nearest)
+            return (j, 1.0) if way > 0 else (k, 1.0)
+        j = k
+    return j, r
 
 
 def corners(xy, s, lane, ground):
@@ -103,7 +122,7 @@ def _own_bank(network, samples, p, ground):
     out = np.zeros(len(xy))
     if len(xy) < 3:
         return out
-    loop = np.hypot(*(xy[0] - xy[-1])) < 1.0
+    loop = _closed(xy)
     cut = np.flatnonzero(np.diff(np.where(ground, member, -1))) + 1
     for k in np.split(np.arange(len(xy)), cut):
         of = network.members[member[k[0]]]
@@ -120,9 +139,9 @@ def _own_bank(network, samples, p, ground):
     return out
 
 
-def edges(xa, i, wa, xb, sb, j, t, d, wb, own=False):
-    """The "edges" of the module's docstring: of the line xa at its sample i, wa m wide either side, on the line xb (its stations sb),
-    wb m either side, where the foot of i is d m to its left, at t between its samples j and j + 1. None between those two, b's
+def edges(xa, i, wa, xb, j, t, d, wb, own=False):
+    """The "edges" of the module's docstring: of the line xa at its sample i, wa m wide either side, on the line xb, wb m
+    either side, where the foot of i is d m to its left, at t between its samples j and j + 1. None between those two, b's
     heights being read at its samples, but where a's own cross slope is not b's surface's already (own)."""
     from .problem import MERGE_DEG
     if len(xa) < 2 or len(xb) < 2:
@@ -138,14 +157,11 @@ def edges(xa, i, wa, xb, sb, j, t, d, wb, own=False):
         return ()
     if lo >= hi:
         return ()
-    at = sb[j] + t * (sb[min(j + 1, len(sb) - 1)] - sb[j])
-    k0 = max(0, int(np.searchsorted(sb, at - 2.0 * wa)) - 1)
-    k1 = min(len(sb), int(np.searchsorted(sb, at + 2.0 * wa)) + 2)
     out = []
     for e in (lo, hi):
-        foot = _foot(xb[k0:k1], xa[i] + e * n)
-        if foot is not None and (own or foot[0] + k0 != j):
-            k, r = foot[0] + k0, foot[1]
+        foot = _foot(xb, j, t, xa[i] + e * n)
+        if foot is not None and (own or foot[0] != j):
+            k, r = foot
             w = _unit(xb, k, k + 1)
             out.append((float(e), k - j, r, float((xa[i] + e * n - xb[k] - r * (xb[k + 1] - xb[k])) @ np.array([-w[1], w[0]]))))
     return tuple(out)
@@ -187,7 +203,7 @@ def _by_height(network, samples, chains, held, rank, on, road, paint):
         cos = float(_unit(xa, i - 1, i + 1) @ v)
         kinds = samples.member[[int(samples.off[pa]) + i, int(samples.off[pb]) + j, int(samples.off[pb]) + j + 1]]
         if road[kinds].all() and abs(d) < paint[kinds[1]] + paint[kinds[0]] * abs(cos):
-            over = edges(xa, i, paint[kinds[0]], xb, np.asarray(chains[pb]["s"], np.float64), j, t, d, paint[kinds[1]], True)
+            over = edges(xa, i, paint[kinds[0]], xb, j, t, d, paint[kinds[1]], True)
             earth = road[samples.member[samples.of(pb)]]
             over = tuple(e for e in over if earth[[j + e[1], j + e[1] + 1]].all())
             out.append((pa, i, pb, j, "on", d, t, None, False, False, ((0.0, 0, t, d), *over)))
@@ -230,10 +246,10 @@ def lay(network, samples, chains, held):
         at, xa = on[pa], samples.xy[samples.of(pa)]
         n = len(xa)
         for i in sorted(at):                # (the first sample past the pavement: a's own curve starts there)
-            for k in (i - 1, i + 1):
+            for k in (i - 1, i + 1):        # (on the pass of the other road the pavement is on)
                 if 0 <= k < n and k not in at:
                     pb = at[i][0]
-                    foot = _foot(samples.xy[samples.of(pb)], xa[k]) if len(samples.xy[samples.of(pb)]) > 1 else None
+                    foot = _foot(samples.xy[samples.of(pb)], *at[i][1:], xa[k]) if len(samples.xy[samples.of(pb)]) > 1 else None
                     if foot is not None and (pa, k, pb) not in held:
                         at[k] = (pb, *foot)
         own = sorted(at)
@@ -258,7 +274,7 @@ def lay(network, samples, chains, held):
             level = pb in joined.get((pa, i), ()) and abs(d) < 0.01       # (the map's own join holds the two at one height)
             a, b = (int(samples.member[int(samples.off[p]) + k]) for p, k in ((pa, i), (pb, j)))
             sb = np.asarray(chains[pb]["s"], np.float64)
-            over = edges(xa, i, paint[a], xb, sb, j, float(t), d, paint[b]) if road[a] and road[b] else ()
+            over = edges(xa, i, paint[a], xb, j, float(t), d, paint[b]) if road[a] and road[b] else ()
             earth = road[samples.member[samples.of(pb)]]
             over = tuple(e for e in over if earth[[j + e[1], j + e[1] + 1]].all())
             # (where the pavement over it ends b's own curve goes on)
