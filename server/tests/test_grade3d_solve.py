@@ -563,6 +563,19 @@ def test_a_tunnel_into_a_hill_or_in_a_cutting_the_heightmap_shows_keeps_its_entr
         assert np.allclose(sol.z, _alone_in_a_tunnel(elev, under=False)[2].z, atol=0.02)
 
 
+def test_a_street_over_a_tunnel_stays_at_its_ground_where_the_ground_beside_it_is_higher():
+    # (Breitenleer's streets, #957: the ground over the tunnel is read up to 15 m along it, 4 m over the street here, and the
+    # street was free to rise by as much before the tunnel went down)
+    ms = [_m("street", _line(0, -300, 0, 300, 61)), _m("tube", _line(-30, 0, 30, 0, 7), "tunnel", level=-1.0)._replace(under=True),
+          _m("w", _line(-430, 0, -30, 0, 41)), _m("e", _line(30, 0, 430, 0, 41))]
+    net, sm, _lw, pr, sol, got = _run(ms, lambda xy: 10.0 + np.clip(np.abs(xy[:, 0]) - 6.0, 0.0, 4.0))
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    assert got["clear_short_max"] < 1e-5, got
+    assert abs(_z(net, sm, sol, "street", y=0.0) - 10.0) < 0.1
+    need = max(float(q[5]) for q in pr.couplings if q[4] == "ge")
+    assert _z(net, sm, sol, "tube", x=0.0) < 10.0 - need + 0.1
+
+
 def test_a_tunnel_begins_at_its_roads_ground_where_a_viaduct_s_approach_costs_nothing():
     # (Popoli's two motorway tunnels, #957: 20 m of road between the viaduct over the valley's roads and the mouth, all of it within
     # the viaduct's reach and free, so no entrance was held there: they began 3.8 m under their road's ground)
