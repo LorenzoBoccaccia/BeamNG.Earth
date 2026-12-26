@@ -485,7 +485,7 @@ def test_a_road_ending_in_a_wide_road_s_middle_is_one_surface_with_it_to_its_edg
     # primary it ends in, whose carriageway lay flat over it: a ledge of 0.12 m along the primary's edge)
     ms = [_m("wide", _line(-300, 0, 300, 0), cls="primary")._replace(kmh=30.0, half=14.0, lane=10.0, paint=11.0),
           _m("ramp", _line(0, -300, 0, 0), cls="primary_link")._replace(kmh=50.0, half=8.0, lane=3.3, paint=5.0)]
-    net, sm, pr, js, z = _solve(ms, lambda xy: 10.0 + 0.10 * np.minimum(xy[:, 1], 0.0))
+    net, sm, pr, js, z = _solve(ms, lambda xy: 10.0 + 0.10 * np.minimum(xy[:, 1] + 4.0, 0.0))
     wide, ramp = _path(net, "wide"), _path(net, "ramp")
     (row,) = [c for c in pr.couplings if c[4] == "on" and c[0] == wide and c[2] == ramp and np.hypot(*sm.xy[js._flat(wide, c[1])]) < 0.01]
     at = np.array([1.0, 4.0, 8.0, 11.0])        # (m into the ramp from the wide road's line, to its carriageway's edge)
