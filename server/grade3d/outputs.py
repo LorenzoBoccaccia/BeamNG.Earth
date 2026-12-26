@@ -42,11 +42,12 @@ def pieces_on_paths(network, samples, z):
     for p, path in enumerate(network.paths):
         sl = samples.of(p)
         s, zp, xyp = samples.s[sl], np.asarray(z[sl], np.float64), samples.xy[sl]
+        ends_s = [float(x) for x in path.start[1:]] + [float(path.length)]
         for k, (i, forward) in enumerate(path.parts):
             line = net.lines[i]
             if len(line) < 2:
                 continue
-            a, b = float(path.start[k]), float(path.start[k] + net.L[i])
+            a, b = float(path.start[k]), ends_s[k]
             inner = (s > a + 1e-6) & (s < b - 1e-6)
             ends = (line[0], line[-1]) if forward else (line[-1], line[0])
             xy = np.concatenate([ends[0][None], xyp[inner], ends[1][None]])
