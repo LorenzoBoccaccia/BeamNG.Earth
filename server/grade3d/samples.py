@@ -4,7 +4,8 @@
 
 Each part of a path, L m of one member, has the fewest even intervals of STEP_M at most, its samples on that member (a
 deck's samples are the deck's) and at the same places of it however much of the map the path is chained over, with a sample
-exactly at each join and crossing (grid: the nearest moved there, or one put in; the spacing is uneven, the kernel's ds). A join or a crossing
+exactly at each join and crossing (grid: the nearest moved there, or one put in; the spacing is uneven, the kernel's ds). A
+sample's arc length and its point are placed (network.placed): the same to the last bit whatever else its path runs over. A join or a crossing
 is that sample of each path; a crossing's samples carry its Layer. The samples of every path are also one flat array (off[p]: path p's first), as the ground is read for
 them in one call.
 
@@ -22,6 +23,7 @@ import bisect
 import numpy as np
 
 import gradeshapes as _gsh
+from .network import placed
 
 STEP_M = _gsh.STEP_M        # m: the target step along a path (a deck's and a dip's, as the interchange solve)
 EVENT_MERGE_M = 0.05        # m: a join or crossing this near a sample (or another) is at it
@@ -106,17 +108,19 @@ def grid(length, events, step=STEP_M, starts=()):
     """The arc lengths of a path's samples: an even step (intervals) along each of its parts (starts: where each but the first
     begins), so a part's samples are its own whatever the path goes on into, with a sample exactly at each event (a join's or
     a crossing's place on it): the nearest even sample moved there where that keeps it more than MIN_GAP of the step
-    from its neighbours, else one put in (events within EVENT_MERGE_M of each other are one)."""
+    from its neighbours, else one put in (events within EVENT_MERGE_M of each other are one). All of them placed, each part's
+    measured from its own start."""
     if length <= 0:
         return np.zeros(1)
-    ends = np.unique(np.clip(np.r_[0.0, np.asarray(starts, np.float64), length], 0.0, length))
+    length = float(placed(length))
+    ends = np.unique(np.clip(np.r_[0.0, placed(starts), length], 0.0, length))
     ends = ends[np.r_[True, np.diff(ends) > EVENT_MERGE_M]]
     ends[-1] = length
-    s = np.unique(np.concatenate([np.linspace(a, b, intervals(b - a, step)[0] + 1) for a, b in zip(ends, ends[1:])]))
+    s = np.unique(np.concatenate([a + placed(np.linspace(0.0, b - a, intervals(b - a, step)[0] + 1)) for a, b in zip(ends, ends[1:])]))
     n, h = len(s) - 1, step
     if not len(events):
         return s
-    ev = np.unique(np.clip(np.asarray(events, np.float64), 0.0, length))
+    ev = np.unique(np.clip(placed(events), 0.0, length))
     ev = ev[np.r_[True, np.diff(ev) > EVENT_MERGE_M]]
     moved = np.isin(s, ends)
     extra = []
@@ -157,7 +161,7 @@ def sample(network, layers=()):
         h = min(float(path.length), STEP_M)
         s = grid(path.length, ev, starts=path.start[1:])
         xy, mem = _along(net, path, s)
-        xys.append(xy)
+        xys.append(placed(xy))
         ss.append(s)
         mems.append(mem)
         hs.append(h)

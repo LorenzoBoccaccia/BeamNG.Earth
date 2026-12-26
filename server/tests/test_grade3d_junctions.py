@@ -384,6 +384,30 @@ def test_a_road_that_meets_nothing_is_cut_where_the_map_cuts_it():
     dz, dq = _met(whole, sm)
     assert dz < 1e-9 and dq < 0.01
 
+
+def test_a_road_is_solved_the_same_to_the_last_bit_however_far_its_path_goes_on():
+    # (Perth's railway 779a461b, #791: solved before its neighbour cell or with it, the map read 619 m further, 17 mm apart)
+    got = []
+    for before in (0.0, 619.1731123256264, 1337.7):
+        linenet.reset()
+        ms = [_m("long", _line(0, 0, 7001.3, 0), "rail")] + _bridge(3000.0, "a")
+        if before:
+            ms.append(_m("before", _line(-before, 0, 0, 0), "rail"))
+        net, sm, pr, _js = _posed(ms)
+        k, x = sm.of(_path(net, "long")), sm.xy[:, 0]
+        cuts = np.zeros(len(sm), bool)
+        for at in (1000.0, 2000.0, 4000.0, 5000.0, 6000.0):
+            cuts[np.hypot(x - at, sm.xy[:, 1]).argmin()] = True
+        js = junctions.Junctions(net, sm, pr, cuts=cuts)
+        js.extent((x > 2100.0) & (x < 4900.0) & (np.abs(sm.xy[:, 1]) < 1.0))
+        z = js.place()
+        assert not js.failed, js.failed
+        on = np.isfinite(z[k]) & (x[k] > 1500.0) & (x[k] < 5500.0)
+        assert on.sum() > 600
+        got.append(z[k][on].tobytes())
+    assert got[0] == got[1] == got[2]
+
+
 def test_a_junction_leaves_the_next_one_s_cross_slope_alone():
     # (Castlegar's trunk 98eb5e61: the junction before wrote its cross slope over its connector's far end too, the next
     # one's first sample, -0.08 beside that junction's own +0.02: the lanes' edge 0.16 m off the side road's)

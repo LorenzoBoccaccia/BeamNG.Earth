@@ -577,9 +577,21 @@ class Junctions:
     def _solved(self, chains, cps, why, count, what, log):
         """[(chain, its unknowns, its heights)] of those with an answer, of count pieces (each chain's "piece") posed as one
         program and solved each by itself. What each is goes to log, self.past, .parted, .joined and .failed, the cross slopes to
-        self.lean; nothing where log is None."""
+        self.lean; nothing where log is None. They are posed in the order of their own places, and what ties them in theirs: a
+        path's number is its members' least key, another where more of the map is read, and a program in another order is
+        solved to other last bits."""
         if not chains:
             return []
+        xy = [ch["xy"].tolist() for ch in chains]
+        order = sorted(range(len(chains)), key=xy.__getitem__)
+        to = {c: n for n, c in enumerate(order)}
+        chains = [chains[c] for c in order]
+        for ch in chains:
+            if "near" in ch:
+                ch["near"] = sorted(ch["near"])
+        cps = [(to[c[0]], c[1], to[c[2]], *c[3:]) for c in cps]
+        rows = sorted(range(len(cps)), key=lambda k: cps[k][:5])
+        cps, why = [cps[k] for k in rows], [why[k] for k in rows]
         _problem.shape(chains)
         problem = _problem.Problem(chains, cps, why, [ch["name"] for ch in chains])
         lp, progs = self._split(problem, count)

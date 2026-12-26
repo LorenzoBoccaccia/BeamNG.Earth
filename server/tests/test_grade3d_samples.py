@@ -79,8 +79,33 @@ def test_a_join_and_a_crossing_are_exactly_at_a_sample():
 
 def test_grid_moves_the_nearest_sample_or_puts_one_in():
     s = samples.grid(40.0, [9.0, 9.02, 21.9, 40.0])
-    assert np.allclose(s, [0, 4, 9.0, 12, 16, 20, 21.9, 28, 32, 36, 40][:len(s)]) or (9.0 in s and 21.9 in s)
-    assert 9.0 in s and 21.9 in s and np.all(np.diff(s) > 0) and s[0] == 0 and s[-1] == 40.0
+    at = network.placed(21.9)
+    assert abs(at - 21.9) <= network.PLACE_M / 2
+    assert np.allclose(s, [0, 4, 9.0, 12, 16, 20, 21.9, 28, 32, 36, 40][:len(s)]) or (9.0 in s and at in s)
+    assert 9.0 in s and at in s and np.all(np.diff(s) > 0) and s[0] == 0 and s[-1] == 40.0
+
+
+def test_a_road_s_samples_are_the_same_to_the_last_bit_whatever_its_path_goes_on_over():
+    # (Perth's railway 779a461b, #791: its path began 358.7 m or 977.9 m before with how much of the map was read, its samples
+    # 1e-12 m apart: a breakpoint half way between two of them was put on the one or the other, 17 mm of height)
+    x = np.linspace(0.0, 1300.7, 140)
+    road = _m("road", np.c_[x, 60.0 * np.sin(x / 210.0)], "rail")
+    got = []
+    for before in ((), (358.7452575780506,), (358.7452575780506, 619.1731123256264)):
+        linenet.reset()
+        ms, at = [road], 0.0
+        for k, m in enumerate(before):
+            ms.append(_m("b%d" % k, _line(at - m, 0.0, at, 0.0), "rail"))
+            at -= m
+        net = network.build(ms + [_m("t", _line(x[70], road.line[70, 1], x[70], 300.0), "rail")])
+        sm = samples.sample(net, layers.order(net))
+        p, k = net.at[0]
+        assert len(net.paths[p].parts) == 1 + len(before) and net.paths[p].parts[k][1]
+        sl = sm.of(p)
+        on = sm.xy[sl][:, 0] >= 0.0
+        s = sm.s[sl][on]
+        got.append((sm.xy[sl][on].tobytes(), (s - s[0]).tobytes()))
+    assert got[0] == got[1] == got[2]
 
 
 def test_a_road_the_map_joins_to_a_bridge_s_span_is_on_its_approach_and_no_pavement_with_the_road_under():

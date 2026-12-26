@@ -24,6 +24,17 @@ ROAD_KINDS = ("ground", "deck", "tunnel")
 RAIL_KINDS = ("rail", "rail_deck")
 
 
+PLACE_M = 2.0 ** -20        # m: what a place is given to (placed)
+
+
+def placed(x):
+    """Each arc length or coordinate x (m) to PLACE_M. The differences of such places are exact, so a stretch of road has the
+    same samples, to the last bit, however much of the map its path goes on over. Measured from the path's start in
+    round-off, a breakpoint half way between two samples an even step apart fell on the one or the other with how much of the
+    map was read: Perth's railway 779a461b, solved before or with its neighbour cell, 17 mm apart."""
+    return np.round(np.asarray(x, np.float64) / PLACE_M) * PLACE_M
+
+
 def family(kind):
     """"road" or "rail": what a member may be chained with."""
     return "rail" if kind in RAIL_KINDS else "road"
@@ -32,7 +43,7 @@ def family(kind):
 @dataclass
 class Path:
     """A chain of members end to end. parts: [(member, forward)] in order (forward: the member's own direction along
-    the path); start: the path's arc length where each part begins; length: the whole's (m); closed: the last part goes on
+    the path); start: the path's arc length where each part begins; length: the whole's (m), both placed; closed: the last part goes on
     into the first (a ring of roads with no other road on it: one road with no ends, its curve closing on itself)."""
     parts: list
     start: np.ndarray
@@ -60,12 +71,12 @@ class Network:
     cities: dict = None
 
     def path_s(self, i, s):
-        """(path, arc length along it) of member i's arc length s."""
+        """(path, arc length along it, placed) of member i's arc length s."""
         p, k = self.at[i]
         path = self.paths[p]
         _i, forward = path.parts[k]
         L = float(self.net.L[i])
-        return p, float(path.start[k] + (s if forward else L - s))
+        return p, float(path.start[k] + placed(s if forward else L - s))
 
 
 def area(planner, lo, hi):
@@ -513,7 +524,7 @@ def chain(net, rel, no_chain=(), box=None):
             paths.append([(i, True)])
     out = []
     for n_, parts in sorted(enumerate(paths), key=lambda t: min((key[i], i) for i, _f in t[1])):
-        lens = np.array([float(net.L[i]) if len(net.lines[i]) >= 2 else 0.0 for i, _f in parts])
+        lens = placed([float(net.L[i]) if len(net.lines[i]) >= 2 else 0.0 for i, _f in parts])
         if n_ not in closed and sum(d if f else -d for d, (_i, f) in zip(lens, parts)) < 0:
             parts, lens = [(i, not f) for i, f in reversed(parts)], lens[::-1]
         start = np.r_[0.0, np.cumsum(lens)[:-1]]

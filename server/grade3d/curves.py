@@ -277,6 +277,7 @@ def _events(network, sm, p):
     the pairs' run of samples), and on a structure the end of the vertical curve on which it leaves a join (its grade over its curvature: with
     no breakpoint there a tunnel went 27 m and its street 9 m down to clear 5 m)."""
     from .laws import law_of
+    from .network import placed
     sl = sm.of(p)
     s = sm.s[sl]
     ev = [float(x) for x in network.paths[p].start[1:]]
@@ -307,7 +308,7 @@ def _events(network, sm, p):
                     x = float(s[i]) + step * grade * max(radius, drive)
                     if 0.0 < x < float(s[-1]):
                         ev.append(x)
-    return np.asarray(sorted(ev), np.float64)
+    return placed(sorted(ev))
 
 
 def _fill(knots):
