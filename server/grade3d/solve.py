@@ -82,12 +82,16 @@ TIE_FIRST = 1.0             # m of a tunnel entrance's offset a m2 of an inferre
                             # its limit over a m of road, _tie_rows): 100 m2 of it weigh as much as 1 g m of grade or curve
 TIE_HOLD_M2 = 1.0e-5        # m2: the ties' least excess (the first solve's) is held to within this after it
 TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a height that costs no earthwork, off its reference
+LEAN_FREE = 1.0e-4          # ... and a cross slope that moves no earth, off level: at TIE_FREE half of Tamar's were under the 1e-7
+                            # HiGHS reads as no cost once the program's costs are in COST_MAX's units
 AIM_M = 100.0               # m of road: a metre an end that goes on past the program (a chain's "aim") is off where it aims costs what the
                             # earth of so much road a metre up does
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
                             # dipped 11 cm short between two stations at Popoli's A25)
-COST_MAX = 1.0e5            # the largest cost HiGHS is given, the objective in units that make it so: at 6e6 (m2 of earth times a
-                            # law's price) its simplex stopped on Prague's trunk fork, its dual values too large, "Not Set"
+COST_MAX = 1.0e4            # the largest cost HiGHS is given, the objective in units that make it so: at 6e6 (m2 of earth times a
+                            # law's price) its simplex stopped on Prague's trunk fork, its dual values too large, "Not Set";
+                            # at 1e5 on three streets at Bologna's 929, a reduced cost 2.5e-7 off by rounding alone where HiGHS
+                            # allows 1e-7 whatever the costs are (#791)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -936,12 +940,12 @@ def program(problem):
     of = piece[pid]
     unit = np.array([float(np.median(per_m[cost & (of == g)])) if (cost & (of == g)).any() else 1.0
                      for g in range(int(piece.max(initial=0)) + 1)])[piece]              # (per chain)
-    price = w + TIE_FREE * sl * ~cost * unit[pid]
-    wc = np.asarray(Z.T @ price).ravel()
-    # (leaning costs the earth it moves: half its half width, m of height a unit of cross slope; where it moves none, as its height
-    # does: priced nothing, Tamar's link leaned 2 % one way or the other as another road changed, #957)
+    free = sl * ~cost * unit[pid]
+    wc = np.asarray(Z.T @ (w + TIE_FREE * free)).ravel()
+    # (leaning costs the earth it moves: half its half width, m of height a unit of cross slope; where it moves none, a
+    # little: priced nothing, Tamar's link leaned 2 % one way or the other as another road changed, #957)
     lane = np.concatenate([np.asarray(c.get("lane", np.zeros(len(c["s"]))), np.float64) for c in chains])
-    wc += np.asarray(E.T @ (price * lane / 2.0)).ravel()
+    wc += np.asarray(E.T @ ((w + LEAN_FREE * free) * lane / 2.0)).ravel()
     tau, ref = (np.concatenate([np.r_[np.asarray(c[k], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
                 for k in ("tau", "ref"))
     mw = np.flatnonzero(wc > 0)
@@ -969,14 +973,14 @@ def program(problem):
     under = _under(chains, couplings)
     ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
     corner = _corner_rows(chains, off, coff, N, E, bank0, unit)
-    bent = corner.pop("cost")
+    price = corner.pop("cost")
     for name, more in corner.items():
         near[name] = near[name] + more
     if ease["M"] or near["M"]:
         ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"], np.zeros(len(near["M"]))],
                     m=np.r_[ties["m"], ease["m"], near["m"]], k=ties["k"] + ease["k"] + near["k"])
     kq = len(ties["lim"])
-    wq = np.r_[np.zeros(kq - len(bent)), bent]
+    wq = np.r_[np.zeros(kq - len(price)), price]
     own = ties["lim"][:kq - len(near["M"])]
     ties["lo"], ties["hi"] = np.r_[-own, near["lo"]], np.r_[own, near["hi"]]
     aims = [(p, *a) for p, c in enumerate(chains) for a in c.get("aim", ())]

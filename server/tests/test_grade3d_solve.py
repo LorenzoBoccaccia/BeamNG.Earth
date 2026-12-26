@@ -1,7 +1,10 @@
 """grade3d.problem and grade3d.solve: the network's chains and couplings, the least earthwork that holds every join,
 clearance and law, the answer measured from the heights alone; with no answer, the contradiction named."""
+import os
+
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 import gradeshapes as gsh
 import linenet
@@ -590,13 +593,13 @@ def test_a_road_whose_leaning_moves_no_earth_stands_level_across():
     _net, _sm, _lw, pr = _pose(ms)
     lp = solve.program(pr)
     col = np.unique(lp.lay["E"].tocoo().col)
-    cost = np.asarray(lp.cost)
+    cost = solve._scaled(lp.cost)[0]                              # (as HiGHS reads it, whose least is 1e-7)
     A = lp.A.tocsc()
     assert len(col)
     for c in col.tolist():                                       # (each cross slope's own off-level columns cost something)
         rows = A[:, [c]].tocoo().row
         ref = [r for r in rows.tolist() if lp.groups[r] is None and (A.getrow(r) if hasattr(A, "getrow") else A[[r]]).nnz == 3]
-        assert any(cost[A[[r]].tocoo().col].max() > 0 for r in ref), c
+        assert any(cost[A[[r]].tocoo().col].max() > 1e-6 for r in ref), c
 
 def _viaduct(ms, elev):
     """(net, sm, pr, sol, got) of a solved network whose laws and joins hold."""
@@ -711,7 +714,7 @@ def test_a_tunnel_long_under_the_street_it_joins_is_under_it_from_where_its_own_
         elif x < need / g - 8.0:
             assert lay.upper is None and lay.why in ("merge", "joined"), (x, lay.why)
     assert _z(net, sm, sol, "street", x=-150.0) - _z(net, sm, sol, "ramp", x=-150.0) >= need - 1e-5
-    _held(got)
+    _held(got, sol)
 
 
 def test_a_link_deck_leaving_the_street_it_runs_along_climbs_onto_its_grade_on_its_drive_curve():
@@ -1205,3 +1208,12 @@ def test_a_tie_no_map_makes_gives_way_to_a_clearance_the_map_makes():
     pr.couplings, pr.why = [pr.couplings[k] for k in keep], [pr.why[k] for k in keep]
     sol = solve.solve(pr)
     assert not sol.diagnostics["parted"] and solve.measure(pr, sol)["lean_excess_max"] < 1e-6
+
+
+def test_a_program_whose_costs_differ_by_eight_orders_is_solved():
+    # (three streets at Bologna's 929, #791: feasible, and HiGHS's simplex stopped on it, "Not Set", with its costs up to 1e5)
+    d = np.load(os.path.join(os.path.dirname(__file__), "fixtures", "highs_bologna_929.npz"))
+    lp = solve.LP(d["cost"], sp.csr_matrix((d["data"], d["indices"], d["indptr"]), shape=tuple(d["shape"])), d["lo"], d["hi"],
+                  d["col_lo"], d["col_hi"], [])
+    lp.first, lp.held = d["first"], [(d["held"], float(d["slack"]))]
+    assert solve.highs(lp).status == "Optimal"

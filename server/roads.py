@@ -903,6 +903,10 @@ def _skewed_ranges_local(feats):
         out = [r for r in raw[i] if r[2] == "tunnel"]
         out += [(a, b, "bridge") for a, b in _merged(sp + [(a, b) for a, b, k in raw[i] if k == "bridge"])]
         out.sort()
+        floor = part_floor(feats, i, out)       # (what is too short to be built past the end of one is the bridge's: a
+        for n, (a, b, k) in enumerate(out):     # motorway's deck at the A61 stopped 1 m short of the road it goes on into)
+            if k == "bridge":
+                out[n] = (0.0 if n == 0 and a <= floor else a, 1.0 if n == len(out) - 1 and 1.0 - b <= floor else b, k)
         if out != list(raw[i]):
             got[i] = out
     return feats.__dict__.setdefault("_skewed_local", got)
