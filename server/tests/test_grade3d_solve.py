@@ -582,7 +582,12 @@ def test_an_entrance_past_a_viaduct_gives_way_as_little_as_the_laws_need():
     lp.cost[:len(row)] = row
     lp.first, lp.held = None, []
     least = float(row @ solve.highs(lp).x[:len(row)])
-    assert got["clear_short_max"] < 1e-5 and got["curve_excess_max"] < 1e-6 and got["grade_excess_max"] < 0.005, got
+    assert got["clear_short_max"] < 1e-5 and got["curve_excess_max"] < 1e-6, got
+    # (the entrance buys no grade: the first solve, for the entrances, leaves none past its law. The second weighs a grade past its
+    # law against the earth it saves, solve.LAW_W: 0.0024 g in the tube for the road's fill behind it. 0.003 is that and no more)
+    first = solve.program(pr)
+    first.cost, first.first, first.held = first.first, None, []
+    assert solve.highs(first).x[base:base + 4 * n].max() < 1e-6 and got["grade_excess_max"] < 0.003, got
     assert 10.5 < mouth < 10.0 + max(float(q[5]) for q in pr.couplings if q[4] == "ge")
     assert abs(mouth - least) < 2 * solve.PORTAL_HOLD_M, (mouth, least)
 
