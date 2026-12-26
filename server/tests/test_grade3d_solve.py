@@ -1137,6 +1137,7 @@ def test_a_tie_no_map_makes_gives_way_to_a_clearance_the_map_makes():
 def test_a_program_whose_costs_differ_by_eight_orders_is_solved():
     # (three streets at Bologna's 929, #791: feasible, and HiGHS's simplex stopped on it, "Not Set", with its costs up to 1e5)
     d = np.load(os.path.join(os.path.dirname(__file__), "fixtures", "highs_bologna_929.npz"))
+    import scipy.sparse as sp
     lp = solve.LP(d["cost"], sp.csr_matrix((d["data"], d["indices"], d["indptr"]), shape=tuple(d["shape"])), d["lo"], d["hi"],
                   d["col_lo"], d["col_hi"], [])
     lp.first, lp.held = d["first"], [(d["held"], float(d["slack"]))]
