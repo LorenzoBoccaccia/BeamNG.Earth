@@ -453,24 +453,24 @@ def _grade_span(c):
     s = np.asarray(c["s"], np.float64)
     i0 = np.clip(np.searchsorted(s, u[1:nc], "right") - 1, 0, len(g) - 1)
     i1 = np.clip(np.searchsorted(s, u[4:nc + 3], "left") - 1, 0, len(g) - 1)
-    cls = np.where(g > 0, g, np.inf)
-    gg, land = cls, np.asarray(c.get("land", np.zeros(len(s), bool)), bool)
-    land = land[:-1] & land[1:]
-    if land.any():                      # (a segment's own limit: on land its terrain's, where that is steeper)
-        tau = np.asarray(c["tau"], np.float64)
-        gg = np.where(land, np.maximum(cls, np.abs(np.asarray(_curves.basis(curve, (s[:-1] + s[1:]) / 2.0, 1) @ tau).ravel())), cls)
-    spans = [slice(a, max(a, b) + 1) for a, b in zip(i0.tolist(), i1.tolist())]
-    # (the loosest, a stretch on land's too: held to its class's over all of a piece that begins stacked, a street past the
-    # tunnels it crosses climbed its 11 % hill at 8 % for 100 m on, 1.3 m over its ground at Goeschenen, #957)
-    out = np.array([gg[k].max() for k in spans])
+    gg = np.where(g > 0, g, np.inf)
+    lo_sp = np.array([gg[a:max(a, b) + 1].min() for a, b in zip(i0.tolist(), i1.tolist())])
+    hi_sp = np.array([gg[a:max(a, b) + 1].max() for a, b in zip(i0.tolist(), i1.tolist())])
+    out = hi_sp.copy()
+    land = np.asarray(c.get("land", np.zeros(len(s), bool)), bool)
     if land.any():
-        whole = np.array([land[k].all() for k in spans]) & np.isfinite(out)
-        out = np.where(whole, np.maximum(out, np.abs(np.asarray(_curves.grade_rows(curve)[0] @ tau).ravel())), out)
-    strict = np.zeros(len(g), bool)
-    for k, most in zip(spans, out):
-        strict[k] |= np.where(land[k], cls[k] < cls[k].max(), cls[k] < most)
-    segs = np.flatnonzero(strict)
-    mid, glm = (s[segs] + s[segs + 1]) / 2.0, gg[segs]
+        # (a coefficient is no stricter than tau's own wherever its span is on land: held to the class's over all of it, a street
+        # past the tunnels it crosses climbed its 10 % hill at 8 % for 100 m on, 1.3 m over its ground at Goeschenen, #957)
+        own = np.abs(np.asarray(_curves.grade_rows(curve)[0] @ np.asarray(c["tau"], np.float64)).ravel())
+        on = np.r_[0, np.cumsum(land[:-1] & land[1:])]
+        out = np.where((on[np.maximum(i0, i1) + 1] > on[i0]) & np.isfinite(out), np.maximum(out, own), out)
+    segs = sorted({j for k in np.flatnonzero(out > lo_sp).tolist() for j in range(i0[k], max(i0[k], i1[k]) + 1)
+                   if gg[j] < out[k] and (gg[j] < hi_sp[k] or not (land[j] and land[j + 1]))})
+    mid = ((s[segs] + s[np.minimum(np.asarray(segs, np.int64) + 1, len(s) - 1)]) / 2.0) if segs else np.zeros(0)
+    glm = gg[segs] if segs else np.zeros(0)
+    if land.any() and segs:
+        ownm = np.abs(np.asarray(_curves.basis(curve, mid, 1) @ np.asarray(c["tau"], np.float64)).ravel())
+        glm = np.where(_land(c, mid), np.maximum(glm, ownm), glm)
     return out, mid, glm
 
 
