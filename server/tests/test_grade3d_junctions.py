@@ -691,6 +691,9 @@ def test_a_road_that_goes_on_past_a_place_comes_before_one_that_ends_there():
     assert _first(two, ["on", "z", "a"]) == "on" and _first(two, "za") == "z"
     two[1] = _m("z", ends, cls="tertiary")
     assert _first(two, "za") == "a"
+    # (Marseille's own: the one that goes on ends 10 m further, on the next, and all that is one place)
+    short = [_m("z", _line(-300, 0, 10, 0), cls="residential"), _m("a", ends, cls="primary"), _m("on", _line(10, -300, 10, 300))]
+    assert _first(short, "za") == "z" and _first(short, ["on", "z"], (10.0, 0.0)) == "on"
 
 
 def test_which_road_goes_on_past_a_place_is_read_there():
