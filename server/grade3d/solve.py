@@ -673,11 +673,20 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
         M.append(_shift(R, int(coff[p]), N))
         own = _grade_span(off_land)
         s = np.asarray(c["s"], np.float64)
-        rise = np.diff(np.asarray(c["t"], np.float64)) / np.maximum(np.diff(s), 1e-9)      # (its ground's grade, one a segment)
+        ds = np.maximum(np.diff(s), 1e-9)
+        rise = np.diff(np.asarray(c["t"], np.float64)) / ds                                 # (its ground's grade, one a segment)
+        ring = np.diff(np.asarray(_curves.basis(curve, s) @ np.asarray(c["tau"], np.float64)).ravel()) / ds          # (and tau's)
+        # (whether tau goes as its ground on each: within the fit's tolerance at both ends)
+        as_ground = np.abs(ring - rise) <= 2.0 * _curves.FIT_TOL_M / ds
         first = np.clip(np.searchsorted(s, np.r_[u[1:curve.n_control][on], mid] + 1e-9, "right") - 1, 0, len(rise) - 1)
         last = np.clip(np.searchsorted(s, np.r_[u[4:curve.n_control + 3][on], mid] - 1e-9, "left") - 1, first, len(rise) - 1)
-        sided(np.r_[glim[on], glm], np.r_[own[0][on], own[2]], np.array([rise[a:b + 1].min() for a, b in zip(first, last)]),
-              np.array([rise[a:b + 1].max() for a, b in zip(first, last)]))
+        most, up, down = np.r_[glim[on], glm], [], []
+        for a, b, top in zip(first.tolist(), last.tolist(), most.tolist()):
+            # (a coefficient is past the grades it stands for where they change: the ground's own is tau's, where tau goes as it)
+            r, own_way = rise[a:b + 1], as_ground[a:b + 1].all()
+            up.append(top if own_way and r.max() > 0.0 else r.max())
+            down.append(-top if own_way and r.min() < 0.0 else r.min())
+        sided(most, np.r_[own[0][on], own[2]], np.array(down), np.array(up))
         g.append(np.ones(len(at)))
         ds = np.r_[np.diff(s), 0.0]
         seg = ds[np.clip(np.searchsorted(s, mid, "right") - 1, 0, len(s) - 1)]
