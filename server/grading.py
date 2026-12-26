@@ -3658,7 +3658,67 @@ class _Planner:
     # ---- tunnel and bridge grading by interchange (gradeshapes.py) ----
 
     def _shape_members(self, k):
-        """Cell k's roads and tracks as gradeshapes members (frame ENU), keyed the same from every cell. Made once per
+        """Cell k's roads and tracks as gradeshapes members (frame ENU), each road the one copy of it every cell has
+        (_home_members): its decks, its ground between them and its widths are read off the roads and the tags of the cell
+        that makes them. The A61's motorway ceb36d5a was 14 m wide with a deck 24 m long in one cell and 18 m with one of
+        38 m in another, and the 3D solve took the one or the other with the cells it read (#791). Made once per cell."""
+        memo = self.__dict__.setdefault("_home_members_memo", {})
+        mk = (str(k), roadsmod._mode(), roadsmod.in_map_only())
+        with self.lock:
+            got = memo.get(mk)
+        if got is None:
+            got = self._home_members(k)
+            with self.lock:
+                if len(memo) > 256:
+                    memo.clear()
+                memo[mk] = got
+        return got
+
+    def _home_members(self, k):
+        """_cell_members of cell k, each road's those of the copy that is built: its owner cell's (Features.own); where the map
+        read ends short of that, the first's of the cells its line passes that has it."""
+        own = self._cell_members(k)
+        f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+        away = [] if f is None or f.own is None else np.flatnonzero(~np.asarray(f.own, bool)).tolist()
+        if not away:
+            return own
+        import mapcells
+        ox, oy = mapcells.owner(np.asarray(f.attrs["cx"])[away], np.asarray(f.attrs["cy"])[away], k.z)
+
+        def roads_of(c):
+            memo = self.__dict__.setdefault("_road_members_memo", {})
+            ms = self._cell_members(c)
+            with self.lock:
+                got = memo.get(str(c))
+            if got is None or got[0] is not ms:
+                got = ms, {}
+                for m in ms:
+                    got[1].setdefault(m.key[0], []).append(m)
+                with self.lock:
+                    if len(memo) > 256:
+                        memo.clear()
+                    memo[str(c)] = got
+            return got[1]
+        here, took, out = roads_of(k), {}, []
+        for i, x, y in zip(away, ox.tolist(), oy.tolist()):
+            fid = str(f.ids[i])
+            if fid not in here:
+                continue
+            ll = np.asarray(f.lonlat, np.float64)[f.coord_off[f.ring_off[f.part_off[i]]]:f.coord_off[f.ring_off[f.part_off[i + 1]]]]
+            for c in dict.fromkeys([mapcells.CellKey(k.z, x, y), *mapcells.cells_of(ll[:, 1], ll[:, 0])]):
+                if fid in roads_of(c):
+                    took[fid] = list(roads_of(c)[fid])
+                    break
+        for m in own:
+            if m.key[0] not in took:
+                out.append(m)
+            elif took[m.key[0]]:
+                out += took[m.key[0]]
+                took[m.key[0]] = []
+        return out
+
+    def _cell_members(self, k):
+        """Cell k's roads and tracks as its own copy of the map has them (_shape_members). Made once per
         cell: a region's growths read the cells round each interchange's seeds again, the same 11 cells 189 times in
         Boston's Bowker's region (each read rebuilding its ~400 members: 29 s, a third of the region), and a member is
         read-only (its line interpolated, never written), so one cell's are every net's."""
