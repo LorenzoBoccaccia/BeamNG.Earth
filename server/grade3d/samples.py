@@ -241,6 +241,15 @@ def ties(network, sm):
     return out
 
 
+def _round(sm):
+    """(x (N,), y (N,)): each sample's two neighbours on its path, summed: which of two samples of one road at one place (a ring's
+    first and last) is read there is by where the road goes from it, not by which its path comes to first."""
+    n = np.arange(len(sm.s))
+    before, after = n - 1, n + 1
+    before[sm.off[:-1]], after[sm.off[1:] - 1] = sm.off[:-1], sm.off[1:] - 1
+    return (sm.xy[before] + sm.xy[after]).T
+
+
 def _foot(sm, pid, a, b):
     """(j, t, d) of each sample a on the line of sample b's path by b: the foot of a on it lies between that path's
     samples j and j + 1 (flat indices) at t of the way (0..1), d m from a."""
@@ -323,7 +332,8 @@ def shared_ground(network, sm, reach):
     ok = ~((first | last) & (past > EVENT_MERGE_M))
     a, b, j, t, d, stretch = a[ok], b[ok], j[ok], t[ok], d[ok], stretch[ok]
     # (one row per sample and other path: its nearest place on that path's line)
-    o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
+    x, y = _round(sm)
+    o = np.lexsort((y[b], x[b], np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
     a, b, j, t, d, stretch = a[o], b[o], j[o], t[o], d[o], stretch[o]
     first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])]
     a, b, j, t, d, stretch = a[first], b[first], j[first], t[first], d[first], stretch[first]
@@ -736,7 +746,8 @@ def volumes(network, sm, reach):
     a, b, d, stretch, two = a[ok], b[ok], d[ok], stretch[ok], two[ok]
     merging = _merging(sm, a, b, stretch) if len(a) else {}
     # (one pair per sample and other path: its nearest sample, by its line, then by the samples' own distance)
-    o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
+    x, y = _round(sm)
+    o = np.lexsort((y[b], x[b], np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
     a, b, stretch, two = a[o], b[o], stretch[o], two[o]
     first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])] if len(a) else np.zeros(0, bool)
     first &= two

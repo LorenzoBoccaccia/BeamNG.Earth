@@ -578,3 +578,27 @@ def test_the_order_of_the_roads_at_a_place_is_read_there():
         assert min(at.values()) >= 0 and at["a"] != at["b"]
         first.append(min(at, key=at.get))
     assert len(set(first)) == 1, first
+
+
+def test_a_ring_s_first_and_last_samples_are_not_told_apart_by_what_else_was_read():
+    # (the A61's 41f2e992 round a ring, #791: which of its two samples at the node a road runs into it at was the first found, by
+    # what else was on the map: 0.50 m)
+    turn = np.linspace(0.0, 2.0 * np.pi, 60)
+    ring = np.c_[60.0 * np.sin(turn), 60.0 - 60.0 * np.cos(turn)]
+    ring[-1] = ring[0]
+
+    def feet(line, far):
+        linenet.reset()
+        ms = [_m("ring", line, cls="tertiary")] + [_m("in%d" % k, _line(30.0 * k, -300, 0, 0), cls="residential") for k in range(2)]
+        net, sm, pr, _js = _posed(ms + [_m("far%d" % k, _line(900 + 40 * k, -300, 900 + 40 * k, 300)) for k in range(far)])
+        ring_, off, out = _path(net, "ring"), sm.off, []
+        for c in pr.couplings:
+            if c[4] == "on" and c[2] == ring_ and c[6] == 0:
+                b = int(off[ring_]) + c[3]
+                out.append((*sm.xy[int(off[c[0]]) + c[1]], *(sm.xy[max(b - 1, off[ring_])] + sm.xy[min(b + 1, off[ring_ + 1] - 1)])))
+        return sorted(out)
+    want = feet(ring, 0)
+    assert len(want) == 2
+    for line in (ring, ring[::-1]):
+        for far in (0, 1, 3, 7, 20):
+            assert feet(line, far) == want, far
