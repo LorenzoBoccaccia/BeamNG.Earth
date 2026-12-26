@@ -56,16 +56,35 @@ def _unit(xy, i, j):
     return d / n if n > 0 else np.zeros(2)
 
 
-def _foot(xy, q):
-    """(j, t) of the point q's foot on the line xy; None past either end."""
+def _closed(xy):
+    """Whether the line xy goes on over its first point."""
+    return len(xy) > 2 and float(np.hypot(*(xy[0] - xy[-1]))) < 1.0
+
+
+def _foot(xy, q, ends=True):
+    """(j, t) of the point q's foot on the line xy; None past either end, where the line has ends."""
     a, ab = xy[:-1], np.diff(xy, axis=0)
     L2 = np.maximum((ab * ab).sum(1), 1e-12)
     t = ((q - a) * ab).sum(1) / L2
     tc = np.clip(t, 0.0, 1.0)
     j = int(np.argmin(np.hypot(*(a + tc[:, None] * ab - q).T)))
-    if (j == 0 and t[j] < 0.0) or (j == len(ab) - 1 and t[j] > 1.0):
+    if ends and ((j == 0 and t[j] < 0.0) or (j == len(ab) - 1 and t[j] > 1.0)):
         return None
     return j, float(tc[j])
+
+
+def _foot_on_pass(xy, j, reach, q):
+    """_foot on the pass of the line xy that is by its sample j: as far either way from there as it stays within reach (m) of q, over its
+    first point where it is closed. A road that loops over or under itself has another there, at another height, which may be the
+    nearer: at the Europabruecke in Zurich a ramp's own ground passes under its bridge half a metre before the road that joins the
+    bridge ends, and that road was held to the ground, 6.35 m down (#968)."""
+    n, loop = len(xy) - 1, _closed(xy)
+    far, on = np.hypot(*(xy - q).T), [min(j, n - 1)]
+    for way, end in ((-1, 0), (1, -1)):
+        while len(on) < n and far[on[end] + (way > 0)] <= reach and (loop or 0 <= on[end] + way < n):
+            on.insert(0 if way < 0 else len(on), (on[end] + way) % n)
+    foot = _foot(xy[[*on, on[-1] + 1]], q, not loop)
+    return None if foot is None else (on[foot[0]], foot[1])
 
 
 def corners(xy, s, lane, ground):
@@ -103,7 +122,7 @@ def _own_bank(network, samples, p, ground):
     out = np.zeros(len(xy))
     if len(xy) < 3:
         return out
-    loop = np.hypot(*(xy[0] - xy[-1])) < 1.0
+    loop = _closed(xy)
     cut = np.flatnonzero(np.diff(np.where(ground, member, -1))) + 1
     for k in np.split(np.arange(len(xy)), cut):
         of = network.members[member[k[0]]]
@@ -232,8 +251,10 @@ def lay(network, samples, chains, held):
         for i in sorted(at):                # (the first sample past the pavement: a's own curve starts there)
             for k in (i - 1, i + 1):
                 if 0 <= k < n and k not in at:
-                    pb = at[i][0]
-                    foot = _foot(samples.xy[samples.of(pb)], xa[k]) if len(samples.xy[samples.of(pb)]) > 1 else None
+                    pb, j, _t = at[i]
+                    # (as far as the lanes of the two can meet, from the pavement's last sample)
+                    reach = chains[pa]["lane"][i] + chains[pb]["lane"][j] + float(np.hypot(*(xa[k] - xa[i])))
+                    foot = _foot_on_pass(samples.xy[samples.of(pb)], j, reach, xa[k]) if len(samples.xy[samples.of(pb)]) > 1 else None
                     if foot is not None and (pa, k, pb) not in held:
                         at[k] = (pb, *foot)
         own = sorted(at)
