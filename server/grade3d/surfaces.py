@@ -120,10 +120,10 @@ def _own_bank(network, samples, p, ground):
     return out
 
 
-def edges(xa, i, wa, xb, sb, j, t, d, wb):
+def edges(xa, i, wa, xb, sb, j, t, d, wb, own=False):
     """The "edges" of the module's docstring: of the line xa at its sample i, wa m wide either side, on the line xb (its stations sb),
-    wb m either side, where the foot of i is d m to its left, at t between its samples j and j + 1. None between those two: b's
-    heights are read at its samples."""
+    wb m either side, where the foot of i is d m to its left, at t between its samples j and j + 1. None between those two, b's
+    heights being read at its samples, but where a's own cross slope is not b's surface's already (own)."""
     from .problem import MERGE_DEG
     if len(xa) < 2 or len(xb) < 2:
         return ()
@@ -144,11 +144,36 @@ def edges(xa, i, wa, xb, sb, j, t, d, wb):
     out = []
     for e in (lo, hi):
         foot = _foot(xb[k0:k1], xa[i] + e * n)
-        if foot is not None and foot[0] + k0 != j:
+        if foot is not None and (own or foot[0] + k0 != j):
             k, r = foot[0] + k0, foot[1]
             w = _unit(xb, k, k + 1)
             out.append((float(e), k - j, r, float((xa[i] + e * n - xb[k] - r * (xb[k + 1] - xb[k])) @ np.array([-w[1], w[0]]))))
     return tuple(out)
+
+
+def _by_height(network, samples, chains, held, rank, on, road, paint):
+    """The rows of the roads whose carriageways overlap on the ground at two heights the laws may not bring together (samples.loose): as
+    lay's, all of them "edges", which give way (solve._edge_rows): a's own line and either side of the pavement they share."""
+    best = {}
+    for pa, ia, pb, jb, t, _d, _c in samples.loose:
+        if rank[pb] > rank[pa] or ia in on.get(pa, ()) or (pa, ia, pb) in held or (pb, jb, pa) in held or \
+                (t > 0 and (pb, jb + 1, pa) in held):
+            continue
+        if len(chains[pb]["s"]) > 1 and ((pa, ia) not in best or rank[pb] < rank[best[pa, ia][0]]):
+            best[pa, ia] = (pb, jb, float(t)) if jb + 1 < len(chains[pb]["s"]) else (pb, jb - 1, 1.0)
+    out = []
+    for (pa, i), (pb, j, t) in sorted(best.items()):
+        xa, xb = samples.xy[samples.of(pa)], samples.xy[samples.of(pb)]
+        v = _unit(xb, j, j + 1)
+        d = float((xa[i] - xb[j] - t * (xb[j + 1] - xb[j])) @ np.array([-v[1], v[0]]))
+        cos = float(_unit(xa, i - 1, i + 1) @ v)
+        kinds = samples.member[[int(samples.off[pa]) + i, int(samples.off[pb]) + j, int(samples.off[pb]) + j + 1]]
+        if road[kinds].all() and abs(d) < paint[kinds[1]] + paint[kinds[0]] * abs(cos):
+            over = edges(xa, i, paint[kinds[0]], xb, np.asarray(chains[pb]["s"], np.float64), j, t, d, paint[kinds[1]], True)
+            earth = road[samples.member[samples.of(pb)]]
+            over = tuple(e for e in over if earth[[j + e[1], j + e[1] + 1]].all())
+            out.append((pa, i, pb, j, "on", d, t, None, False, False, ((0.0, 0, t, d), *over)))
+    return out
 
 
 def lay(network, samples, chains, held):
@@ -222,6 +247,7 @@ def lay(network, samples, chains, held):
             chains[pb]["must"] = np.union1d(chains[pb]["must"], sb[[j + k + int(r > 0.5) for _e, k, r, _d in over]])
             out.append((pa, i, pb, j, "on", d, float(t), (float(u @ v), float(u[0] * v[1] - u[1] * v[0])), not level,
                         i in tangent, over))
+    out += _by_height(network, samples, chains, held, rank, on, road, paint)
     _slopes(samples, chains, road, on, out)
     return out
 

@@ -510,6 +510,8 @@ class Junctions:
                 lo[i] = max(lo[i], low + float(c[5]))
                 chains[ca]["lo"] = lo
             return
+        if c[4] == "on" and c[7] is None:   # (the two give way to what either is held by)
+            return
         b1, d, lim = min(b + 1, int(self.off[c[2] + 1]) - 1), 0.0, float(c[5])
         if c[4] == "on":
             d, lim = lim, 0.0

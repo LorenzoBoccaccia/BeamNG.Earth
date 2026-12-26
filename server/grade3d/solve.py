@@ -822,7 +822,7 @@ def _surface_rows(problem, off, coff, N, Z, E, bank0):
     """(csr (k, N), rhs (k,), [coupling]) of the "on" couplings (surfaces): the heights, the tangents, the cross slopes."""
     chains, M, rhs, who = problem.chains, [], [], []
     for k, c in enumerate(problem.couplings):
-        if c[4] != "on":
+        if c[4] != "on" or c[7] is None:    # (None: its height alone, _edge_rows')
             continue
         pa, ia, pb, jb, _kind, d, t, (cos, sin), height, tangent, _edges = c
         a, j = int(off[pa]) + ia, int(off[pb]) + jb
