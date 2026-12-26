@@ -559,6 +559,30 @@ def test_a_tunnel_begins_at_its_roads_ground_where_a_viaduct_s_approach_costs_no
     assert abs(_z(net, sm, sol, "tube", x=0.0) - 14.0) < 0.1
 
 
+def test_an_entrance_past_a_viaduct_gives_way_as_little_as_the_laws_need():
+    # (AGENTS.md 1: the grade and curve laws can't bring the road from over the street back to its ground by the mouth, 45 m on. It
+    # comes down on its curve, then as steep as its class may, and what is left is the entrance's: #957)
+    ms = [_m("w", _line(-700, 0, -100, 0, 61)), _m("deck", _line(-100, 0, -20, 0, 9), "deck", level=1.0),
+          _m("approach", _line(-20, 0, 0, 0, 3)), _m("tube", _line(0, 0, 300, 0, 31), "tunnel", level=-1.0),
+          _m("e", _line(300, 0, 700, 0, 41)), _m("street", _line(-45, -300, -45, 300, 61), cls="residential")]
+    elev = lambda xy: np.where((xy[:, 0] > 12.0) & (xy[:, 0] < 288.0), 60.0, 10.0)
+    net, sm, _lw, pr, sol, got = _run(ms, elev)
+    p = net.at[[str(m.key) for m in net.members].index("approach")][0]
+    x, z, c = sm.xy[sm.of(p)][:, 0], sol.z[sm.of(p)], pr.chains[p]
+    mouth = _z(net, sm, sol, "tube", x=0.0)
+    lp = solve.program(pr)                                       # (the lowest the mouth can be with every law held)
+    n = len(lp.lay["laws"]["lim"])
+    base = lp.lay["base"]
+    lp.col_hi[base:base + 4 * n] = 0.0
+    row = np.asarray(lp.lay["Z"][int(lp.lay["off"][p]) + int(np.abs(x).argmin())].todense()).ravel()
+    lp.cost[:] = 0.0
+    lp.cost[:len(row)] = row
+    lp.first, lp.held = None, []
+    least = float(row @ solve.highs(lp).x[:len(row)])
+    assert got["clear_short_max"] < 1e-5 and got["curve_excess_max"] < 1e-6 and got["grade_excess_max"] < 0.005, got
+    assert 10.5 < mouth < 10.0 + max(float(q[5]) for q in pr.couplings if q[4] == "ge")
+    assert abs(mouth - least) < 2 * solve.PORTAL_HOLD_M, (mouth, least)
+
 def test_a_road_whose_leaning_moves_no_earth_stands_level_across():
     # (Tamar's link on its bridge's approach, #957: its cross slope there cost nothing and was 2 % one way or the other)
     ms = [_m("w", _line(-300, 0, -40, 0, 27)), _m("deck", _line(-40, 0, 40, 0, 9), "deck", level=1.0), _m("e", _line(40, 0, 300, 0, 27)),
