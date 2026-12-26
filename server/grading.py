@@ -6644,14 +6644,15 @@ class _Planner:
         return out
 
     @profile_step('Road grading')
-    def apply(self, lat, lon, base, lift=0.0, roads_only=False, planned_only=False, pinned=False):
+    def apply(self, lat, lon, base, lift=0.0, roads_only=False, planned_only=False, pinned=False, strips=True):
         """base (the ungraded heights at the points) graded under the roads. Same shape as base.
         lift: m added under the roads (tapering with the grading's weight): the physics block and the
         road mesh use ROAD_LIFT, the visible ground tiles 0, so the road mesh lies exactly on the
         ground the tyres touch while the visible ground stays a little below it (no z-fighting;
         2026-10-11 the user saw the tyres sink into a road mesh lifted above the physics ground).
         planned_only: graded only under the cells planned already (none planned here: the AI graph's wide window, whose
-        planning held a Windows PC's road processes for minutes, 2026-10-25)."""
+        planning held a Windows PC's road processes for minutes, 2026-10-25).
+        strips: False without the walls' strips (wall_strips' own look at the ground behind a wall)."""
         lat = np.asarray(lat, np.float64)
         lon = np.asarray(lon, np.float64)
         base = np.asarray(base, np.float64)
@@ -6759,6 +6760,9 @@ class _Planner:
                 surf, share = lanes
                 on = share > 0
                 out[on] = share[on] * surf[on] + (1.0 - share[on]) * out[on]
+            # (no earth stands in front of a road's wall, whatever put it there: the last step, #950)
+            if strips:
+                out = wall_strips(e, n, out, pack, lift, lambda xy: self._behind_at(xy, lift, roads_only, planned_only))
         return out.reshape(shape)
 
     def _entrances_of(self, covers):
@@ -6777,6 +6781,12 @@ class _Planner:
                 memo.pop(next(iter(memo)))
             memo[mk] = (covers, got)
         return got
+
+    def _behind_at(self, xy, lift, roads_only, planned_only):
+        """The graded ground at xy (k, 2) of the frame as wall_strips reads it: the raw elevation under every step of
+        apply but the strips."""
+        lat, lon, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], np.zeros(len(xy)))
+        return self.apply(lat, lon, self._raw_at(xy), lift, roads_only, planned_only, strips=False)
 
     def _over_tunnel_ground(self, keys, e, n, base, lift, tfeat=None):
         """base at the points over tunnel tfeat's cover graded under the plans of the cells keys that are not that
@@ -8648,6 +8658,90 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     return surf, share
 
 
+def wall_strips(px, py, z, pack, lift, behind):
+    """The ground z (n,) at the points (px, py), cut down to a road's own surface in the strip beside its lanes where a
+    wall holds the ground back (#950: "earth cut should receeded of a quad and be replaced by a wall to hide the
+    spikes"). The strip: from the carriageway's edge past the core's (past the wall's face where the plan has its line,
+    Plan.cut) by FILL_FLAT_M, the terrain lattice's reach, so that no triangle of the terrain stands in front of the
+    face. A wall holds the ground back where that stands more than roads.WALL_KEEP_M over the road at the place
+    roads.retaining_walls reads it, a step and a probe past the strip: behind(xy (k, 2)) -> the graded ground there.
+    What is another road's ground stays: beside its line, its core (its carriageway where unpaved, a railway's ballast) as
+    far out as it goes (Plan.cut's fall), where that road stands over this one. There is no square to spare there. Round
+    past its end a road has none: its bridge carries it on, or the road it meets has its own. Not beside a tunnel's
+    section in the open: its walls are the trench's. Never raised; a point's height is its own whatever other points
+    are asked with it. Pure given behind."""
+    px = np.asarray(px, np.float64).ravel()
+    py = np.asarray(py, np.float64).ravel()
+    out = np.array(z, np.float64, copy=True).ravel()
+    ok = np.isfinite(px) & np.isfinite(py) & np.isfinite(out)
+    if not pack.n or not ok.any():
+        return out
+    got = pack.near(float(px[ok].min()), float(py[ok].min()), float(px[ok].max()), float(py[ok].max()))
+    if got is None:
+        return out
+    a, b, za, zb, h, rh, rid, rk, _ab, cut, ba, bb, st, lk, _abd = (np.asarray(v) for v in got)
+    if not (rk >= GRADE_RANK_BUILT).any():
+        return out
+    reach = np.fmax(np.maximum(h, rh), np.fmax(cut[:, 0], cut[:, 3])) + FILL_FLAT_M
+    segs = (a, b, za, zb, h, rh, rid & ((1 << LEG_RID_SHIFT) - 1), rk, cut, np.nan_to_num(ba), np.nan_to_num(bb),
+            (st.astype(np.int64) & (PLAN_TUNNEL | PLAN_OPEN_TUNNEL)) != 0, lk.astype(np.int64), reach)
+    idx = np.flatnonzero(ok)
+    index = _lane_index(a, b, reach)
+    for k in range(0, len(idx), LANE_CHUNK):
+        sub = idx[k:k + LANE_CHUNK]
+        at, surf, probe = _strip_pick(px[sub], py[sub], out[sub], segs, lift, index)
+        if len(at):
+            held = np.asarray(behind(probe), np.float64) - surf > roadsmod.WALL_KEEP_M
+            np.minimum.at(out, sub[at[held]], surf[held])
+    return out
+
+
+def _strip_pick(px, py, z, segs, lift, index):
+    """wall_strips' (point (k,), the road's surface there (k,), where the ground behind its wall is read (k, 2)) of the
+    points that stand over a road in its strip, from the pack's segments (its segs) and their _lane_index."""
+    a, b, za, zb, h, rh, road, rk, cut, ba, bb, trench, lk, reach = segs
+    P, S = _lane_pairs(px, py, a, b, reach, index)
+    abx, aby = b[S, 0] - a[S, 0], b[S, 1] - a[S, 1]
+    ln = np.sqrt(np.maximum(abx * abx + aby * aby, 1e-12))
+    qx, qy = px[P] - a[S, 0], py[P] - a[S, 1]
+    t = (qx * abx + qy * aby) / (ln * ln)
+    tc = np.clip(t, 0.0, 1.0)
+    d = dnp.hypot(qx - tc * abx, qy - tc * aby)
+    on = d <= reach[S]
+    P, S, abx, aby, ln, qx, qy, t, tc, d = (v[on] for v in (P, S, abx, aby, ln, qx, qy, t, tc, d))
+    off = (qy * abx - qx * aby) / ln                        # (m to the segment's left, as gradebins)
+    side = np.where(off > 0.0, 0, 3)
+    line, top = cut[S, side], cut[S, side + 1]
+    core = np.where(np.isfinite(line), np.minimum(h[S], line), h[S])    # (its ground's edge there: gradebins' hs)
+    lane = np.minimum(rh[S], core)
+    surf = za[S] + tc * (zb[S] - za[S]) + (ba[S] + tc * (bb[S] - ba[S])) * np.clip(off, -lane, lane) + lift
+    # (each road once per point and level, its nearest segment there: a ramp winding over itself is two roads to the
+    # ground between them)
+    order = np.lexsort((d, road[S], P))
+    new = np.r_[True, (P[order][1:] != P[order][:-1]) | (road[S[order]][1:] != road[S[order]][:-1])][:len(order)]
+    other = np.zeros(len(P), bool)
+    other[order] = np.abs(surf[order] - surf[order][np.flatnonzero(new)][np.cumsum(new) - 1]) > LANE_UNDER_M
+    order = np.lexsort((d, other, road[S], P))
+    g = np.stack([P[order], road[S[order]], other[order]])
+    one = order[np.r_[True, (g[:, 1:] != g[:, :-1]).any(axis=0)][:len(order)]]
+    P, S, abx, aby, ln, t, tc, d, off, line, top, core, lane, surf = (
+        v[one] for v in (P, S, abx, aby, ln, t, tc, d, off, line, top, core, lane, surf))
+    beside = ((t >= 0.0) | ((lk[S] & 1) > 0)) & ((t <= 1.0) | ((lk[S] & 2) > 0)) & ~trench[S]
+    built = rk[S] >= GRADE_RANK_BUILT
+    # (the strip ends FILL_FLAT_M past the wall's line, the core's edge where the plan has none; no strip past a fall)
+    end = np.where(np.isfinite(top), line, core) + np.where(np.isfinite(line) & ~np.isfinite(top), 0.0, FILL_FLAT_M)
+    in_strip = built & beside & (d > lane) & (d <= end) & (z[P] > surf)
+    # (the highest road whose own ground the point is)
+    own = beside & (d <= np.where(built, core, lane))
+    high = np.full(len(px), -np.inf)
+    np.maximum.at(high, P[own], surf[own])
+    k = np.flatnonzero(in_strip & (surf >= high[P]))
+    far = end[k] + WALL_T_M + roadsmod.WALL_PROBE_M
+    q = a[S[k]] + tc[k, None] * np.stack([abx[k], aby[k]], axis=1)
+    out_n = np.stack([-aby[k], abx[k]], axis=1) * (np.where(off[k] > 0.0, 1.0, -1.0) / ln[k])[:, None]
+    return P[k], surf[k], q + out_n * far[:, None]
+
+
 # The ground under the decks (#195: "sometime the road graded solution cut below ground level, ground need to be lowered
 # when that happens"). A deck costs the 3D solve no earthwork, so it lays one wherever its laws and its ends put it,
 # through a rise of the ground too, and no plan grades under a deck: Popoli's A25 viaduct ran its last 80 m 0.2 to 1.4 m
@@ -9685,7 +9779,9 @@ def level_boundary(o, edge, h, edge_o, h_o, dz, wall=None):
                                                         for v in (o, edge, h, edge_o, h_o, dz)))
     wall = np.abs(dz) > WALL_CUT_M if wall is None else np.broadcast_to(np.asarray(wall, bool), dz.shape)
     band = WALL_FLAT_M + WALL_T_M
-    near = o < h + h_o + band                           # (the lower road's core and band reach the other's core)
+    # (the lower road's core and band reach the other's core, each as far out as it is built: a plan's half width is its
+    # narrowest, and the wall the builder drew at the edge had no line in the plan, Rautenweg, #950)
+    near = o < np.maximum(h, edge) + np.maximum(h_o, edge_o) + band
     mine = np.minimum((o + edge + band - edge_o) / 2.0, edge + band) - band     # (the face, this road the lower)
     theirs = np.minimum((o + edge_o + band - edge) / 2.0, edge_o + band) - band  # (the face, the other the lower)
     face = np.where(near & wall & (dz > 0.0) & (mine > 0.0) & (o - mine - WALL_FLAT_M > 0.0), mine, np.nan)

@@ -468,6 +468,55 @@ class GradePointsTest(unittest.TestCase):
             surf, _share = grading.lane_surface(at[:, 0], at[:, 1], grading.PlanPack(out))
             self.assertLess(np.abs(surf - (p.z[0] + t * (p.z[1] - p.z[0]))).max(), 0.02)
 
+    def _strip(self, others=(), behind=105.0, cut=None, y=None):
+        """(offsets, the ground after wall_strips) across a road 8 m wide at 100 m along y = 0 (its core 5 m), the ground
+        at 104 m before it; behind: the ground where its wall is read."""
+        road = grading.Plan(np.array([[-40.0, 0.0], [40.0, 0.0]]), np.array([100.0, 100.0]), 5.0, road_half=4.0, cut=cut)
+        road.rid, road.rank = 1, grading.grade_rank(roads.Spec(8.0, "paved", False, "tertiary"))
+        y = np.arange(0.0, 12.0, 0.25) if y is None else y
+        z = grading.wall_strips(np.zeros(len(y)), y, np.full(len(y), 104.0), grading.PlanPack([road, *others]), 0.0,
+                                lambda xy: np.full(len(xy), behind))
+        return y, z
+
+    def test_no_ground_stands_within_the_lattices_reach_of_a_walls_face(self):
+        end = 5.0 + grading.FILL_FLAT_M
+        y, z = self._strip()
+        strip = (y > 4.0) & (y <= end)
+        self.assertTrue(np.allclose(z[strip], 100.0), z)
+        self.assertTrue(np.allclose(z[~strip], 104.0), z)       # (its lanes are lane_surface's, the rest the bank's)
+        # (a face further out than the core: from there)
+        cut = np.full((1, 6), np.nan)
+        cut[0, :3] = 6.0, 104.0, 7.8
+        y, z = self._strip(cut=cut)
+        strip = (y > 4.0) & (y <= 6.0 + grading.FILL_FLAT_M)
+        self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), z)
+
+    def test_a_low_bank_behind_the_strip_is_no_wall(self):
+        _y, z = self._strip(behind=100.0 + roads.WALL_KEEP_M - 0.1)
+        self.assertTrue(np.allclose(z, 104.0), z)
+
+    def test_the_ground_another_road_stands_on_is_not_cut_away(self):
+        def beside(y, z, rank, x=(-40.0, 40.0)):
+            p = grading.Plan(np.array([[x[0], y], [x[1], y]]), np.array([z, z]), 3.0, road_half=2.0)
+            p.rid, p.rank = 2, rank
+            return p
+        paved = grading.grade_rank(roads.Spec(4.0, "paved", False, "tertiary"))
+        for rank, own in ((paved, 3.0), (-1, 2.0)):              # (a road's core, a railway's ballast)
+            y, z = self._strip([beside(8.0, 104.0, rank)])
+            strip = (y > 4.0) & (y <= 5.0 + grading.FILL_FLAT_M) & (y < 8.0 - own)
+            self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), (rank, z))
+        # (one lower than this road holds nothing, nor one that has ended: its bridge carries it on)
+        for other in (beside(8.0, 99.0, -1), beside(6.0, 104.0, -1, (0.5, 40.0))):
+            y, z = self._strip([other])
+            self.assertTrue(np.allclose(z[(y > 4.0) & (y <= 5.0 + grading.FILL_FLAT_M)], 100.0), z)
+
+    def test_a_road_over_itself_has_its_strip_on_its_lower_turn(self):
+        up = grading.Plan(np.array([[-40.0, 4.5], [40.0, 4.5]]), np.array([110.0, 110.0]), 0.5, road_half=0.5)
+        up.rid, up.rank = 1, grading.grade_rank(roads.Spec(1.0, "paved", False, "tertiary"))
+        y, z = self._strip([up])
+        strip = (y > 5.0) & (y <= 5.0 + grading.FILL_FLAT_M)
+        self.assertTrue(np.allclose(z[strip], 100.0), z)
+
     def test_two_side_roads_over_a_crossroads_are_not_one_road(self):
         rank = grading.grade_rank(roads.Spec(8.0, "paved", False, "tertiary"))
         def plan(rid, xy, z):
@@ -2039,6 +2088,8 @@ class LevelWallsTest(unittest.TestCase):
         self.assertAlmostEqual(float(fall), 9.3 - line - band)
         self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 1.5)).all())
         self.assertTrue(np.isnan(grading.level_boundary(30.0, 7.0, 8.0, 4.15, 5.15, 7.2)).all())
+        # (a road built wider there than its plan's half width: its ground reaches as far as it is built)
+        self.assertTrue(np.isfinite(grading.level_boundary(18.55, 7.02, 6.02, 11.95, 8.95, 4.0)[0]))
 
     def test_the_wall_runs_as_the_cutting_wall_does(self):
         """level_runs: the wall between two roads at other levels starts where they stand more than WALL_CUT_M apart
