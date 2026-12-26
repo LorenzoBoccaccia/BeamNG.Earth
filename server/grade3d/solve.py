@@ -815,7 +815,7 @@ def _surface_rows(problem, off, coff, N, Z, E, bank0):
     for k, c in enumerate(problem.couplings):
         if c[4] != "on":
             continue
-        pa, ia, pb, jb, _kind, d, t, (cos, sin), height, tangent = c
+        pa, ia, pb, jb, _kind, d, t, (cos, sin), height, tangent, _edges = c
         a, j = int(off[pa]) + ia, int(off[pb]) + jb
         j1 = min(j + 1, int(off[pb + 1]) - 1)
         e, b = (1.0 - t) * E[j] + t * E[j1], (1.0 - t) * bank0[j] + t * bank0[j1]
@@ -907,6 +907,32 @@ def _corner_rows(chains, off, coff, N, E, bank0, unit):
     return dict(M=M, lo=lo, hi=hi, m=[0.0] * len(M), k=k, cost=cost)
 
 
+def _edge_rows(problem, off, coff, N, Z, E, bank0, unit):
+    """{as _corner_rows'}: a road on another's surface (surfaces' "edges") at that one's height at the edge of the pavement they share. A
+    step there is weighed as a corner's is."""
+    chains, M, lo, hi, cost, k = problem.chains, [], [], [], [], []
+    for c in problem.couplings:
+        if c[4] != "on":
+            continue
+        pa, a, pb = c[0], int(off[c[0]]) + c[1], c[2]
+        s = np.asarray(chains[pb]["s"], np.float64)
+        for e, dj, t, d in c[10]:
+            j = c[3] + dj
+            if not 0 <= j < len(s) - 1:     # (the road past the program's end)
+                continue
+            i = int(off[pb]) + j
+            row = Z[a] + e * E[a] - _shift(_curves.basis(chains[pb]["curve"], [s[j] + t * (s[j + 1] - s[j])]), int(coff[pb]), N) \
+                - d * ((1.0 - t) * E[i] + t * E[i + 1])
+            bank = e * bank0[a] - d * ((1.0 - t) * bank0[i] + t * bank0[i + 1])
+            for free, share in ((0.0, CURVE_SHARE), (LAW_KNEE_G, 1.0 - CURVE_SHARE)):
+                M.append(row)
+                lo.append(-bank - free)
+                hi.append(-bank + free)
+                cost.append(share * LAW_W * unit[pa])
+                k.append(-1 - pa)
+    return dict(M=M, lo=lo, hi=hi, m=[0.0] * len(M), k=k, cost=cost)
+
+
 def _taus(chains):
     """(N,) the chains' tau, 0 at their cross slopes' columns."""
     return np.concatenate([np.r_[np.asarray(c["tau"], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
@@ -972,6 +998,8 @@ def program(problem):
     under = _under(chains, couplings)
     ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
     corner = _corner_rows(chains, off, coff, N, E, bank0, unit)
+    for name, more in _edge_rows(problem, off, coff, N, Z, E, bank0, unit).items():
+        corner[name] = corner[name] + more
     price = corner.pop("cost")
     for name, more in corner.items():
         near[name] = near[name] + more
