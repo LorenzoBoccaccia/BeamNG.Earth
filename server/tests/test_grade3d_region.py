@@ -146,6 +146,21 @@ def test_the_one_sample_of_a_road_s_short_last_piece_is_read_the_way_the_road_ru
     np.testing.assert_array_equal(region._given(net, sm, parts)[0], z)
 
 
+def test_a_road_is_read_back_whole_where_two_of_its_lines_meet_at_a_sharp_bend(monkeypatch):
+    # (Riva's service road 56bcfadf / b91498f5, #791: solved whole for one cell, its sample at the bend had no height for the next)
+    for back in (False, True):
+        tail = np.array([[200.0, 0.0], [170.0, 12.0], [120.0, 30.0]])
+        way = [Member((k, "ground", "0"), line, "ground", "service", None, 0.0, 3.0, None, None, lane=3.0)
+               for k, line in (("road", _line(0, 0, 200, 0)), ("tail", tail[::-1] if back else tail), ("side", _line(60, -100, 60, 0)))]
+        pl, left, leans = _Planner(way), [], region._leans
+        monkeypatch.setattr(region, "_leans", lambda *a: left.append(a) or leans(*a))
+        parts = region.solved(pl, [mapcells.cell_of(45.0, 7.0)])
+        (net, sm, z, _lean), = left
+        assert len(net.paths) == 2 and np.isfinite(z).all(), "one road round the bend"
+        np.testing.assert_array_equal(region._given(net, sm, parts)[0], z)
+        monkeypatch.undo()
+
+
 def test_roads_with_no_answer_are_solved_once_too(monkeypatch, tmp_path):
     # (Pregerson's block, 6-10 min a solve, was solved again by every cell asking for it: kept, its NotSolved raised)
     import plancache

@@ -339,8 +339,8 @@ def _known(planner, pts, parts):
 def _given(net, sm, parts):
     """(N,) x 3: the samples' heights in the parts, their cross slopes (toward their paths' left), and their grades where a
     junction solved leaves its road (Part.ends); NaN where none has one. A height with none next to it is in no segment of
-    a part: a junction's one sample on a road was lost, and the road's connector had no end to start from. Each is read the way its path
-    runs: a member may have one sample of its own, and a point alone runs no way (Porte Maillot's e5d7e7f3)."""
+    a part: a junction's one sample on a road was lost, and the road's connector had no end to start from. A height is read the way its
+    own member runs there (_own_ways)."""
     out, lean, grade = (np.full(len(sm), np.nan) for _ in range(3))
     ends = {}
     for part in parts:
@@ -348,15 +348,16 @@ def _given(net, sm, parts):
             ends.setdefault((str(f).partition("~lanes")[0], mode), []).append(rows)
     ends = {k: np.concatenate(v) for k, v in ends.items()}
     tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))]) if parts and len(sm) else None
+    own = _own_ways(net, sm) if tan is not None else None
     have = {(str(f).partition("~lanes")[0], mode) for part in parts for f, mode in part.prof}
     for i, m in enumerate(net.members):
         fid, mode = outputs.fid_of(m), outputs.MODE[m.kind]
         if (fid.partition("~lanes")[0], mode) in have:
             at = np.flatnonzero(sm.member == i)
             if len(at):
-                out[at] = heights(parts, fid, mode, sm.xy[at], tan[at])
+                out[at] = heights(parts, fid, mode, sm.xy[at], own[at])
                 if m.kind == "ground":
-                    lean[at] = _lean(parts, fid, sm.xy[at], tan[at])
+                    lean[at] = _lean(parts, fid, sm.xy[at], own[at])
         for v in np.flatnonzero(sm.member == i) if (e := ends.get((fid.partition("~lanes")[0], mode))) is not None else ():
             cos = e[:, 2:4] @ tan[v]
             d = np.where(np.abs(cos) >= DIR_COS, np.hypot(*(e[:, :2] - sm.xy[v]).T), np.inf)
@@ -365,6 +366,27 @@ def _given(net, sm, parts):
                 way = np.sign(cos[k])
                 out[v], grade[v], lean[v] = e[k, 4], way * e[k, 5], way * e[k, 6]
     return out, lean, grade
+
+
+def _own_ways(net, sm):
+    """(N, 2): the way each sample's member runs there, along its path. A part has a road member by member, each to its own two ends:
+    where two meet at a sharp bend their path's way is neither's (Riva's service road at 56bcfadf / b91498f5). A member's one
+    sample has its line's way (Porte Maillot's e5d7e7f3)."""
+    out = np.zeros((len(sm), 2))
+    for p, path in enumerate(net.paths):
+        o = int(sm.off[p])
+        forward = dict(path.parts)
+        for run in np.split(np.arange(o, int(sm.off[p + 1])), np.flatnonzero(np.diff(sm.member[sm.of(p)])) + 1):
+            if len(run) > 1:
+                out[run] = _tangents(sm.xy[run])
+                continue
+            i = int(sm.member[run[0]])
+            a, d = net.net.lines[i][:-1, :2], np.diff(net.net.lines[i][:, :2], axis=0)
+            L = np.maximum(np.hypot(*d.T), 1e-9)
+            t = np.clip(((sm.xy[run] - a) * d).sum(1) / L ** 2, 0.0, 1.0)
+            k = int(np.hypot(*(a + t[:, None] * d - sm.xy[run]).T).argmin())
+            out[run] = d[k] / L[k] * (1.0 if forward[i] else -1.0)
+    return out
 
 
 def where(planner, pts):
