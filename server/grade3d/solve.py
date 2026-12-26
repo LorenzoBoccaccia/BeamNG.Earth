@@ -86,8 +86,10 @@ AIM_M = 100.0               # m of road: a metre an end that goes on past the pr
                             # earth of so much road a metre up does
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
                             # dipped 11 cm short between two stations at Popoli's A25)
-COST_MAX = 1.0e5            # the largest cost HiGHS is given, the objective in units that make it so: at 6e6 (m2 of earth times a
-                            # law's price) its simplex stopped on Prague's trunk fork, its dual values too large, "Not Set"
+COST_MAX = 1.0e4            # the largest cost HiGHS is given, the objective in units that make it so: at 6e6 (m2 of earth times a
+                            # law's price) its simplex stopped on Prague's trunk fork, its dual values too large, "Not Set";
+                            # at 1e5 on three streets at Bologna's 929, a reduced cost 2.5e-7 off by rounding alone where HiGHS
+                            # allows 1e-7 whatever the costs are (#791)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS keeps a task executor per thread that calls it, with worker threads of its own, torn
