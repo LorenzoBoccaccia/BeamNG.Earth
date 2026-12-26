@@ -148,6 +148,17 @@ class LayeredTest(unittest.TestCase):
         f = features([[(0., 0.), (1000., 0.)]], ['service'], flags=[(0, 'is_tunnel')], levels=[(0, -1., 0., 1.)])
         self.assertEqual(roads.tunnel_layered(f, 0), [False])
 
+    def test_a_tunnel_is_under_the_ground_where_one_stretch_has_both_the_tag_and_a_layer_below(self):
+        # (Zurich's way 684601912, tunnel=building_passage at no layer, goes on into way 1280247465, covered=yes at layer -1: one
+        # part, under neither. It was sunk under the ground, and the street outside dug 4.6 m to reach it, #973)
+        def under(*level):
+            f = features([[(0., 0.), (1000., 0.)]], ['service'], flags=[(0, 'is_tunnel', 0.2, 0.6)], levels=[(0, -1., *level)])
+            self.assertEqual(len(roads.tunnel_parts(f, 0)), 1)
+            return roads.tunnel_under(f, 0)
+        self.assertEqual(under(0.6, 0.8), [False])
+        self.assertEqual(under(0.5, 0.8), [True])
+        self.assertEqual(under(0.2, 0.6), [True])
+
 
 if __name__ == '__main__':
     unittest.main()
