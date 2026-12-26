@@ -265,7 +265,7 @@ def _posed(planner, read):
     sm = samples.sample(net, layers.order(net))
     elev = ground.planner_elev(planner)
     off = np.array([m.kind == "tunnel" for m in net.members], bool)[sm.member]
-    g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(elev, sm)), off)
+    g = ground.smooth(sm, ground.over_cuttings(net, sm, elev, ground.under_decks(net, sm, ground.read(elev, sm))), off)
     lw = laws.lay(net, sm, g, shore(planner, net, sm, g), ground.over_tunnels(net, sm, elev, g))
     pr = problem.pose(net, sm, lw, landings.of_planner(planner))
     return read, net, sm, pr

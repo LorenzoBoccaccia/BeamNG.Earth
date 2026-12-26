@@ -2,6 +2,7 @@
 
     read(elev, samples) -> raw (N,)       the elevation at every sample, in one call (NaN filled along the path)
     under_decks(network, samples, raw)    a road's or a track's ground where a deck crosses over it, read beside the deck
+    over_cuttings(network, samples, elev, raw)   a road's or a track's ground over a tunnel, where the elevation reads its cutting
     over_tunnels(network, samples, elev, ground) -> over (N,)   the ground over each sample of a tunnel, inf elsewhere
     smooth(samples, raw) -> ground (N,)   each path's running median over MEDIAN_M, then a Gaussian of SIGMA_M
 
@@ -81,6 +82,93 @@ def under_decks(network, samples, raw):
 
 BESIDE_M = (2.0, 5.0, 10.0, 15.0)   # m past a tunnel's edge, either side, where the ground over it is read, and along it: the
                             # cut slope over a mouth (1 in 2.5) rises the depth of a tube and its roof within the last
+
+
+def over_cuttings(network, samples, elev, raw):
+    """raw with the ground of every road and track on the ground (laws.EARTH_KINDS) over a tunnel the map has under the ground
+    (Member.under) raised to the ground beside the tunnel's cutting; never lowered. The elevation may read the cutting, its
+    lid taken off: the streets over Vienna's S1 at Rautenweg read 153.8 m, the motorway's own floor, with 160.5 m on
+    either side of it. A road on the ground keeps its ground (AGENTS.md 3), not the floor of the tunnel under it (#957).
+
+    A sample is raised to the lower of two levels:
+        across: the ground BESIDE_M's farthest past the tunnel on either side, square to it (tunnels less than that apart
+            are one footprint);
+        along: the road's own ground, the lower of its highest before and after the sample, over its samples in a row over
+            tunnels and the next one at each end. Where that next one is not on the ground there is none: an approach to
+            the road's own tunnel keeps its ground (AGENTS.md 1). Where the road ends, it is the roads' it joins there.
+    So a slope a tunnel runs along or into is left as it is (0.3 m at most at Goeschenen), and no road is raised over
+    what lies beside the tunnel."""
+    from . import laws as _laws
+    from .problem import _off_line
+    raw, members, at = np.asarray(raw, np.float64), network.members, network.at
+    tube = np.array([m.kind == "tunnel" and bool(m.under) for m in members], bool)
+    earth = np.isin(np.array([m.kind for m in members], dtype=object), _laws.EARTH_KINDS)
+    over = [x[4].over() for x in samples.crossings + samples.volumes]
+    pairs = sorted({(at[o[2]][0], at[o[0]][0]) for o in over if o is not None and earth[o[0]] and tube[o[2]]})
+    if not pairs:
+        return raw
+    tubes = [(np.asarray(members[i].line, np.float64)[:, :2], float(members[i].half)) for i in np.flatnonzero(tube)]
+    box = np.array([np.r_[line.min(0) - half, line.max(0) + half] for line, half in tubes])
+    far, steps = BESIDE_M[-1], np.arange(1.0, BESIDE_M[-1] + 0.5)
+
+    def past(c, side, edge):
+        """m from c along side to BESIDE_M's farthest past the tunnels there, from the edge of c's own on."""
+        while True:
+            pts = c + (edge + steps)[:, None] * side
+            hit = np.zeros(len(pts), bool)
+            for k in np.flatnonzero((box[:, :2] <= pts.max(0)).all(1) & (box[:, 2:] >= pts.min(0)).all(1)):
+                hit |= _off_line(pts, tubes[k][0]) <= tubes[k][1]
+            if not hit.any():
+                return edge + far
+            edge += float(steps[hit][-1])
+    on, tube = earth[samples.member], tube[samples.member]
+    half = np.array([float(m.half) for m in members])[samples.member]
+    bank = np.full(len(samples), -np.inf)
+    for b, a in pairs:
+        sb, sa = samples.of(b), samples.of(a)
+        xy, i = samples.xy[sb], np.flatnonzero(on[sa]) + sa.start
+        if a == b or len(xy) < 2 or not len(i):
+            continue
+        t = np.gradient(xy, axis=0)
+        t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+        side = np.c_[-t[:, 1], t[:, 0]]
+        k = np.hypot(*(samples.xy[i][:, None] - xy).transpose(2, 0, 1)).argmin(1)
+        d = samples.xy[i] - xy[k]
+        u = (d * side[k]).sum(1)
+        ok = tube[sb][k] & (np.abs((d * t[k]).sum(1)) <= samples.h[b])         # (over the tunnel, not past an end of it)
+        q, back = np.unique(k[ok], return_inverse=True)
+        if not len(q):
+            continue
+        lo = -np.array([past(xy[c], -side[c], half[sb][c]) for c in q])
+        hi = np.array([past(xy[c], side[c], half[sb][c]) for c in q])
+        z = np.asarray(elev(np.concatenate([xy[q] + e[:, None] * side[q] for e in (lo, hi)])), np.float64).reshape(2, -1).min(0)
+        i, u = i[ok], u[ok]
+        near = (lo[back] < u) & (u < hi[back]) & np.isfinite(z[back])
+        bank[i[near]] = np.maximum(bank[i[near]], z[back][near])
+    joined = {}                 # ({a sample: the samples of the roads joining it})
+    for pa, ia, pb, ib in samples.joins:
+        m, n = (int(samples.off[p]) + i % int(samples.off[p + 1] - samples.off[p]) for p, i in ((pa, ia), (pb, ib)))
+        joined.setdefault(m, []).append(n)
+        joined.setdefault(n, []).append(m)
+    out = raw.copy()
+
+    def end(i, inside, was):
+        """The level beyond a row's end: the road's next sample i, or, i past the road, what joins its last (inside)."""
+        if samples.off[p] <= i < samples.off[p + 1]:
+            return raw[i] if on[i] else -np.inf
+        return max((was[n] for n in joined.get(inside, ()) if on[n]), default=-np.inf)
+    while True:                 # (a street that ends over the tunnel on another goes on at that one's: until none rises)
+        was = out.copy()
+        for p in sorted({a for _b, a in pairs}):
+            sl = samples.of(p)
+            rows = np.flatnonzero(np.diff(np.r_[False, np.isfinite(bank[sl]), False])) + sl.start
+            for i, j in zip(rows[::2].tolist(), rows[1::2].tolist()):
+                z = raw[i:j]
+                before = np.maximum(np.maximum.accumulate(z), end(i - 1, i, was))
+                after = np.maximum(np.maximum.accumulate(z[::-1])[::-1], end(j, j - 1, was))
+                out[i:j] = np.maximum(z, np.minimum(np.minimum(before, after), bank[i:j]))
+        if np.array_equal(out, was):
+            return out
 
 
 def over_tunnels(network, samples, elev, ground):

@@ -4,7 +4,7 @@ import numpy as np
 
 import linenet
 from gradeshapes import Member
-from grade3d import ground, network, samples
+from grade3d import ground, layers, network, samples
 
 
 def _m(key, line):
@@ -43,3 +43,53 @@ def test_a_spike_is_taken_out_and_the_ends_kept():
     for p in range(2):
         sl = sm.of(p)
         assert abs(g[sl][0] - raw[sl][0]) < 1e-9 and abs(g[sl][-1] - raw[sl][-1]) < 1e-9
+
+
+def _over(roads, elev):
+    """(net, sm, the ground read, over_cuttings') of the roads over a tunnel 12 m wide along y = 0, 160 m long."""
+    tube = _m("tube", [[x, 0] for x in range(-80, 81, 4)])._replace(kind="tunnel", level=-1.0, half=6.0, under=True)
+    net = network.build([tube] + roads)
+    sm = samples.sample(net, layers.order(net))
+    raw = ground.read(elev, sm)
+    return net, sm, raw, ground.over_cuttings(net, sm, elev, raw)
+
+
+def _on(net, sm, key):
+    return np.array([str(m.key) == key for m in net.members])[sm.member]
+
+
+def _pit(xy):
+    """10 m, and the tunnel's cutting read down to its floor at 3 m."""
+    return np.where(np.abs(xy[:, 1]) < 8, 3.0, 10.0)
+
+
+def _across(key, x, a=-60, b=60):
+    return _m(key, [[x, y] for y in range(a, b + 1, 4)])
+
+
+def test_a_street_over_a_tunnels_cutting_has_the_ground_beside_it():
+    # (#957: the streets over Vienna's S1 at Rautenweg were held to the motorway's own floor)
+    net, sm, raw, got = _over([_across("street", 0)], _pit)
+    on = _on(net, sm, "street")
+    assert raw[on].min() == 3.0 and np.allclose(got[on], 10.0)
+    assert np.array_equal(got[~on], raw[~on])
+
+
+def test_a_street_ending_over_the_cutting_goes_on_at_the_street_it_joins():
+    net, sm, raw, got = _over([_across("street", 0), _m("end", [[0, 4], [20, 0], [40, -30], [40, -60]])], _pit)
+    on = _on(net, sm, "end")
+    assert raw[on].min() == 3.0 and np.allclose(got[on], 10.0)
+
+
+def test_a_street_on_a_slope_over_a_tunnel_keeps_its_ground():
+    # (Goeschenen: a hillside climbing 1 in 2 across the tunnel; the line between the two sides moved its streets up to 12.5 m)
+    net, sm, raw, got = _over([_across("street", 0), _m("along", [[-70, 5], [70, 5]])], lambda xy: 0.5 * xy[:, 1] + 0.01 * np.maximum(xy[:, 1], 0) ** 2)
+    assert np.allclose(got, raw, atol=1e-9)
+
+
+def test_an_approach_in_the_cutting_keeps_its_ground():
+    # (Porte Maillot's trunk 71e37f88, open between two tunnels of its own and over another: its ground is the cutting)
+    trunk = [_m("w", [[-60, 40], [-30, 4]])._replace(kind="tunnel", level=-1.0), _m("open", [[-30, 4], [30, 4]]),
+             _m("e", [[30, 4], [60, 40]])._replace(kind="tunnel", level=-1.0)]
+    net, sm, raw, got = _over(trunk, _pit)
+    assert np.array_equal(got, raw)
