@@ -37,6 +37,7 @@ from . import curves as _curves, landings as _landings, surfaces as _surfaces
 CLEAR_PAD_M = 1.5           # m past the upper's half width the lower is held under it (a shoulder, a parapet)
 MIN_STEP_M = 0.5            # m: a path whose step is shorter has no vertical curve
 MIN_SIN = 0.25              # the sine of the angle two paths cross at, at least (a crossing at 15 deg reaches 4x as far)
+FIT_M = 2.0 ** -20           # m: what a control height of a line a road is weighed against is given to
 TAU_SMOOTH = 1.0e-3         # the terrain's curve's straightness across a stretch with no ground of the road's own (curves.fit)
 SHARED_EPS_M = 0.05         # m: two carriageways' heights apart where they overlap, at most (one surface; #502)
 JUNCTION_GRADE = 0.04       # the lean of a junction's ground between two of its roads, at most (a road eased onto its
@@ -209,6 +210,12 @@ def reference(network, samples, p, ch, lines):
     return y
 
 
+def _fitted(curves, s, t):
+    """curves.fit_all of the lines the roads are weighed against, each to FIT_M: a road's is the same to the last bit whatever
+    roads are fitted with it."""
+    return [np.round(c / FIT_M) * FIT_M for c in _curves.fit_all(curves, s, t, smooth=TAU_SMOOTH)]
+
+
 def shape(chains):
     """Each chain's "curve" (curves.Curve on curves.knots_many's breakpoints), "tau" and "ref", in place. tau: the terrain's
     own curve, fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's stretch between is the
@@ -231,12 +238,11 @@ def shape(chains):
         ch["curve"] = _curves.Curve(k)
     on = [np.asarray(ch["w"]) > 0 for ch in chains]
     on = [o if o.any() else np.ones(len(o), bool) for o in on]
-    taus = _curves.fit_all([ch["curve"] for ch in chains], [ch["s"][o] for ch, o in zip(chains, on)],
-                           [ch["t"][o] for ch, o in zip(chains, on)], smooth=TAU_SMOOTH)
+    taus = _fitted([ch["curve"] for ch in chains], [ch["s"][o] for ch, o in zip(chains, on)], [ch["t"][o] for ch, o in zip(chains, on)])
     for ch, tau in zip(chains, taus):
         ch["tau"] = ch["ref"] = tau
     free = [ch for ch in chains if ch["line"] is not None and (np.asarray(ch["w"]) <= 0).any()]
-    refs = _curves.fit_all([ch["curve"] for ch in free], [ch["s"] for ch in free], [ch["line"] for ch in free], smooth=TAU_SMOOTH)
+    refs = _fitted([ch["curve"] for ch in free], [ch["s"] for ch in free], [ch["line"] for ch in free])
     for ch, ref in zip(free, refs):
         costs = np.asarray(_curves.basis(ch["curve"], ch["s"]).T @ np.asarray(ch["w"], np.float64)).ravel() > 0
         ch["ref"] = np.where(costs, ch["tau"], ref)

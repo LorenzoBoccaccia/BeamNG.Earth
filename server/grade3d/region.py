@@ -36,6 +36,7 @@ CELL_PAD_M = 150.0          # m round a cell whose members are its pieces (a pla
 REACH_M = 60.0              # m from a road within which another can be tied to it (two carriageways and a wall's room)
 NEAR_M = 3.0                # m: a solved piece this near a point gives its height there (grading.SHAPES_NEAR_M)
 END_M = 0.1                 # m: a sample this near the end a junction solved left its road with is that end (Part.ends)
+POINT_M = 1.0e-6            # m: a point this near one a solved piece has is that one
 DIR_COS = 0.5               # ... running within 60 deg of the point's line (a road over itself is not its own height)
 TILE_BITS = 3               # a map cell is read in 2^TILE_BITS tiles a side (150 to 300 m): the roads prepared are those over a tile read
 SLOW_S = 60.0               # s: a cell's solve this long is logged as a warning, its stacks dumped while it still runs
@@ -51,8 +52,8 @@ class Part:
     seconds: float
     diagnostics: dict
     decks: list = ()
-    leans: dict = field(default_factory=dict)       # {(fid, mode): (a, b, va (m, 2), vb (m, 2))}: the cross slope of the roads on the
-                                                    # ground at their segments' ends, m per m up along (x, y)
+    leans: dict = field(default_factory=dict)       # {(fid, mode): (a, b, va (m, 3), vb (m, 3))}: the cross slope of the roads on the
+                                                    # ground at their segments' ends (m per m toward the left), and the way of the line (2)
     ends: dict = field(default_factory=dict)        # {(fid, mode): (k, 7)}: x, y, the way of the line (2), and the height, the grade along
                                                     # it and the cross slope toward its left a junction solved leaves the road with there
     index: dict = field(default_factory=dict, repr=False, compare=False)     # (fid, mode): _Segments, made once (z_at)
@@ -105,14 +106,15 @@ def _segments(pcs_prof):
 
 
 def _leans(net, sm, z, lean):
-    """Part.leans of the cross slopes lean (N,) (toward each path's left) where z has a height."""
+    """Part.leans of the cross slopes lean (N,) (toward each path's left) where z has a height: each kept as it is, with the
+    way its path runs there."""
     tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))])
-    x, y = (np.where(np.isfinite(z), v, np.nan) for v in (-tan[:, 1] * lean, tan[:, 0] * lean))
+    cols = [outputs.pieces(net, sm, np.where(np.isfinite(z), v, np.nan)) for v in (lean, tan[:, 0], tan[:, 1])]
     got = {}
-    for (i, xy, vx), (_i, _xy, vy) in zip(outputs.pieces(net, sm, x), outputs.pieces(net, sm, y)):
+    for (i, xy, v), (_i, _xy, tx), (_j, _yx, ty) in zip(*cols):
         m = net.members[i]
         if m.kind == "ground":
-            got.setdefault(outputs.fid_of(m), []).append((xy, np.c_[vx, vy], outputs.MODE[m.kind]))
+            got.setdefault(outputs.fid_of(m), []).append((xy, np.c_[v, tx, ty], outputs.MODE[m.kind]))
     return _segments(got)
 
 
@@ -154,8 +156,8 @@ def lean_at(planner, homes, fid, xy):
 def _lean(parts, fid, xy):
     """lean_at, of the parts."""
     tan = _tangents(xy)
-    out = _nearest(parts, "leans", fid, outputs.MODE["ground"], xy, tan, np.full((len(xy), 2), np.nan))
-    return -tan[:, 1] * out[:, 0] + tan[:, 0] * out[:, 1]
+    out = _nearest(parts, "leans", fid, outputs.MODE["ground"], xy, tan, np.full((len(xy), 3), np.nan))
+    return out[:, 0] * np.sign((out[:, 1:] * tan).sum(1))
 
 
 def shore(planner, net, sm, g):
@@ -361,7 +363,7 @@ def _given(net, sm, parts):
             if d[k] <= END_M:
                 way = np.sign(cos[k])
                 out[v], grade[v], lean[v] = e[k, 4], way * e[k, 5], way * e[k, 6]
-    return tuple(junctions.stated(v) for v in (out, lean, grade))
+    return out, lean, grade
 
 
 def where(planner, pts):
@@ -514,6 +516,8 @@ def _z_near(sg, pts, tan):
     j = np.fromiter(itertools.chain.from_iterable(near), np.int64, int(cnt.sum()))
     q, a, ab = pts[qi], sg.a[j], sg.ab[j]
     t = np.clip(((q - a) * ab).sum(1) / sg.L2[j], 0.0, 1.0)
+    # (a point the piece has: its own value, to the last bit, whichever segment it is read off)
+    t = np.where(t * t * sg.L2[j] < POINT_M ** 2, 0.0, np.where((1.0 - t) ** 2 * sg.L2[j] < POINT_M ** 2, 1.0, t))
     d = np.hypot(*(a + t[:, None] * ab - q).T)
     ok = (np.abs((tan[qi] * sg.u[j]).sum(1)) >= DIR_COS) & (d <= NEAR_M)
     qi, j, t, d = qi[ok], j[ok], t[ok], d[ok]
@@ -523,7 +527,7 @@ def _z_near(sg, pts, tan):
     first = order[np.r_[True, qi[order][1:] != qi[order][:-1]]]
     jj = j[first]
     tt = t[first] if sg.za.ndim == 1 else t[first][:, None]
-    z_out[qi[first]] = sg.za[jj] + (sg.zb[jj] - sg.za[jj]) * tt
+    z_out[qi[first]] = (1.0 - tt) * sg.za[jj] + tt * sg.zb[jj]
     d_out[qi[first]] = d[first]
     return z_out, d_out
 

@@ -48,7 +48,6 @@ import gradeshapes as _gsh
 from . import curves as _curves, problem as _problem, solve as _solve
 
 KNOT_M = _curves.MIN_KNOT_M             # m: the shortest piece of a curve
-STATED = 2.0 ** -20                      # m, m per m: what a solved height, grade or cross slope is given to (stated)
 ROOM_M = 4.0 * KNOT_M                   # m: the shortest connector but a street's on its ground: four pieces of a curve, so it has
                                         # control heights of its own between the heights and grades of its two ends
 FAR_M = 500.0                           # m: a road on the ground is cut where nothing meets it this far either way (the user's 500 m)
@@ -118,7 +117,6 @@ class Junctions:
         self.lean = np.concatenate([np.asarray(c["bank0"], np.float64) for c in problem.chains] or [np.zeros(0)])   # (the cross slopes)
         if leans is not None:
             self.lean = np.where(np.isfinite(leans), leans, self.lean)
-        self.lean = stated(self.lean)
         self.joined = []                    # ((m, m/m): how far each joining road is off the surface it joins)
         self.log = []                       # ([dict] one per junction solved)
         self.links = []                     # ([dict] one per connector laid)
@@ -484,13 +482,13 @@ class Junctions:
         for ch, x, z in self._solved(chains, cps, why, len(roots), "junction", self.log):
             u, v = ch["own"]
             o = int(self.off[ch["path"]]) + ch["first"]
-            self.z[o + u:o + v + 1] = stated(z[u:v + 1])
+            self.z[o + u:o + v + 1] = z[u:v + 1]
             # (only where a connector leaves it: on the other side the junction's own heights go on to the road's end, u or v.
             # That end's height, kept as the core's, was a second height at one place: the S1's tunnel at Rautenweg, solved
             # with the cell after, began 4.1 m over the road it goes on from, at the height that road has 530 m back)
             for end, k in ((e, w) for e, w in enumerate((u, v)) if ch["left"][e]):
                 grade = _curves.basis(ch["curve"], [ch["s"][k]], 1) @ x[:ch["curve"].n_control]
-                self.ends[ch["core"], end] = float(stated(z[k])), float(stated(grade[0])), float(self.lean[o + k])
+                self.ends[ch["core"], end] = float(z[k]), float(grade[0]), float(self.lean[o + k])
 
     def _known(self, chains, z, c, a, b, ca, i, cb, j):
         """The coupling c of a sample a to b, one of them solved elsewhere, as a law of the other's chain alone (ca, its sample i, or
@@ -568,13 +566,13 @@ class Junctions:
             ch["piece"] = g
         for ch, _x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
             o = int(self.off[ch["path"]]) + ch["first"]
-            self.z[o:o + len(z)] = stated(z)            # (its ends too: its first and last metres have heights with it)
+            self.z[o:o + len(z)] = z            # (its ends too: its first and last metres have heights with it)
 
     def _lone(self, paths):
         """The paths no road meets, each alone."""
         chains = [self._part(p, 0, int(self.off[p + 1] - self.off[p]) - 1, n) for n, p in enumerate(paths)]
         for ch, _x, z in self._solved(chains, [], [], len(chains), "road alone", []):
-            self.z[self.sm.of(ch["path"])] = stated(z)
+            self.z[self.sm.of(ch["path"])] = z
 
     def _solved(self, chains, cps, why, count, what, log):
         """[(chain, its unknowns, its heights)] of those with an answer, of count pieces (each chain's "piece") posed as one
@@ -613,7 +611,7 @@ class Junctions:
                 if log is not None:         # (a junction's own samples alone, as its heights: its connector reaches the next one's first)
                     u, v = ch.get("own", (0, len(ch["s"]) - 1))
                     mine = (on >= u) & (on <= v)
-                    self.lean[o + on[mine]] = stated(np.asarray(ch["bank0"], np.float64)[on[mine]] + x[ch["curve"].n_control:][mine])
+                    self.lean[o + on[mine]] = np.asarray(ch["bank0"], np.float64)[on[mine]] + x[ch["curve"].n_control:][mine]
                 out.append((ch, x, np.asarray(_curves.basis(ch["curve"], ch["s"]) @ x[:ch["curve"].n_control]).ravel()))
         if log is None:
             return out
@@ -658,17 +656,12 @@ class Junctions:
     @staticmethod
     def _run(g):
         lp = _solve.LP(g.cost, g.A, g.lo, g.hi, g.col_lo, g.col_hi, g.groups)
-        if g.first is not None and g.first.any():
-            lp.first, lp.held = g.first, [(h, e) for h, e in g.held if h.any()]
+        held = [(h, e) for h, e in g.held if h.any()]
+        if held:        # (what it holds first itself: not what another solved with it does)
+            lp.first, lp.held = g.first, held
         r = _solve.highs(lp)
         r.groups = g.groups
         return r
-
-
-def stated(v):
-    """v (heights, grades, cross slopes) to STATED: what one solve leaves another is read back the same to the last bit,
-    whichever cell was solved first."""
-    return np.round(np.asarray(v, np.float64) / STATED) * STATED
 
 
 def _map(f, items):

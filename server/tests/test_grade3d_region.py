@@ -10,7 +10,7 @@ import grading
 import linenet
 import mapcells
 from gradeshapes import Member
-from grade3d import junctions, outputs, region
+from grade3d import outputs, region
 
 
 def _line(x0, y0, x1, y1, step=20.0):
@@ -122,7 +122,7 @@ def test_a_part_gives_the_next_solve_its_heights_and_cross_slopes_to_the_last_bi
     monkeypatch.setattr(region, "_leans", lambda *a: left.append(a) or leans(*a))
     parts = region.solved(pl, [mapcells.cell_of(45.0, 7.0)])
     (net, sm, z, _flat), = left
-    lean = junctions.stated(0.05 * np.sin(sm.xy[:, 0] / 70.0))
+    lean = 0.05 * np.sin(sm.xy[:, 0] / 70.0)
     part = region.Part({}, parts[0].prof, 0.0, {}, leans=leans(net, sm, z, lean))
     got_z, got_lean, _grade = region._given(net, sm, [part])
     on = np.isfinite(got_z)

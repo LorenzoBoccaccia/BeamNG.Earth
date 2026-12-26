@@ -229,7 +229,8 @@ def _fit_many(knots, s, t, smooth):
 
 
 def fit_all(curves, s, t, smooth=0.0):
-    """[fit(curve, s, t, smooth) for each curve with its stations s and heights t], in one sparse solve."""
+    """[fit(curve, s, t, smooth) for each curve with its stations s and heights t], in one sparse solve: a
+    curve's last bits hang on the others solved with it."""
     out = [np.array([float(np.mean(x)) if len(x) else 0.0]) for x in t]    # (a path of no length: its one height)
     some = [p for p, c in enumerate(curves) if c.length > 0]
     if some:
