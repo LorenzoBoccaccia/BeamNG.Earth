@@ -497,6 +497,40 @@ def test_a_road_ending_in_a_wide_road_s_middle_is_one_surface_with_it_to_its_edg
     assert z[w] - 10.0 > -1.0 and z[sm.of(ramp)][k][0] < -15.0        # (and the ramp goes on down its hill)
 
 
+def test_a_fork_whose_roads_end_along_each_other_is_an_intersection_of_its_own():
+    # (Kempttal, the A1 a001bb3b and 0a00eeca, #956: the lines of the fork's roads end 2 to 7 m apart, no join of the map. With a road
+    # read that meets each of them, the fork was the bridges' far ends, and they were one junction, of which one was solved)
+    fork = [_m("in", _line(-900, 0, 0, 0), cls="motorway"), _m("on", _line(-1, 3, 900, 3), cls="motorway"),
+            _m("ramp", np.r_[_line(2, -3, 150, -8), _line(150, -8, 900, -200)[1:]], cls="motorway_link")]
+    got = []
+    for more in ([], _bridge(-500.0, "a"), _bridge(-500.0, "a") + _bridge(500.0, "b") + [_m("end", _line(900, -100, 900, -500))]):
+        linenet.reset()
+        net, sm, pr, js, z = _solve(fork + more)
+        assert not [c for c in pr.couplings if c[4] == "eq" and {c[0], c[2]} <= {_path(net, k) for k in ("in", "on", "ramp")}]
+        ends = {k: int(js.core[sm.of(_path(net, k))][e]) for k, e in (("in", -1), ("on", 0), ("ramp", 0))}
+        assert min(ends.values()) >= 0 and len({int(js.of[q]) for q in ends.values()}) == 1, ends
+        own = int(js.of[ends["in"]])
+        assert not [k for k in ("a", "b") if "deck" + k in map(str, (m.key for m in net.members)) and own in _holds(js, _path(net, "deck" + k))]
+        got.append(sorted({str(net.members[int(sm.member[v])].key) for v in np.flatnonzero(js.core >= 0) if js.of[js.core[v]] == own}))
+    assert got[0] == got[1] == got[2]
+
+
+def test_a_road_that_ends_at_a_junction_with_no_answer_says_what_contradicts_there():
+    # (#956: "ends at a junction with no answer", and nothing of why)
+    net, sm, pr, _js = _posed([_m("street", _line(-600, 0, 600, 0))] + _bridge(-300.0, "a") + _bridge(300.0, "b"))
+    k = next(k for k, c in enumerate(pr.couplings) if c[4] == "ge" and c[0] == _path(net, "decka"))
+    pu, iu, pl, il, kind, need = pr.couplings[k][:6]
+    pr.couplings.append((pl, il, pu, iu, kind, need))
+    pr.why.append(pr.why[k])
+    pr.under, pr.along = np.r_[pr.under, False], np.r_[pr.along, False]
+    js = junctions.Junctions(net, sm, pr)
+    js.extent(np.ones(len(sm), bool))
+    js.place()
+    (at,) = [why for _at, why in js.failed if why.startswith("the junction of")]
+    ends = [why for _at, why in js.failed if why.startswith("the road ")]
+    assert "clearance" in at and ends and all(at in why for why in ends), js.failed
+
+
 def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     # (Tamar, Silistra, Vienna's Kennedybruecke: an inside wheel climbed 0.11 to 0.18 m from the one leg to the other in a metre)
     line = np.concatenate([_line(-300, 0, 0, 0)[:-1], _line(0, 0, 0, 300)])

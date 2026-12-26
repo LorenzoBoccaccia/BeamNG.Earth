@@ -160,6 +160,12 @@ class Junctions:
         t, hard, along = np.array(ties, np.int64).reshape(-1, 2), np.array(hard, bool), np.array(along, bool)
         side = t[along & ~np.array(low, bool)]
         t, hard, sides = t[~along], hard[~along], t[along]
+        # (a road that ends along another, or goes on into it there, meets it: a core, whatever else it meets. Kept to the roads that
+        # meet nothing, the A1's fork at Kempttal was one while a bridge 800 m off was not read, and with it read the fork's
+        # roads were the ends of junctions, all of them one, of which a part was solved)
+        ends = np.unique(np.r_[off[:-1], off[1:] - 1])
+        ends = ends[np.isin(ends, sides)]
+        t, hard = np.r_[t, np.c_[ends, ends]], np.r_[hard, np.ones(len(ends), bool)]
         met = np.zeros(len(off) - 1, bool)  # (a road that meets no other and runs along one: a core where that starts)
         met[self.pid[t]] = True
         for v in np.unique(sides).tolist():
@@ -541,8 +547,11 @@ class Junctions:
         for ln in links:
             ends, s = (self._end(ln.a, 1), self._end(ln.b, 0)), self.sm.s[self.sm.of(ln.path)]
             if None in ends:
-                o = int(self.off[ln.path])
-                self.failed.append((np.arange(o + ln.i + 1, o + ln.j), "the road %s ends at a junction with no answer" % self.pr.names[ln.path]))
+                o, q = int(self.off[ln.path]), (ln.a, ln.b)[ends.index(None)]
+                core = o + self.cores[q][1]
+                why = [w for at_, w in self.failed if core in at_][:1]
+                self.failed.append((np.arange(o + ln.i + 1, o + ln.j), "the road %s ends at a junction with no answer%s" % (
+                    self.pr.names[ln.path], "".join(": " + w for w in why))))
                 continue
             L = float(s[ln.j] - s[ln.i])
             at.update((int(self.off[ln.path]) + v, (len(chains), v - ln.i)) for v in range(ln.i, ln.j + 1))
