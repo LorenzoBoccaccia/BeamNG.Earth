@@ -133,6 +133,19 @@ def test_a_part_gives_the_next_solve_its_heights_and_cross_slopes_to_the_last_bi
     np.testing.assert_array_equal(got_lean[on], lean[on])
 
 
+def test_the_one_sample_of_a_road_s_short_last_piece_is_read_the_way_the_road_runs_there(monkeypatch):
+    # (Porte Maillot's e5d7e7f3, 3 m at the end of a service road, #791: one sample is its own, a point runs no way, and what had been
+    # solved there was read as not solved)
+    way = [Member((k, "ground", "0"), line, "ground", "service", None, 0.0, 3.0, None, None, lane=3.0)
+           for k, line in (("road", _line(0, 0, 200, 0)), ("tail", _line(200, 0, 203, 0)), ("side", _line(60, -100, 60, 0)))]
+    pl, left, leans = _Planner(way), [], region._leans
+    monkeypatch.setattr(region, "_leans", lambda *a: left.append(a) or leans(*a))
+    parts = region.solved(pl, [mapcells.cell_of(45.0, 7.0)])
+    (net, sm, z, _lean), = left
+    assert np.isfinite(z).all() and (np.bincount(sm.member) == 1).any()
+    np.testing.assert_array_equal(region._given(net, sm, parts)[0], z)
+
+
 def test_roads_with_no_answer_are_solved_once_too(monkeypatch, tmp_path):
     # (Pregerson's block, 6-10 min a solve, was solved again by every cell asking for it: kept, its NotSolved raised)
     import plancache

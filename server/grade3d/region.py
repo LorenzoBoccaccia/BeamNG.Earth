@@ -153,9 +153,9 @@ def lean_at(planner, homes, fid, xy):
     return _lean(solved(planner, homes), fid, np.asarray(xy, np.float64)[:, :2])
 
 
-def _lean(parts, fid, xy):
-    """lean_at, of the parts."""
-    tan = _tangents(xy)
+def _lean(parts, fid, xy, tan=None):
+    """lean_at, of the parts; tan (k, 2): the way the line runs at xy (its points' own)."""
+    tan = _tangents(xy) if tan is None else tan
     out = _nearest(parts, "leans", fid, outputs.MODE["ground"], xy, tan, np.full((len(xy), 3), np.nan))
     return out[:, 0] * np.sign((out[:, 1:] * tan).sum(1)) + 0.0         # (a level road's is 0, whichever way it ran: never -0)
 
@@ -339,23 +339,24 @@ def _known(planner, pts, parts):
 def _given(net, sm, parts):
     """(N,) x 3: the samples' heights in the parts, their cross slopes (toward their paths' left), and their grades where a
     junction solved leaves its road (Part.ends); NaN where none has one. A height with none next to it is in no segment of
-    a part: a junction's one sample on a road was lost, and the road's connector had no end to start from."""
+    a part: a junction's one sample on a road was lost, and the road's connector had no end to start from. Each is read the way its path
+    runs: a member may have one sample of its own, and a point alone runs no way (Porte Maillot's e5d7e7f3)."""
     out, lean, grade = (np.full(len(sm), np.nan) for _ in range(3))
     ends = {}
     for part in parts:
         for (f, mode), rows in part.ends.items():
             ends.setdefault((str(f).partition("~lanes")[0], mode), []).append(rows)
     ends = {k: np.concatenate(v) for k, v in ends.items()}
-    tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))]) if ends and len(sm) else None
+    tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))]) if parts and len(sm) else None
     have = {(str(f).partition("~lanes")[0], mode) for part in parts for f, mode in part.prof}
     for i, m in enumerate(net.members):
         fid, mode = outputs.fid_of(m), outputs.MODE[m.kind]
         if (fid.partition("~lanes")[0], mode) in have:
             at = np.flatnonzero(sm.member == i)
             if len(at):
-                out[at] = heights(parts, fid, mode, sm.xy[at])
+                out[at] = heights(parts, fid, mode, sm.xy[at], tan[at])
                 if m.kind == "ground":
-                    lean[at] = _lean(parts, fid, sm.xy[at])
+                    lean[at] = _lean(parts, fid, sm.xy[at], tan[at])
         for v in np.flatnonzero(sm.member == i) if (e := ends.get((fid.partition("~lanes")[0], mode))) is not None else ():
             cos = e[:, 2:4] @ tan[v]
             d = np.where(np.abs(cos) >= DIR_COS, np.hypot(*(e[:, :2] - sm.xy[v]).T), np.inf)
@@ -554,11 +555,11 @@ def decks_at(planner, fid, pts):
     return [(a, b) for part in solved_at(planner, pts) for f, a, b in part.decks if f == fid]
 
 
-def heights(parts, fid, mode, xy):
-    """z (k,) of a road's points xy (k, 2) of feature fid and mode, read off the parts' pieces of it (z_at); NaN where none
-    has one there."""
+def heights(parts, fid, mode, xy, tan=None):
+    """z (k,) of a road's points xy (k, 2) of feature fid and mode, read off the parts' pieces of it (z_at), its line running along
+    tan (k, 2) there (its points' own); NaN where none has one there."""
     xy = np.asarray(xy, np.float64)
-    return _nearest(parts, "prof", fid, mode, xy, _tangents(xy), np.full(len(xy), np.nan))
+    return _nearest(parts, "prof", fid, mode, xy, _tangents(xy) if tan is None else tan, np.full(len(xy), np.nan))
 
 
 def _nearest(parts, store, fid, mode, xy, tan, out):
