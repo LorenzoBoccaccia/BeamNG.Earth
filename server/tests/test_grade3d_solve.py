@@ -58,24 +58,25 @@ def _held(got, sol=None):
     assert got["drive_excess_max"] < 1e-6 and got["grade_gap_max"] < 1e-6, got
 
 
-def _measured_lift(net, sm, sol, key, cls):
+def _measured_lift(net, sm, sol, key):
     """The drivability measure's lift_g along a road's solved line (straight between its samples, read every metre)."""
     import drivability as dv
     i = [str(m.key) for m in net.members].index(key)
     p = net.at[i][0]
     s, z = sm.s[sm.of(p)], sol.z[sm.of(p)]
-    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), dv.driven(cls))[0]
+    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), dv.driven(net.members[i].cls, net.members[i].kmh))[0]
 
 
-def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it():
+@pytest.mark.parametrize("kmh", (50, None))
+def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it(kmh):
     # (#321: Vienna's Suedtiroler Platz primary, a city's 50 km/h street whose own curve is gentler than its drive
     # radius: its change of grade at each 4 m sample held to the step over the drive radius, measured 0.216 g on the
     # line between them; over the measure's 5 m chord a curve read at its samples is up to 7 x 4 / 25 = 1.12 times it)
-    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary", kmh=50)]
+    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary", kmh=kmh)]
     crest = lambda xy: 10.0 + 0.06 * np.maximum(0.0, 60.0 - np.abs(xy[:, 0]))      # (a 6 % crest, 3.6 m high)
     net, sm, lw, pr, sol, got = _run(ms, crest)
     _held(got)
-    lift = _measured_lift(net, sm, sol, "road", "primary")
+    lift = _measured_lift(net, sm, sol, "road")
     assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6, lift.max()
     # (the crest cut as tight as the law lets it)
     assert lift.max() > 0.5 * laws.DRIVE_LIFT_G, lift.max()

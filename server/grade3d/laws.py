@@ -6,8 +6,8 @@ Per sample, the grading law of the member it lies on, which no answer goes past:
 vertical curve of its class and speed (gradeshapes.max_grade, curve_radius: AASHTO's grades plus the game's, v^2 / a).
 A g is read at the lower of the speed the road is driven at and the one the map's corner there allows (cornerspeed): the
 vertical curve, the drive law and v alike.
-A major road is also driven over as the drivability measure reads it (drive): at its class's driving speed (DRIVE_MS,
-drivability's SPEED_MS) the vertical acceleration v^2 |z''| at most DRIVE_LIFT_G, a curve of radius v^2 / (DRIVE_LIFT_G g)
+A major road is also driven over as the drivability measure reads it (drive): at its posted limit, or its class's typical
+speed where none is posted (DRIVE_MS, drivability's SPEED_MS; the user, #791), the vertical acceleration v^2 |z''| at most DRIVE_LIFT_G, a curve of radius v^2 / (DRIVE_LIFT_G g)
 (drive_radius; the solve holds it at every breakpoint of the height's curve, where z'' is largest: solve). The measure
 reads a chord of DRIVE_CHORD_M = C (drivability's LIFT_HALF) either side of a point, so its second difference is at most
 the largest z'' of the chord. Each member keeps
@@ -66,7 +66,7 @@ RAIL_CITY_GRADE = 0.035     # ... and in one
 URBAN_R_M = 250.0           # a track's place is in a city with URBAN_ROADS_M of road within this of it
 URBAN_ROADS_M = 3000.0      # (streets 100 m apart: ~5000 m within 250 m; open country a few hundred)
 CITY_STEP_M = 50.0          # m between a track's places where its city is read (a sample's: its nearest place's)
-DRIVE_LIFT_G = 0.20         # the vertical acceleration a crest or a dip gives at the class's speed, at most (lift_g)
+DRIVE_LIFT_G = 0.20         # the vertical acceleration a crest or a dip gives at the speed it is driven at, at most (lift_g)
 DRIVE_MS = {"motorway": 36.0, "trunk": 28.0, "primary": 25.0, "secondary": 22.0}   # m/s (drivability.SPEED_MS)
 DRIVE_CHORD_M = 5.0         # m: half the chord the vertical acceleration is read over (drivability.LIFT_HALF)
 DRIVE_G = 9.81              # m/s^2 (drivability.G)
@@ -216,15 +216,16 @@ def member_law(m, urban=False):
 
 
 def drive_radius(m):
-    """The radius (m) whose curve a major road's member m is driven over at DRIVE_LIFT_G at its class's driving speed
-    (DRIVE_MS, not its limit: a car drives a city's 50 km/h secondary at 80; a link as its road: Suedtiroler Platz's
-    secondary links, 9 m decks, rose 2 m to a crest at 22 %): v^2 / (DRIVE_LIFT_G g), the drive law's (solve.chords);
-    None for others (a street, a track)."""
+    """The radius (m) whose curve a major road's member m is driven over at DRIVE_LIFT_G at its posted limit, or its
+    class's typical speed where none is posted (DRIVE_MS; a link as its road: Suedtiroler Platz's secondary links, 9 m
+    decks, rose 2 m to a crest at 22 %), as drivability.driven: v^2 / (DRIVE_LIFT_G g); None for others (a street, a
+    track)."""
     if _network.family(m.kind) != "road":
         return None
     v = DRIVE_MS.get(str(m.cls or "").replace("_link", ""))     # (a link driven as its road: drivability's)
     if v is None:
         return None
+    v = float(m.kmh) / 3.6 if m.kmh else v
     return v * v / (DRIVE_LIFT_G * DRIVE_G)
 
 
