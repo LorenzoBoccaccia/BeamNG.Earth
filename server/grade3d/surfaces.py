@@ -18,6 +18,7 @@ two are at one height at the inside edge of its lanes (corners; solve._corner_ro
 The chains get corners [(station, station, m to the left)], and, one value a sample: tilt (whether the cross slope is an unknown there), bank0 (what it is measured from: the
 road's own superelevation, grading.bank), leans (the most it may be, inf where the surface it is on decides), ease (the most
 it changes a metre to the next sample), lane (its lanes' half width); and must, the stations its curve has breakpoints at."""
+import heapq
 from types import SimpleNamespace
 
 import numpy as np
@@ -35,11 +36,34 @@ EASE_GRADE = (0.0080, 0.0070, 0.0060, 0.0050, 0.0044, 0.0035)
 
 
 def order(samples, chains):
-    """(paths,) each path's place in the order of the roads: the faster (posted, whatever its corners) first, then the wider, then the longer."""
+    """(paths,) each path's place in the order of the roads: a road that ends on another, between that one's ends, after it; else the
+    faster (posted, whatever its corners) first, then the wider, then the longer. Three roads that end on each other round are
+    in the latter order. Porte Maillot's primary, 20 m wide, was on the surface of a ramp 7 m wide that ends in the middle of it."""
     key = [(-float(np.max(c["kmh"], initial=0.0)), -float(np.max(c["lane"], initial=0.0)), -float(c["s"][-1]), p)
            for p, c in enumerate(chains)]
-    out = np.zeros(len(chains), np.int64)
-    out[[k[-1] for k in sorted(key)]] = np.arange(len(chains))
+    n = [len(c["s"]) for c in chains]
+    under, over = [set() for _ in chains], [set() for _ in chains]      # (the roads each ends on, those that end on it)
+    for pa, ia, pb, ib in samples.joins:
+        for p, i, q, j in ((pa, ia, pb, ib), (pb, ib, pa, ia)):
+            if p != q and i % n[p] in (0, n[p] - 1) and j % n[q] not in (0, n[q] - 1):
+                under[p].add(q)
+                over[q].add(p)
+    out, left = np.zeros(len(chains), np.int64), set(range(len(chains)))
+    ready, rest = [key[p] for p in left if not under[p]], sorted(key)
+    heapq.heapify(ready)
+    for k in range(len(chains)):
+        while ready and ready[0][-1] not in left:
+            heapq.heappop(ready)
+        if ready:
+            p = heapq.heappop(ready)[-1]
+        else:                               # (they end on each other round)
+            p = next(v[-1] for v in rest if v[-1] in left)
+        left.discard(p)
+        out[p] = k
+        for q in over[p] & left:
+            under[q].discard(p)
+            if not under[q]:
+                heapq.heappush(ready, key[q])
     return out
 
 
