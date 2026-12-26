@@ -402,6 +402,20 @@ def test_the_cuts_asked_for_stay_as_they_are():
     assert (cuts == asked).all() and again.cores == first.cores and (again.of == first.of).all()
 
 
+def test_the_road_past_what_was_solved_is_asked_for_and_never_left_out_in_silence():
+    # (Goeschenen's motorway again: the map read ended before the road's next intersection, the one before it was solved already, and
+    # the 260 m between had no height and nothing said so)
+    net, sm, pr, _js = _posed([_m("long", _line(0, 0, 1200, 0))] + _bridge(300.0, "a"))
+    k = sm.of(_path(net, "long"))
+    _js.extent(np.ones(len(sm), bool))
+    z = _js.place()
+    given = np.where((np.arange(len(sm)) >= k.start) & (np.arange(len(sm)) < k.stop) & (sm.xy[:, 0] > 400.0), np.nan, z)
+    js = junctions.Junctions(net, sm, pr, given=given)
+    want = np.isnan(given) & (sm.xy[:, 0] < 500.0)
+    assert want.sum() > 10 and js.extent(want)[k][sm.xy[k, 0] > 400.0].all()         # (as far as the road read goes)
+    js.place()
+    assert [at for at, _why in js.failed if want[at].any()]
+
 def test_a_road_is_solved_the_same_to_the_last_bit_however_far_its_path_goes_on():
     # (Perth's railway 779a461b, #791: solved before its neighbour cell or with it, the map read 619 m further, 17 mm apart)
     got = []
