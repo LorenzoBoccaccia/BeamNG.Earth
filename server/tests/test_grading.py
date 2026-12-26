@@ -501,12 +501,13 @@ class GradePointsTest(unittest.TestCase):
             p.rid, p.rank = 2, rank
             return p
         paved = grading.grade_rank(roads.Spec(4.0, "paved", False, "tertiary"))
-        for rank, own in ((paved, 3.0), (-1, 2.0)):              # (a road's core, a railway's ballast)
+        dirt = grading.grade_rank(roads.Spec(4.0, "dirt", False, "track"))
+        for rank, own in ((paved, 3.0), (dirt, 2.0)):            # (a road's core, an unpaved one's carriageway)
             y, z = self._strip([beside(8.0, 104.0, rank)])
             strip = (y > 4.0) & (y <= 5.0 + grading.FILL_FLAT_M) & (y < 8.0 - own)
             self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), (rank, z))
-        # (one lower than this road holds nothing, nor one that has ended: its bridge carries it on)
-        for other in (beside(8.0, 99.0, -1), beside(6.0, 104.0, -1, (0.5, 40.0))):
+        # (one lower than this road holds nothing, nor one that has ended, its bridge carrying it on, nor a railway)
+        for other in (beside(8.0, 99.0, dirt), beside(6.0, 104.0, paved, (0.5, 40.0)), beside(8.0, 104.0, -1)):
             y, z = self._strip([other])
             self.assertTrue(np.allclose(z[(y > 4.0) & (y <= 5.0 + grading.FILL_FLAT_M)], 100.0), z)
 

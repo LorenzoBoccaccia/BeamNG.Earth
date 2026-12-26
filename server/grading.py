@@ -8665,9 +8665,10 @@ def wall_strips(px, py, z, pack, lift, behind):
     Plan.cut) by FILL_FLAT_M, the terrain lattice's reach, so that no triangle of the terrain stands in front of the
     face. A wall holds the ground back where that stands more than roads.WALL_KEEP_M over the road at the place
     roads.retaining_walls reads it, a step and a probe past the strip: behind(xy (k, 2)) -> the graded ground there.
-    What is another road's ground stays: beside its line, its core (its carriageway where unpaved, a railway's ballast) as
-    far out as it goes (Plan.cut's fall), where that road stands over this one. There is no square to spare there. Round
-    past its end a road has none: its bridge carries it on, or the road it meets has its own. Not beside a tunnel's
+    What is another road's ground stays: beside its line, its core (its carriageway where unpaved) as far out as it goes
+    (Plan.cut's fall), where that road stands over this one. There is no square to spare there. Round past its end a
+    road has none: its bridge carries it on, or the road it meets has its own. Nor has a railway: its track lies on its
+    own ballast, on the wall's top as on a bridge's end (the depot road under the railway by Tamar). Not beside a tunnel's
     section in the open: its walls are the trench's. Never raised; a point's height is its own whatever other points
     are asked with it. Pure given behind."""
     px = np.asarray(px, np.float64).ravel()
@@ -8732,7 +8733,7 @@ def _strip_pick(px, py, z, segs, lift, index):
     end = np.where(np.isfinite(top), line, core) + np.where(np.isfinite(line) & ~np.isfinite(top), 0.0, FILL_FLAT_M)
     in_strip = built & beside & (d > lane) & (d <= end) & (z[P] > surf)
     # (the highest road whose own ground the point is)
-    own = beside & (d <= np.where(built, core, lane))
+    own = beside & (rk[S] >= 0) & (d <= np.where(built, core, lane))
     high = np.full(len(px), -np.inf)
     np.maximum.at(high, P[own], surf[own])
     k = np.flatnonzero(in_strip & (surf >= high[P]))
