@@ -238,8 +238,9 @@ def _corner_knots(c):
 
 
 def _slopes(samples, chains, road, on, rows):
-    """Where the cross slopes are unknowns: at the feet of the roads joining, at a joining road's own samples on a surface and
-    round a corner, and as far either way as the lean takes to go."""
+    """Where the cross slopes are unknowns: at the feet of the roads joining, at a joining road's own samples on a surface,
+    round a corner and where a road's own bank changes faster than a cross slope eases (one part of it ends and the next has
+    another), and as far either way as the lean takes to go."""
     seeds, feet = [set() for _ in chains], [set() for _ in chains]
     for pa, i, pb, j, _k, _d, t, *_r in rows:
         seeds[pa].add(i)
@@ -250,11 +251,13 @@ def _slopes(samples, chains, road, on, rows):
         s = np.asarray(c["s"], np.float64)
         for a, b, _d in c["corners"]:
             seeds[p].update(range(max(0, int(np.searchsorted(s, a)) - 1), min(len(s), int(np.searchsorted(s, b)) + 1)))
-        if not seeds[p]:
-            continue
         ground = road[samples.member[samples.of(p)]]
         kmh = 3.6 * np.asarray(c["v"], np.float64)
         ease = np.interp(np.where(np.isfinite(kmh), kmh, 50.0), EASE_KMH, EASE_GRADE) / np.maximum(c["lane"], 1.0)
+        fast = np.flatnonzero((np.abs(np.diff(c["bank0"])) > ease[:-1] * np.diff(s)) & ground[:-1] & ground[1:])
+        seeds[p].update(fast.tolist(), (fast + 1).tolist())
+        if not seeds[p]:
+            continue
         at = np.array(sorted(seeds[p]))
         off = np.abs(s[:, None] - s[at]).min(1)
         c["ease"] = ease

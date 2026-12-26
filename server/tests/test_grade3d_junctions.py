@@ -430,6 +430,20 @@ def test_a_junction_leaves_the_next_one_s_cross_slope_alone():
     assert (np.abs(np.diff(js.lean[sm.of(p)])) <= ease + 1e-3).all()
 
 
+def test_a_road_s_cross_slope_eases_where_one_part_of_it_ends_and_the_next_has_its_own_bank():
+    # (the M1, #791: only what the solve added to a road's own bank was eased, and that stopped dead with the part: from 0.5 % to
+    # 6.8 % in 4 m, a wheel's step of 0.12 m; Boston's slip road from level to 8 %)
+    turn = np.linspace(0.0, 1.2, 40)
+    bend = np.c_[240.0 * np.sin(turn), 240.0 - 240.0 * np.cos(turn)]
+    net, sm, pr, js, _z = _solve([_m("in", _line(-300, 0, 0, 0), cls="residential"), _m("bend", bend, cls="motorway")] + _bridge(-150.0, "a"))
+    p = _path(net, "bend")
+    assert p == _path(net, "in")
+    ch, lean = pr.chains[p], js.lean[sm.of(p)]
+    most = np.asarray(ch["ease"])[:-1] * np.diff(ch["s"])
+    assert (np.abs(np.diff(ch["bank0"])) > 2.0 * most).any() and np.abs(lean).max() > 0.05
+    assert (np.abs(np.diff(lean)) <= most + 1e-6).all()
+
+
 def test_a_road_that_goes_on_from_another_s_last_point_has_its_cross_slope():
     # (Porte Maillot's 14fa10e8, from the end of 0de1ee05: 5.8 % across the one, 0 the other, a 0.16 m step under a wheel)
     ms = [_m("fast", _line(-400, -90, 0, 0), cls="trunk"), _m("slow", _line(-400, 0, 400, 0), cls="tertiary")]

@@ -843,11 +843,13 @@ def _surface_rows(problem, off, coff, N, Z, E, bank0):
     return _curves.exact(sp.vstack(M, format="csr")), np.asarray(rhs), who
 
 
-def _ease_rows(chains, off, E):
-    """{as _tie_rows'}, its "k" the chain p as -1 - p: the height of a carriageway's
-    edge over its line changes by what it may ease to the next sample (surfaces), to a road level across where the unknowns
-    stop. It gives way where two surfaces the road joins are nearer each other than that takes."""
-    M, lim, m, k = [], [], [], []
+def _ease_rows(chains, off, E, bank0):
+    """{as _tie_rows', "lo" and "hi" the least and the most}, its "k" the chain p as -1 - p: the height of a carriageway's
+    edge over its line changes by what it may ease to the next sample (surfaces), to the road's own bank where the unknowns
+    stop. It is all of its cross slope that eases, not what the solve adds to its own bank: that stops dead where a part of the
+    road with one ends (the M1's slip road into a primary went from 0.5 % to 6.8 % in 4 m). It gives way where two surfaces the
+    road joins are nearer each other than that takes."""
+    M, lo, hi, m, k = [], [], [], [], []
     for p, c in enumerate(chains):
         on = np.asarray(c.get("tilt", ()), bool)
         if not on.any():
@@ -856,10 +858,12 @@ def _ease_rows(chains, off, E):
         for i in np.flatnonzero((on[:-1] | on[1:]) & ~(given[:-1] & given[1:])).tolist():      # (both on a surface: it decides)
             edge, ds = float(c["lane"][i]), float(s[i + 1] - s[i])
             M.append(edge * (E[o + i + 1] - E[o + i]))
-            lim.append(edge * float(c["ease"][i]) * ds)
+            most, own = edge * float(c["ease"][i]) * ds, edge * float(bank0[o + i + 1] - bank0[o + i])
+            lo.append(-most - own)
+            hi.append(most - own)
             m.append(ds)
             k.append(-1 - p)
-    return dict(M=M, lim=lim, m=m, k=k)
+    return dict(M=M, lo=lo, hi=hi, m=m, k=k)
 
 
 def _near_rows(chains, off, Z, E, bank0, sl, under):
@@ -972,18 +976,18 @@ def program(problem):
     base = N + 2 * m + 2 * K + 2 * kp + 2 * kt + ku
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
     under = _under(chains, couplings)
-    ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
+    ease, near = _ease_rows(chains, off, E, bank0), _near_rows(chains, off, Z, E, bank0, sl, under)
     corner = _corner_rows(chains, off, coff, N, E, bank0, unit)
     price = corner.pop("cost")
     for name, more in corner.items():
         near[name] = near[name] + more
     if ease["M"] or near["M"]:
-        ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"], np.zeros(len(near["M"]))],
+        ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], np.zeros(len(ease["M"]) + len(near["M"]))],
                     m=np.r_[ties["m"], ease["m"], near["m"]], k=ties["k"] + ease["k"] + near["k"])
     kq = len(ties["lim"])
     wq = np.r_[np.zeros(kq - len(price)), price]
-    own = ties["lim"][:kq - len(near["M"])]
-    ties["lo"], ties["hi"] = np.r_[-own, near["lo"]], np.r_[own, near["hi"]]
+    own = ties["lim"][:kq - len(ease["M"]) - len(near["M"])]
+    ties["lo"], ties["hi"] = np.r_[-own, ease["lo"], near["lo"]], np.r_[own, ease["hi"], near["hi"]]
     aims = [(p, *a) for p, c in enumerate(chains) for a in c.get("aim", ())]
     ka = 2 * len(aims)
     past_ = 4 * kl + 2 * kq + 2 * ka    # (the excesses' columns: the laws', the ties', then what an end is off its aim)
