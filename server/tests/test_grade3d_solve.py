@@ -576,6 +576,21 @@ def test_a_street_over_a_tunnel_stays_at_its_ground_where_the_ground_beside_it_i
     assert _z(net, sm, sol, "tube", x=0.0) < 10.0 - need + 0.1
 
 
+def test_a_side_road_on_a_tunnel_s_approach_does_not_flatten_it():
+    # (Breitenleer, #957: a road 3.8 m wide climbs out of a tunnel past a side road. The side road's end is on its surface by an "on"
+    # row, its climb and all; a lean row to the approach's next sample 4 m on held the two level, and the join 6 m down)
+    ms = [_m("street", _line(0, -300, 0, 300, 61)), _m("tube", _line(-8, 0, 8, 0, 5), "tunnel", level=-1.0, cls="service"),
+          _m("w", _line(-300, 0, -8, 0, 74), cls="service"), _m("e", _line(8, 0, 300, 0, 74), cls="service"),
+          _m("side", _line(52, 0, 52, 60, 16), cls="service")]
+    ms = ms[:1] + [m._replace(lane=1.9, half=1.9) for m in ms[1:]]
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    on = {tuple(q[:3]) for q in pr.couplings if q[4] == "on"}
+    assert on and not [q for q in pr.couplings if q[4] == "lean" and (q[0], q[1], q[2]) in on]
+    assert abs(_z(net, sm, sol, "side", y=0.0) - _z(net, sm, sol, "e", x=52.0)) < 1e-3
+    assert _z(net, sm, sol, "side", y=0.0) > 7.0 and got["grade_excess_max"] < 1e-6, got
+
+
 def test_a_tunnel_begins_at_its_roads_ground_where_a_viaduct_s_approach_costs_nothing():
     # (Popoli's two motorway tunnels, #957: 20 m of road between the viaduct over the valley's roads and the mouth, all of it within
     # the viaduct's reach and free, so no entrance was held there: they began 3.8 m under their road's ground)

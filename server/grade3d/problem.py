@@ -438,9 +438,10 @@ def pose(network, samples, laws, lines=None):
     held = set()
     for pu, iu, pl, il in set(clears) | beside:
         held.update(((pu, iu, pl), (pl, il, pu)))
-    for c in _surfaces.lay(network, samples, chains, held):
+    on = _surfaces.lay(network, samples, chains, held)
+    for c in on:
         add(c, ("on", (c[0], c[2])))
-    pavement(network, samples, held, add, chains)
+    pavement(network, samples, held, {(c[0], c[1], c[2]) for c in on}, add, chains)
     if lines is None:
         lines = _landings.Map(lambda _line: (0,), lambda _cell: network.members,
                               lambda xy: laws.t[np.argmin(np.hypot(*(samples.xy - xy).T))])
@@ -479,17 +480,21 @@ def parallels(samples, couplings, at):
                      for c, (a, b) in zip(couplings, at)], bool)
 
 
-def pavement(network, samples, held, add, chains):
+def pavement(network, samples, held, on, add, chains):
     """The roads side by side into a join with no room for a wall between their lanes (samples.shared, #230): each sample of one
     with the other's line where it is nearest (between that path's samples j and j + 1, at t of the way) a "lean" coupling
     (pa, ia, pb, j, "lean", value, t): |z_a - z_b there| <= value: the larger of lean and the terrain's own difference between
     the two lines at the foot (the coordinator, #690, #707: the rule keeps roads that share asphalt from parting, it does not
     flatten a hillside). Where their lanes overlap they are one surface (surfaces). A pair a clearance holds or a wall
-    parts (held: (path, sample, other path)) is none."""
+    parts (held: (path, sample, other path)) is none, nor one of which either is on the other's surface already (on: the
+    same): that row has the other's climb between them, which a lean across a few metres does not (Breitenleer's tunnel
+    approach was flattened before the street that joins it, #957)."""
     posed = set()
     for pa, ia, pb, jb, t, d, c in samples.shared:
         la, lb = float(chains[pa]["lane"][ia]), float(chains[pb]["lane"][jb])
         if d <= la + lb or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
+            continue
+        if (pa, ia, pb) in on or all((pb, j, pa) in on for j in ((jb, jb + 1) if 0.0 < t < 1.0 else (jb + int(t),))):
             continue
         # (a lean whose foot is the other path's sample is a law of two samples, the same from either: posed once)
         foot = jb if t == 0.0 else jb + 1 if t == 1.0 else None
