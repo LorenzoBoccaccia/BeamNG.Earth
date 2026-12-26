@@ -1442,6 +1442,25 @@ class RoadOverTunnelTest(unittest.TestCase):
         d = self.change(self.tunnel(crossing=False), pts)
         self.assertGreater(float(d.min()), -grading.OVER_TUNNEL_SMALL_M, "the ground over the tube not cut down")
 
+    def test_one_cover_over_a_tubes_covered_sections(self):
+        # (a low arch 8 m long goes on as the full tube: no mouth at their join, so the ground over it is covered too, and
+        # 3 m in from the tube's own ends alone. An open section parts the tube: two covers, each with its mouths)
+        import threading
+        sp = types.SimpleNamespace(width=8.0)
+
+        def sec(n, a, b, kind):
+            return ("t.0#%d" % n, sp, np.array([(a, 0.0), (b, 0.0)]), np.zeros(2), kind)
+
+        def over(secs):
+            g = types.SimpleNamespace(lock=threading.Lock(), covers={"c": grading._tunnel_covers(secs)})
+            xs = np.arange(0.5, 100.0, 1.0)
+            m = grading._Planner._over_tunnels(g, xs, np.zeros(len(xs)))
+            return xs[m]
+        whole = over([sec(0, 0.0, 8.0, 1), sec(1, 8.0, 90.0, 2), sec(2, 90.0, 100.0, 1)])
+        self.assertEqual(whole.tolist(), np.arange(3.5, 97.0, 1.0).tolist())
+        parted = over([sec(0, 0.0, 40.0, 2), sec(1, 40.0, 50.0, 0), sec(2, 50.0, 100.0, 2)])
+        self.assertEqual(parted.tolist(), np.r_[np.arange(3.5, 37.0, 1.0), np.arange(53.5, 97.0, 1.0)].tolist())
+
     def test_own_roads_per_cell(self):
         # (each cell's verdict from its own plans: a road ending at an end of a tunnel's plans (a portal, or a join
         # between its sections: the Peripherique's trunk reaches its tube at one) is its approach; one ending 3.5 m off

@@ -90,19 +90,25 @@ def corners(xy, s, lane, ground):
 
 
 def _own_bank(network, samples, p, ground):
-    """(k,) the superelevation of path p's bends (grading.bank), 0 off the ground."""
+    """(k,) the superelevation of path p's bends (grading.bank), 0 off the ground and on a mapped roundabout's ring
+    (grading.RING_LEVEL_ON). A path closed on itself goes on over its first point: a road's loop the map calls no roundabout
+    leans into its turn as any bend of its class."""
     member, xy = samples.member[samples.of(p)], samples.xy[samples.of(p)]
     out = np.zeros(len(xy))
-    if len(xy) < 3 or np.hypot(*(xy[0] - xy[-1])) < 1.0:      # (a ring is level across: grading.RING_LEVEL_ON)
+    if len(xy) < 3:
         return out
+    loop = np.hypot(*(xy[0] - xy[-1])) < 1.0
     cut = np.flatnonzero(np.diff(np.where(ground, member, -1))) + 1
     for k in np.split(np.arange(len(xy)), cut):
-        cls = str(network.members[member[k[0]]].cls)
-        if not ground[k[0]] or len(k) < 3 or cls.partition("_")[0] not in _grading.BANK_DESIGN:
+        of = network.members[member[k[0]]]
+        cls = str(of.cls)
+        if not ground[k[0]] or len(k) < 3 or cls.partition("_")[0] not in _grading.BANK_DESIGN \
+                or (of.ring and _grading.RING_LEVEL_ON):
             continue
         spec = SimpleNamespace(kind="paved", cls=cls.partition("_")[0], link=cls.endswith("_link"))
-        on = (k[0] > 0 and ground[k[0] - 1], k[-1] + 1 < len(xy) and ground[k[-1] + 1])
-        b = _grading.bank(xy[k], spec, (k[0] > 0 and not on[0], k[-1] + 1 < len(xy) and not on[1]), (int(on[0]), int(on[1])))
+        more = (loop or k[0] > 0, loop or k[-1] + 1 < len(xy))
+        on = (more[0] and ground[k[0] - 1], more[1] and ground[(k[-1] + 1) % len(xy)])
+        b = _grading.bank(xy[k], spec, (more[0] and not on[0], more[1] and not on[1]), (int(on[0]), int(on[1])))
         if b is not None:
             out[k] = b
     return out

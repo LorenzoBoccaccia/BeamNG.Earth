@@ -2065,19 +2065,10 @@ def shoulder(spec):
     return SHOULDER_M
 
 
-def _twin_trimmed(secs, portals=None):
-    """secs ([(fid, spec, xy, z, kind)]) with the covered sections of twin tunnels (roads.twin_tunnels: side by side,
-    one tube round both) cut to the stretch they share: one twin's portal a few metres deeper than the other's, the
-    other's ground kept as it is over it (TUNNEL_KEEP_M wide) left the deeper one's approach on the hill there, its road
-    mesh a wedge up into their shared mouth (Réunion's Route des Tamarins, GitHub #84). A tube's covered run (its
-    covered sections one after the other, each joined to the next) is paired and cut whole, at its portals only: an end
-    is cut back to its twin's where both are portals (portals: _tunnel_sections', {(fid, end's xy rounded): is a
-    portal}; None: every end is one); a section ends where it is cut. Paired section by section, the sections a tube
-    has under a deck (roads.under_ceiling) were cut at their joins, gaps of 7-8 m in the covers inside the hill, each
-    taken for an entrance, and a short section paired with its twin's last was cut back to that twin's portal: the
-    ground at a service road's deck end over them went down to the tubes' floor, a 6.8 m step (Porte Maillot's
-    9eeccc1a, #269). Pure."""
-    runs = []               # [[index in secs]]: the covered runs
+def _covered_runs(secs):
+    """[[index in secs]]: the covered runs of the tunnels' sections secs ([(fid, spec, xy, z, kind)]): a tube's covered
+    sections one after the other, each joined to the next. Pure."""
+    runs = []
     for n, sec in enumerate(secs):
         if not sec[4] or len(sec[2]) < 2:
             continue
@@ -2090,6 +2081,36 @@ def _twin_trimmed(secs, portals=None):
                 runs[-1].append(n)
                 continue
         runs.append([n])
+    return runs
+
+
+def _tunnel_covers(secs):
+    """[(xy (k, 2), half width, tunnel feature)]: the ground over the tunnels' sections secs that stays as it is
+    (_over_tunnels), one line a covered run. It starts TUNNEL_KEEP_IN_M in from the tube's own ends, its mouths, and
+    where one covered section goes on as the next (a low arch into the full tube) there is no mouth: covered section by
+    section, the ground over each join was left out for 6 m, and an approach's cut reached it over the tube (3.8 m deep
+    10 m in from a portal, test_grading's RoadOverTunnelTest). Pure."""
+    out = []
+    for run in _covered_runs(secs):
+        fid, spec = secs[run[0]][:2]
+        xy = np.concatenate([np.asarray(secs[n][2], np.float64)[1 if q else 0:] for q, n in enumerate(run)])
+        out.append((xy, spec.width / 2 + TUNNEL_KEEP_M, _tunnel_feature(fid + TUNNEL_TAG)))
+    return out
+
+
+def _twin_trimmed(secs, portals=None):
+    """secs ([(fid, spec, xy, z, kind)]) with the covered sections of twin tunnels (roads.twin_tunnels: side by side,
+    one tube round both) cut to the stretch they share: one twin's portal a few metres deeper than the other's, the
+    other's ground kept as it is over it (TUNNEL_KEEP_M wide) left the deeper one's approach on the hill there, its road
+    mesh a wedge up into their shared mouth (Réunion's Route des Tamarins, GitHub #84). A tube's covered run (its
+    covered sections one after the other, each joined to the next) is paired and cut whole, at its portals only: an end
+    is cut back to its twin's where both are portals (portals: _tunnel_sections', {(fid, end's xy rounded): is a
+    portal}; None: every end is one); a section ends where it is cut. Paired section by section, the sections a tube
+    has under a deck (roads.under_ceiling) were cut at their joins, gaps of 7-8 m in the covers inside the hill, each
+    taken for an entrance, and a short section paired with its twin's last was cut back to that twin's portal: the
+    ground at a service road's deck end over them went down to the tubes' floor, a 6.8 m step (Porte Maillot's
+    9eeccc1a, #269). Pure."""
+    runs = _covered_runs(secs)
     if len(runs) < 2:
         return secs
     parts, spans = [], []   # (each run as twin_tunnels takes a part; each run's sections' [start, end) in its points)
@@ -2583,8 +2604,7 @@ class _Planner:
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M, _tunnel_feature(f + TUNNEL_TAG))
-                      for f, spec, xy, _z, k in _twin_trimmed(secs, portals) if k and len(xy) >= 2]
+            covers = _tunnel_covers(_twin_trimmed(secs, portals))
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -3677,13 +3697,14 @@ class _Planner:
         # climbed onto its level-2 deck at a motorway's 934 m curves and 6.5 %, not a link's 278 m and 10 %, and its
         # block had no answer)
         gl = c.get("ground_link") or [False] * len(c["ground"])
-        for (line, half, cls), gid, kmh, lk, lane, core in zip(c["ground"], c.get("ground_ids", []), gk, gl,
-                                                                c["ground_lane"], c["ground_core"]):
+        for (line, half, cls), gid, kmh, lk, lane, core, ring in zip(
+                c["ground"], c.get("ground_ids", []), gk, gl, c["ground_lane"], c["ground_core"],
+                c.get("ground_ring") or [False] * len(c["ground"])):
             line = np.asarray(line, np.float64)[:, :2]
             ids, at = _piece_nodes(nodes, gid[0], line)
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
-                                   _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core),
+                                   _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core), ring=ring,
                                    park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims)))
         nb = len(c["bridges"])
         for line, cls, fid, lv, h, kmh, lane, ly in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
@@ -4359,7 +4380,7 @@ class _Planner:
                         lv = float(blv[n]) if kind == "bridge" and n < len(blv) else 0.0
                         ly = bool(bly[n]) if kind == "bridge" and n < len(bly) else False
                         if len(ring) >= 2 and (kk not in parts or len(ring) > len(parts[kk][0])):
-                            parts[kk] = (ring, sp, lv, ly)
+                            parts[kk] = (ring, sp, lv, ly, roadsmod.is_ring(f, i))
             ts = roadsmod.tunnel_specs(f)
             for i in range(len(f)):
                 if ts[i] is None:
@@ -4401,14 +4422,15 @@ class _Planner:
         blane = []                      # (per bridge: the same)
         blayered = []                   # (per bridge: OSM's layer alone, no bridge tag: roads.bridge_layered,
                                         # gradeshapes.Member's layered)
+        ground_ring = []                # (per ground part: a mapped roundabout's ring, roads.is_ring)
         gkmh, bkmh = [], []             # (per ground part / bridge: its speed limit, km/h or None)
         items = sorted(parts.items())
         if items:               # (the frame's conversion once for every part: it is per call)
-            allr = np.concatenate([ring for _k, (ring, _sp, _lv, _ly) in items])
+            allr = np.concatenate([ring for _k, (ring, *_r) in items])
             ae, an, _ = self.frame.geodetic_to_enu(allr[:, 1], allr[:, 0], 0.0)
             axy = np.stack([np.asarray(ae, np.float64), np.asarray(an, np.float64)], axis=1)
         k0 = 0
-        for (fid, kind, j), (ring, sp, lv, ly) in items:
+        for (fid, kind, j), (ring, sp, lv, ly, round_) in items:
             line = axy[k0:k0 + len(ring)]
             k0 += len(ring)
             if kind == "bridge":
@@ -4431,6 +4453,7 @@ class _Planner:
                 ground_link.append(_is_link(sp))
                 ground_lane.append(roadsmod.travel_width(sp) / 2)
                 ground_core.append(plan_halves(sp)[1])
+                ground_ring.append(round_)
                 gkmh.append(getattr(sp, "kmh", None))
         rail_xy, rail_gxy = [], []
         if rail or rail_g:
@@ -4471,7 +4494,7 @@ class _Planner:
                 "bridge_levels": blevels, "bridge_layered": blayered,
                 "bridge_half": bhalf, "bridge_lane": blane, "ground": ground_l, "ground_ids": ground_ids,
                 "ground_link": ground_link,
-                "ground_lane": ground_lane, "ground_core": ground_core,
+                "ground_lane": ground_lane, "ground_core": ground_core, "ground_ring": ground_ring,
                 "ground_kmh": gkmh, "bridge_kmh": bkmh,
                 "end_of": end_of, "span_bridges": span_xy,
                 "ends": np.asarray(ends, np.float64).reshape(-1, 2), "rail_bridges": rail_xy, "rail_ground": rail_gxy,
