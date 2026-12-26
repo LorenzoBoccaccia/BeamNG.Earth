@@ -64,7 +64,7 @@ def _measured_lift(net, sm, sol, key, cls):
     i = [str(m.key) for m in net.members].index(key)
     p = net.at[i][0]
     s, z = sm.s[sm.of(p)], sol.z[sm.of(p)]
-    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), cls)[0]
+    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), dv.driven(cls))[0]
 
 
 def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it():

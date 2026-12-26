@@ -215,6 +215,20 @@ class ScoreTest(unittest.TestCase):
 
 
 class TrackTest(unittest.TestCase):
+    def test_a_bump_is_read_at_the_road_s_posted_limit_and_at_its_class_s_speed_where_none_is_posted(self):
+        x = np.arange(41.0)
+        xy, z, inside = np.column_stack((x, 0 * x)), 0.02 * np.maximum(0.0, 20.0 - np.abs(x - 20.0)), np.ones(41, dtype=bool)
+        def lift(cap=np.inf, **posted):
+            report = dv.Report()
+            report.add({"surface": "ground", "part": "r", "class": "primary", **posted}, xy, z, inside, centre=True, cap=cap)
+            return report.parts["ground:r"]["lift_g"]
+        at = lambda v: v * v * 2 * 5 * 0.02 / 25 / dv.G
+        self.assertAlmostEqual(lift(), at(25.0))
+        self.assertAlmostEqual(lift(kmh=None), at(25.0))
+        self.assertAlmostEqual(lift(kmh=50.0), at(50 / 3.6))
+        self.assertAlmostEqual(lift(kmh=108.0), at(30.0))
+        self.assertAlmostEqual(lift(cap=10.0, kmh=50.0), at(10.0))       # (what a corner allows, the lower)
+
     def test_empty_invalid_and_subthreshold_tracks(self):
         xy = np.column_stack((np.arange(4), np.zeros(4)))
         inside = np.ones(4, dtype=bool)

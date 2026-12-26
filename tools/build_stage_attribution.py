@@ -68,7 +68,9 @@ def _measure_structure(report, st, structures, ground, nodes, corner, lines):
     mouth."""
     (bxy, bz), (axy, az) = (D._lead(st, start, structures, ground, nodes, lines) for start in (True, False))
     path, profile = D._every_metre(np.concatenate([bxy, st.xy, axy]), np.concatenate([bz, st.z, az]))
-    report.add({"part": st.fid, "class": st.spec.cls, "surface": st.surface}, path, profile, D._inside(path), centre=True)
+    cap = corner(D._feature(st.fid), path)
+    where = {"part": st.fid, "class": st.spec.cls, "kmh": st.spec.kmh, "surface": st.surface}
+    report.add(where, path, profile, D._inside(path), centre=True, cap=cap)
     dd = np.hypot(path[:, None, 0] - st.xy[None, :, 0], path[:, None, 1] - st.xy[None, :, 1])
     s_st = np.r_[0.0, np.cumsum(np.hypot(*np.diff(st.xy, axis=0).T))]
     k = np.argmin(dd, axis=1)
@@ -76,24 +78,28 @@ def _measure_structure(report, st, structures, ground, nodes, corner, lines):
     stage = np.where(on, st.surface, "lead").astype(object)
     if st.surface == "tunnel":
         stage[on & ((s_st[k] < MOUTH_M) | (s_st[-1] - s_st[k] < MOUTH_M))] = "tunnel_mouth"
-    ROWS.append((st.fid, st.spec.cls, path, profile, stage))
+    ROWS.append((st.fid, st.spec.cls, path, profile, stage, _driven(where, cap)))
 
 
-def add(self, where, xy, z, inside, centre):
-    _add(self, where, xy, z, inside, centre)
+def _driven(where, cap):
+    """m/s drivability drives a profile at (None: no major road)."""
+    return np.minimum(D.driven(where["class"], where["kmh"]), cap) if where["class"] in D.SPEED_MS else None
+
+
+def add(self, where, xy, z, inside, centre, cap=np.inf):
+    _add(self, where, xy, z, inside, centre, cap)
     if centre and where["surface"] == "ground":
         ROWS.append((where["part"], where["class"], np.asarray(xy, np.float64), np.asarray(z, np.float64),
-                     np.full(len(xy), "ground", object)))
+                     np.full(len(xy), "ground", object), _driven(where, cap)))
 
 
-def _lift(z, cls):
-    """drivability's lift_g at each metre (NaN where its chord does not fit, or the class has no speed)."""
-    v = D.SPEED_MS.get(cls)
+def _lift(z, v):
+    """drivability's lift_g at each metre, driven at v m/s (NaN where its chord does not fit, or v is None)."""
     out = np.full(len(z), np.nan)
     h = D.LIFT_HALF
     if v is None or len(z) <= 2 * h:
         return out
-    out[h:-h] = v * v * np.abs(z[:-2 * h] - 2 * z[h:-h] + z[2 * h:]) / (h * h) / D.G
+    out[h:-h] = D._lift(z, v)[0]
     return out
 
 
@@ -105,12 +111,12 @@ def site(name, out):
     ROWS.clear()
     D.measure(name)
     rows, unmatched = [], 0
-    for part, cls, xy, z, stage in ROWS:
+    for part, cls, xy, z, stage, v in ROWS:
         zs = _solve_z(part, xy)
         if not np.isfinite(zs).any():
             zs = _solve_z(D._feature(part), xy)
         unmatched += not np.isfinite(zs).any()
-        lb, ls = _lift(z, cls), _lift(zs, cls)
+        lb, ls = _lift(z, v), _lift(zs, v)
         for i in np.flatnonzero(D._inside(xy) & np.isfinite(zs)):
             rows.append([part, cls, str(stage[i]), round(float(xy[i, 0]), 1), round(float(xy[i, 1]), 1),
                          round(float(z[i] - zs[i]), 4),

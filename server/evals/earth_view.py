@@ -1194,7 +1194,7 @@ def map_lines(a, frame, box, log, margin=30.0):
         import roads
         xs, ys = np.array([box[0], box[2], box[0], box[2]]), np.array([box[1], box[1], box[3], box[3]])
         la, lo, _ = frame.enu_to_geodetic(xs, ys, 0.0)
-        out, seen = {"road": [], "rail": [], "road_cls": [], "road_id": [], "rail_id": [], "rail_cls": [], "road_half": [],
+        out, seen = {"road": [], "rail": [], "road_cls": [], "road_id": [], "rail_id": [], "rail_cls": [], "road_half": [], "road_kmh": [],
                      "road_nodes": [], "rail_nodes": []}, set()
         for k in mapcells.cells_for_points(np.asarray(la, np.float64), np.asarray(lo, np.float64)):
             feats = md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
@@ -1229,6 +1229,7 @@ def map_lines(a, frame, box, log, margin=30.0):
                     out[kind + "_nodes"].append(nodes if len(rings) == 1 else [])
                     if kind == "road":
                         out["road_half"].append(specs[i].width / 2 if specs[i] is not None else None)
+                        out["road_kmh"].append(specs[i].kmh if specs[i] is not None else None)
         return out, height_limits(a, frame, box, log)
     except Exception as e:      # (the vehicles are then placed from the meshes alone)
         log(f"  map lines not read: {type(e).__name__}: {e}")

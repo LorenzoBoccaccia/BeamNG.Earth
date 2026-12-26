@@ -22,8 +22,8 @@ Metrics (1 m samples z):
   step_m  |z(s - 1) - 2 z(s) + z(s + 1)| on every wheel track: a ledge or a kink, not a hill (a steady 30 % grade has
           none, a 1 m ledge is a 1 m step)
   grade   |z(s + 4) - z(s)| / 4 on a major road's centre line: a ramp no car climbs
-  lift_g  v^2 |z(s - 5) - 2 z(s) + z(s + 5)| / 25 / g on a major road's centre line, v its class's speed (SPEED_MS)
-          or what the map's corner there lets a car go at, the lower (cornerspeed, the solve's own):
+  lift_g  v^2 |z(s - 5) - 2 z(s) + z(s + 5)| / 25 / g on a major road's centre line, v its posted limit, or
+          its class's speed where the map has none (driven), or what the map's corner there lets a car go at, the lower (cornerspeed, the solve's own):
           the vertical acceleration of a car at that speed, a crest that throws it or a dip that bottoms it out
 Surfaces: a road on the ground on the graded physics ground (Grader.apply with ROAD_LIFT, as the terrain blocks) along
 three wheel tracks; a bridge deck or a tunnel floor on its profile (centre line) with LEAD_M of what joins it before
@@ -124,21 +124,27 @@ JOIN_SAME_M = 10.0      # ... this near for the same road's next part (Casagrand
                         # parallel carriageway's twin structure is another feature, 10 m or more off)
 
 
-def _step(z, cls, cap=np.inf):
+def driven(cls, kmh=None):
+    """m/s a major road is driven at: its posted limit (the user, #791: the g is the posted speed's, or its class's typical
+    speed where none is posted)."""
+    return kmh / 3.6 if kmh else SPEED_MS[cls]
+
+
+def _step(z, v=None):
     return np.abs(z[:-2] - 2 * z[1:-1] + z[2:]), 1
 
 
-def _grade(z, cls, cap=np.inf):
+def _grade(z, v=None):
     return np.abs(z[GRADE_RUN:] - z[:-GRADE_RUN]) / GRADE_RUN, 0
 
 
-def _lift(z, cls, cap=np.inf):
+def _lift(z, v):
     h = LIFT_HALF
-    v = np.minimum(SPEED_MS[cls], np.broadcast_to(cap, len(z)))[h:-h] if len(z) > 2 * h else SPEED_MS[cls]
+    v = np.broadcast_to(v, len(z))[h:len(z) - h]
     return v * v * np.abs(z[:-2 * h] - 2 * z[h:-h] + z[2 * h:]) / (h * h) / G, h
 
 
-# name: (limit, tolerance, f(z, class, m/s the corners allow) -> (values, index of the first value's sample), on wheel tracks / centre only)
+# name: (limit, tolerance, f(z, m/s driven at each sample) -> (values, index of the first value's sample), on wheel tracks / centre only)
 METRICS = {
     "step_m": (0.10, 0.02, _step, "tracks"),    # m: a smooth road's vertical curve bends a few mm per metre
     "grade": (0.15, 0.005, _grade, "centre"),   # steeper than any but the rarest real major road
@@ -328,7 +334,10 @@ class Report:
 
     def add(self, where, xy, z, inside, centre, cap=np.inf):
         """A profile: z at xy (1 m apart) along a wheel track (centre: the centre line), inside: which samples lie
-        within RADIUS_M; cap: the m/s the map's corners allow at each."""
+        within RADIUS_M; cap: the m/s the map's corners allow at each. where: its "surface", "part", "class" and "kmh",
+        its posted limit (absent or None: none)."""
+        major = where["class"] in SPEED_MS
+        v = np.minimum(driven(where["class"], where.get("kmh")), cap) if major else None
         if np.any(inside):
             if not np.isfinite(z[inside]).all():
                 raise ValueError(f"non-finite wheel track on {where}")
@@ -336,9 +345,9 @@ class Report:
             self.tracks.append((where["surface"], where["part"], where["class"], bool(centre),
                                 hashlib.sha256(samples.tobytes()).hexdigest()))
         for name, (limit, _tol, fn, on) in METRICS.items():
-            if (on == "centre" and not centre) or (fn is not _step and where["class"] not in SPEED_MS):
+            if (on == "centre" and not centre) or (fn is not _step and not major):
                 continue
-            values, first = fn(z, where["class"], cap)       # (empty when the profile is shorter than the metric's window)
+            values, first = fn(z, v)       # (empty when the profile is shorter than the metric's window)
             sampled = inside[first:first + len(values)]
             if not np.isfinite(values[sampled]).all():
                 raise ValueError(f"non-finite {name} on {where}")
@@ -452,7 +461,7 @@ def _measure_ground(report, cells, frame, ground, roads, corner):
             d = np.gradient(centre, axis=0)
             normal = np.c_[-d[:, 1], d[:, 0]] / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
             side = max(spec.width / 2 - TRACK_IN_M, 0.0)
-            where = {"part": fid, "class": spec.cls, "surface": "ground"}
+            where = {"part": fid, "class": spec.cls, "kmh": spec.kmh, "surface": "ground"}
             # (each side's track TRACK_IN_M inside its carriageway's edge as drawn: narrowed where its shoulder
             # does not fit after the solve, roads.cut_fn: the user, #161, "Paint first, then merge")
             cut = roads.cut_fn(frame, False)(fid, spec, centre, (-RADIUS_M - side, -RADIUS_M - side,
@@ -638,8 +647,8 @@ def _measure_structure(report, st, structures, ground, nodes, corner, lines):
     road_lines)."""
     (bxy, bz), (axy, az) = (_lead(st, start, structures, ground, nodes, lines) for start in (True, False))
     path, profile = _every_metre(np.concatenate([bxy, st.xy, axy]), np.concatenate([bz, st.z, az]))
-    report.add({"part": st.fid, "class": st.spec.cls, "surface": st.surface}, path, profile, _inside(path), centre=True,
-               cap=corner(_feature(st.fid), path))
+    report.add({"part": st.fid, "class": st.spec.cls, "kmh": st.spec.kmh, "surface": st.surface}, path, profile, _inside(path),
+               centre=True, cap=corner(_feature(st.fid), path))
 
 
 def score(entry):
