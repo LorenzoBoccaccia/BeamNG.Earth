@@ -151,16 +151,34 @@ def edges(xa, i, wa, xb, sb, j, t, d, wb, own=False):
     return tuple(out)
 
 
+def _beside(xy, j, t, q):
+    """Whether the point q is beside the line xy at t of the way from its sample j to the next: the line goes on no nearer to q either way
+    from there (at the outside of a bend its corner is the nearest). Past the line's end it does, up to that end, which is no place
+    beside it (samples.shared_ground): the overbridge at Orte falls 0.11 m a metre to the street it ends in, and that street, 2.6 m
+    past its end, was held 1 m up at the height it has 3.4 m before it (#959)."""
+    from .samples import EVENT_MERGE_M
+    k = max(0, j - 1)
+    a, ab = xy[k:j + 2], np.diff(xy[k:j + 3], axis=0)
+    a = a[:len(ab)]
+    r = np.clip(((q - a) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0.0, 1.0)
+    return float(np.hypot(*(a + r[:, None] * ab - q).T).min()) > float(np.hypot(*(xy[j] + t * (xy[j + 1] - xy[j]) - q))) - EVENT_MERGE_M
+
+
 def _by_height(network, samples, chains, held, rank, on, road, paint):
     """The rows of the roads whose carriageways overlap on the ground at two heights the laws may not bring together (samples.loose): as
-    lay's, all of them "edges", which give way (solve._edge_rows): a's own line and either side of the pavement they share."""
+    lay's, all of them "edges", which give way (solve._edge_rows): a's own line and either side of the pavement they share. Where a is
+    beside b: its foot is on b's line, not past its end (_beside)."""
     best = {}
     for pa, ia, pb, jb, t, _d, _c in samples.loose:
         if rank[pb] > rank[pa] or ia in on.get(pa, ()) or (pa, ia, pb) in held or (pb, jb, pa) in held or \
                 (t > 0 and (pb, jb + 1, pa) in held):
             continue
-        if len(chains[pb]["s"]) > 1 and ((pa, ia) not in best or rank[pb] < rank[best[pa, ia][0]]):
-            best[pa, ia] = (pb, jb, float(t)) if jb + 1 < len(chains[pb]["s"]) else (pb, jb - 1, 1.0)
+        if len(chains[pb]["s"]) < 2:
+            continue
+        j, r = (jb, float(t)) if jb + 1 < len(chains[pb]["s"]) else (jb - 1, 1.0)
+        if _beside(samples.xy[samples.of(pb)], j, r, samples.xy[samples.of(pa)][ia]) and \
+                ((pa, ia) not in best or rank[pb] < rank[best[pa, ia][0]]):
+            best[pa, ia] = pb, j, r
     out = []
     for (pa, i), (pb, j, t) in sorted(best.items()):
         xa, xb = samples.xy[samples.of(pa)], samples.xy[samples.of(pb)]
