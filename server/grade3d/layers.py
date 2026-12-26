@@ -220,6 +220,7 @@ class Reach:
             kept = network.__dict__["_reach_joins"] = laws, joins
         self.laws, joins = kept
         self.steps, self.bounds = ({}, {}), {}  # (_into's, _bound's)
+        self.eases, self.turned = {}, set()     # (least's; the nodes a road goes on into another at: a route's grade there is that one's)
         self.at = {}            # path -> sorted [(s, node)] of its joins
         self.adj = {}           # node -> [(node, kind, value)]: ("join", the ratio of its grade to this one's, None: free),
                                 # ("tie", climb), ("path", (path, s0, s1))
@@ -236,6 +237,8 @@ class Reach:
             a, b = node(pa, sa), node(pb, sb)
             self.adj.setdefault(a, []).append((b, "join", ab))
             self.adj.setdefault(b, []).append((a, "join", ba))
+            if ab is not None:
+                self.turned |= {a, b}
         for pa, sa, pb, sb, c in ties:
             a, b = node(pa, sa), node(pb, sb)
             self.adj.setdefault(a, []).append((b, "tie", float(c)))
@@ -336,6 +339,21 @@ class Reach:
             q = q + x / r
         return float(z), (None if not np.isfinite(q) else float(q))
 
+    def least(self, p, s0, s1):
+        """The least a route's most climb is along path p from its node at arc length s0 to the next one at s1, whichever way it came: its
+        grade at s0 is at least what it can be on the way there. That is any its laws allow where the route began on p or came onto it
+        across a join or a tie that leaves its grade free, and none where p goes on from another road (turned). Read level at every node,
+        the bound was about 0 over the hundreds of metres of a yard's tracks, tied to each other every few metres, and each search went
+        over all of them (Zurich's Duttweilerbruecke, #958)."""
+        if p not in self.eases:
+            got = self.eases[p] = {}
+            for way in (1, -1):
+                at = self.at[p][::way]
+                q = self.ramp(p, 0.0 if way > 0 else float(self.net.paths[p].length), at[0][0], None)[1]
+                for (a, node), (b, _next) in zip(at, at[1:]):
+                    got[a, b], q = self.ramp(p, a, b, 0.0 if node in self.turned else q)
+        return self.eases[p][s0, s1]
+
     def _into(self, b, i, climb):
         """[(node, climb of the step from it to node b)], made when first asked: a network of 120,000 nodes is asked for
         the few near its crossings. (Every step is in adj both ways, a path's from its own end.)"""
@@ -346,14 +364,14 @@ class Reach:
         return got
 
     def _into_least(self, b):
-        return self._into(b, 0, self.eased)
+        return self._into(b, 0, self.least)
 
     def _into_most(self, b):
         return self._into(b, 1, self.climb)
 
     def _bound(self, k):
         """(least, most): the climbs (_Near) of a route from each node to node k, no route's under least, one's at most
-        most. Each path on the way entered level (ramp from a grade of none), or free at its grade."""
+        most. Each path on the way at the least grade a route has there (least), or free at its grade."""
         if k not in self.bounds:
             if len(self.bounds) >= BOUNDS_KEPT:
                 self.bounds.clear()
