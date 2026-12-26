@@ -491,3 +491,21 @@ def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     assert abs(b - a - 8.0) < 0.6 and abs(d) == 4.0
     edge = np.interp([a, b], s, z[k]) + d * np.interp([a, b], s, js.lean[k])
     assert abs(edge[0] - edge[1]) < 0.03, edge
+
+
+def test_the_order_of_the_roads_at_a_place_is_read_there():
+    # (#791: the faster first, read over the whole path, changed when a road was read as far as where it is a trunk road; two as
+    # fast and as wide were ordered by how far each had been read)
+    from grade3d import surfaces
+    ms = [_m("a", _line(-300, 0, 0, 0), cls="tertiary"), _m("b", _line(0, -300, 0, 300), cls="tertiary")]
+    on = [_m("a1", _line(-300, 0, -1500, 0), cls="tertiary"), _m("a2", _line(-1500, 0, -2600, 0), cls="trunk")]
+    first = []
+    for more in ([], on[:1], on):
+        linenet.reset()
+        net, sm, pr, _js = _posed(ms + more)
+        rank = surfaces.order(net, sm, pr.chains)
+        at = {k: rank[int(np.flatnonzero(sm.member == [str(m.key) for m in net.members].index(k))[
+            np.hypot(*sm.xy[sm.member == [str(m.key) for m in net.members].index(k)].T).argmin()])] for k in "ab"}
+        assert min(at.values()) >= 0 and at["a"] != at["b"]
+        first.append(min(at, key=at.get))
+    assert len(set(first)) == 1, first

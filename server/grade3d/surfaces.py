@@ -3,8 +3,7 @@
     lay(network, samples, chains, held) -> [coupling]     the joining roads' rows; each chain's cross slope unknowns set on it
 
 A sample of a road inside another's pavement is on that road's surface: a plane across the road that goes along its line,
-leaning by its cross slope (m per m toward its left). Each sample is on one road's surface at most, the first in one fixed
-order of the roads (order), so the roads round a node never contradict each other. A coupling
+leaning by its cross slope (m per m toward its left). Each sample is on one road's surface at most, the first in the one order of the roads that meet there (order), so the roads round a node never contradict each other. A coupling
 (path a, sample i, path b, sample j, "on", d, t, (cos, sin), height, tangent) says of a's sample i, with its foot on b's line
 between its samples j and j + 1 at t of the way, d m to b's left of it, the angle from a's direction to b's (cos, sin):
 - height: z_a = z_b + d x b's cross slope;
@@ -21,9 +20,14 @@ it changes a metre to the next sample), lane (its lanes' half width); and must, 
 from types import SimpleNamespace
 
 import numpy as np
+import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
 
 import grading as _grading
 
+from . import network as _network
+
+HALF_M = 250.0              # m either way of where a road meets others that its order there is read over (half the user's 500 m)
 FREE_KNOTS = 2              # breakpoints in the link after a join: its height and tangent there and its bend are its own
 FOLD_M = 0.5                # m of road from a corner to where its inside edge stops being over itself, at least: less is no step
 FOLD_STEP_M = 0.25          # m: what that is read to
@@ -34,12 +38,40 @@ EASE_KMH = (20.0, 40.0, 60.0, 80.0, 100.0, 130.0)
 EASE_GRADE = (0.0080, 0.0070, 0.0060, 0.0050, 0.0044, 0.0035)
 
 
-def order(samples, chains):
-    """(paths,) each path's place in the order of the roads: the faster (posted, whatever its corners) first, then the wider, then the longer."""
-    key = [(-float(np.max(c["kmh"], initial=0.0)), -float(np.max(c["lane"], initial=0.0)), -float(c["s"][-1]), p)
-           for p, c in enumerate(chains)]
-    out = np.zeros(len(chains), np.int64)
-    out[[k[-1] for k in sorted(key)]] = np.arange(len(chains))
+def order(network, samples, chains):
+    """(N,) the place of each sample's road in the order of the roads that meet there, -1 where none does: the faster (posted,
+    whatever its corners) first, then the wider, then by the map's own names. A road is read where it meets the others and
+    half way on to where it meets some next (HALF_M at most): read over its whole path, the order at a place changed with how
+    far that path had been read. The samples of roads on one pavement, or joined, and the ones between them along each road, are
+    one place: its roads have one order there."""
+    N, off = len(samples), np.asarray(samples.off, np.int64)
+    pid = np.repeat(np.arange(len(chains)), np.diff(off))
+    ties = [(off[a] + i, off[b] + min(j + k, int(off[b + 1] - off[b]) - 1)) for a, i, b, j, t, _d, _c in samples.shared
+            for k in ((0, 1) if t > 0 else (0,))]
+    ties += [(off[a] + i % (off[a + 1] - off[a]), off[b] + j % (off[b + 1] - off[b])) for a, i, b, j in samples.joins]
+    ties, on, out = np.array(ties, np.int64).reshape(-1, 2), np.zeros(N, bool), np.full(N, -1, np.int64)
+    on[ties] = True
+    v = np.flatnonzero(on[:-1] & on[1:] & (pid[:-1] == pid[1:]))
+    e = np.r_[ties, np.c_[v, v + 1]]
+    place = connected_components(sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(N, N)), directed=False)[1] if N else on
+    at, key = np.flatnonzero(on), {}
+    runs = np.split(at, np.flatnonzero((np.diff(at) > 1) | (np.diff(pid[at]) > 0)) + 1) if len(at) else []
+    for n, run in enumerate(runs):
+        p, o = int(pid[run[0]]), int(off[pid[run[0]]])
+        c, s, a, b = chains[p], np.asarray(chains[p]["s"], np.float64), int(run[0]) - o, int(run[-1]) - o
+        lo, hi = s[a] - HALF_M, s[b] + HALF_M
+        if n and pid[runs[n - 1][-1]] == p:
+            lo = max(lo, 0.5 * (s[a] + s[int(runs[n - 1][-1]) - o]))
+        if n + 1 < len(runs) and pid[runs[n + 1][0]] == p:
+            hi = min(hi, 0.5 * (s[b] + s[int(runs[n + 1][0]) - o]))
+        near = (s >= lo) & (s <= hi)
+        names = min(str(_network.way_of(network.members[m])) for m in set(samples.member[run].tolist()))
+        mine = (-float(np.max(np.asarray(c["kmh"])[near])), -float(np.max(np.asarray(c["lane"])[near])), names, min(samples.xy[run].tolist()))
+        had = key.get((int(place[run[0]]), p))
+        key[int(place[run[0]]), p] = mine if had is None else tuple(map(min, had, mine))
+    rank = {k: n for n, k in enumerate(sorted(key, key=lambda k: (key[k], k)))}
+    for run in runs:
+        out[run] = rank[int(place[run[0]]), int(pid[run[0]])]
     return out
 
 
@@ -117,21 +149,22 @@ def lay(network, samples, chains, held):
         c.update(lane=lane[m], must=np.zeros(0))
         n = len(m)
         c.update(tilt=np.zeros(n, bool), leans=np.full(n, _grading.BANK_E_MAX), ease=np.zeros(n), bank0=_own_bank(network, samples, p, road[m]))
-    rank = order(samples, chains)
+    rank, off = order(network, samples, chains), samples.off
     joined = {}
     for pa, ia, pb, ib in samples.joins:
         joined.setdefault((pa, ia % len(chains[pa]["s"])), set()).add(pb)
         joined.setdefault((pb, ib % len(chains[pb]["s"])), set()).add(pa)
     on = {}                                 # {path: {its sample: (the road whose surface it is on, j, t)}}
     for pa, ia, pb, jb, t, d, _c in samples.shared:
-        if rank[pb] > rank[pa] or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
+        ra, rb = rank[off[pa] + ia], rank[off[pb] + jb]
+        if rb > ra or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
             continue
         xa, xb = samples.xy[samples.of(pa)], samples.xy[samples.of(pb)]
         cos = float(_unit(xa, ia - 1, ia + 1) @ _unit(xb, jb, jb + 1))
         if d >= chains[pb]["lane"][jb] + chains[pa]["lane"][ia] * abs(cos):
             continue                        # (no part of a's width there is on b)
         got = on.setdefault(pa, {}).get(ia)
-        if got is None or rank[pb] < rank[got[0]]:
+        if got is None or rb < rank[off[got[0]] + got[1]]:
             on[pa][ia] = (pb, jb, t)
     for p, c in enumerate(chains):          # (a corner on another road's surface: that road's surface decides there)
         own = road[samples.member[samples.of(p)]]
@@ -142,10 +175,14 @@ def lay(network, samples, chains, held):
     for pa in sorted(on):
         at, xa = on[pa], samples.xy[samples.of(pa)]
         n = len(xa)
-        for i in sorted(at):                # (the first sample past the pavement: a's own curve starts there)
+        past = {}                           # (between two roads' pavements: the first's of them in the order)
+        for i in at:                        # (the first sample past the pavement: a's own curve starts there)
             for k in (i - 1, i + 1):
                 if 0 <= k < n and k not in at:
-                    pb = at[i][0]
+                    past.setdefault(k, set()).add((int(rank[off[at[i][0]] + at[i][1]]), at[i][0]))
+        for k in sorted(past):
+            for _r, pb in sorted(past[k]):
+                if k not in at:
                     foot = _foot(samples.xy[samples.of(pb)], xa[k]) if len(samples.xy[samples.of(pb)]) > 1 else None
                     if foot is not None and (pa, k, pb) not in held:
                         at[k] = (pb, *foot)
