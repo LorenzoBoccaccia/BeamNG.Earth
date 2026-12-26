@@ -492,6 +492,20 @@ class GradePointsTest(unittest.TestCase):
                         surf, _share = grading.lane_surface(at[:, 0], at[:, 1], pack)
                         self.assertLess(np.abs(surf - (100.0 + 0.05 * along)).max(), 0.03, (turned, order, k, off))
 
+    def test_a_leg_of_a_fork_holds_its_lanes_past_the_shoulder_of_the_other(self):
+        # A ramp 8.3 m wide leaves a road 17.2 m wide, both one road (one id), its line 1.65 m off that one's: the lanes
+        # that go on past the ramp's edge are the road's, not the ramp's shoulder (Porte Maillot: the ground rose 0.11 m
+        # there to a third road's slope, #791).
+        def plan(y, half):
+            p = grading.Plan(np.array([[-30.0, y], [30.0, y]]), np.array([100.0, 100.0]), half + 1.0, road_half=half)
+            p.rid, p.rank = 7, grading.grade_rank(roads.Spec(2 * half, "paved", True, "trunk"))
+            return p
+        for plans in ((plan(0.0, 4.15), plan(1.65, 8.6)), (plan(1.65, 8.6), plan(0.0, 4.15))):
+            y = np.arange(-6.9, 0.0, 0.1)
+            surf, share = grading.lane_surface(np.zeros(len(y)), y, grading.PlanPack(list(plans)))
+            self.assertTrue(np.allclose(share, 1.0), share)
+            self.assertTrue(np.allclose(surf, 100.0))
+
     def test_two_side_roads_over_a_crossroads_are_not_one_road(self):
         rank = grading.grade_rank(roads.Spec(8.0, "paved", False, "tertiary"))
         def plan(rid, xy, z):

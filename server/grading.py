@@ -8558,7 +8558,10 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     # (outside a bend the vertex is nearest to both its segments: the one on whose side of their parting line it lies)
     r = rid[S]
-    order = np.lexsort((np.maximum(-da, -db), np.round(d, 6), r, P))
+    # (the legs of a fork share its rid too: the one whose carriageway the point is on, before the nearer one's shoulder. A
+    # ramp's shoulder ran out over the lanes of the road it forks from, and the ground there rose 0.11 m to a third
+    # road's slope, Porte Maillot, #791)
+    order = np.lexsort((np.maximum(-da, -db), np.round(d, 6), d > rs, r, P))
     P, z, d, S, r, hs, rs, held, beside, decked, portal, inside, ended = (
         P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order], beside[order],
         decked[order], portal[order], inside[order], ended[order])
