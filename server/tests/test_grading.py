@@ -468,6 +468,30 @@ class GradePointsTest(unittest.TestCase):
             surf, _share = grading.lane_surface(at[:, 0], at[:, 1], grading.PlanPack(out))
             self.assertLess(np.abs(surf - (p.z[0] + t * (p.z[1] - p.z[0]))).max(), 0.02)
 
+    def test_a_roads_two_legs_from_a_fork_keep_their_own_lines(self):
+        # A road falling 5 % that forks into two legs 38 degrees apart, all three one road (one id): each leg's lanes
+        # climb as its line does, up to the fork, whatever order the plans are listed in (#955).
+        rank = grading.grade_rank(roads.Spec(7.0, "paved", True, "secondary"))
+        def plan(at, end, z, to_node=False):
+            xy, zz = np.linspace([0.0, 0.0] if at is None else at, end, 11), np.linspace(100.0, z, 11)
+            p = grading.Plan(xy[::-1] if to_node else xy, zz[::-1] if to_node else zz, 7.4, road_half=3.5)
+            p.rid, p.rank = 7, rank
+            return p
+        ways = {k: 40.0 * np.array([np.cos(np.radians(k)), np.sin(np.radians(k))]) for k in (19.0, -19.0)}
+        for turned in ((True, False), (False, True), (False, False), (True, True)):
+            legs = [plan(None, w, 102.0, t) for w, t in zip(ways.values(), turned)]
+            stem = plan(None, [-40.0, 0.0], 98.0, True)
+            for order in ((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)):
+                pack = grading.PlanPack([[stem, *legs][k] for k in order])
+                for k, w in ways.items():
+                    d = w / 40.0
+                    along = np.arange(0.5, 30.0, 0.5)
+                    # (its line, and its outer wheel track, on the side away from the other leg)
+                    for off in (0.0, 2.7 * np.sign(k)):
+                        at = along[:, None] * d + off * np.array([-d[1], d[0]])
+                        surf, _share = grading.lane_surface(at[:, 0], at[:, 1], pack)
+                        self.assertLess(np.abs(surf - (100.0 + 0.05 * along)).max(), 0.03, (turned, order, k, off))
+
     def test_two_side_roads_over_a_crossroads_are_not_one_road(self):
         rank = grading.grade_rank(roads.Spec(8.0, "paved", False, "tertiary"))
         def plan(rid, xy, z):
