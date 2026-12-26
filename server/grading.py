@@ -8287,7 +8287,8 @@ def _lane_segments(pack, px, py):
     py = np.asarray(py, np.float64)
     if not len(px) or not pack.n or not (np.isfinite(px) & np.isfinite(py)).any():
         return None
-    got = pack.near(float(np.nanmin(px)), float(np.nanmin(py)), float(np.nanmax(px)), float(np.nanmax(py)))
+    box = float(np.nanmin(px)), float(np.nanmin(py)), float(np.nanmax(px)), float(np.nanmax(py))
+    got = pack.near(*box)
     if got is None:
         return None
     a, b, za, zb, h, rh, rid, rk, _ab, cut, ba, bb, st, lk, _abd = got
@@ -8296,27 +8297,39 @@ def _lane_segments(pack, px, py):
     if not use.any():
         return None
     pa, pb, trench = np.asarray(a, np.float64)[use], np.asarray(b, np.float64)[use], (st[use] & (PLAN_TUNNEL | PLAN_OPEN_TUNNEL)) != 0
+    # (the pack's continuations (nb) between the segments taken here, by their numbers here)
+    seg = np.flatnonzero(pack.seg_keep(*box))[use]
+    here = np.full(len(pack.a) + 1, -1, np.int64)       # (its last: of -1, none)
+    here[seg] = np.arange(len(seg))
+    nb = np.asarray(pack.nb, np.int64)[seg]
+    to = here[nb >> 1]
     links, mitre, goes_on = _mitres(pa, pb, np.asarray(za, np.float64)[use], np.asarray(zb, np.float64)[use],
-                                    np.asarray(rid)[use], np.asarray(lk).astype(np.int64)[use], trench)
+                                    np.asarray(rid)[use], np.asarray(lk).astype(np.int64)[use], trench,
+                                    np.where(to >= 0, 2 * to + (nb & 1), -1))
     return (pa, pb, np.asarray(za, np.float64)[use],
             np.asarray(zb, np.float64)[use], np.maximum(h[use], rh[use]), rh[use], np.asarray(rid)[use],
             np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]),
             np.asarray(cut, np.float64)[use][:, [0, 3]], links, trench, mitre, goes_on)
 
 
-def _mitres(a, b, za, zb, rid, links, trench):
+def _mitres(a, b, za, zb, rid, links, trench, nb):
     """(links, mitre (k, 4), goes_on (k, 2)) of the segments. mitre: the unit direction the road runs at each one's start,
     then at its end: across it, where the road bends into the next segment, lies the line that parts the two (half way
-    between their directions); at a road's end the segment's own. A plan whose end one other plan's end meets, no third
+    between their directions); at a road's end the segment's own. The next segment is the one the pack says the end goes on
+    into (nb (k, 2), as PlanPack's: 2 j + its end, -1 none), never the one listed after it: where a road forks, its legs
+    share its id and its point, and two legs listed one after the other were taken for one road turning back on itself
+    there, each leg's lanes read metres along from where the point lies (0.11 m steps at Compiegne's roundabout, #955).
+    A plan whose end one other plan's end meets, no third
     road's line there, goes on as that one where it leads on from it, turning less than a right angle (two that leave a deck's end side by
     side fork there): goes_on is that plan's segment at the start and at the end (-1: none), and
     links counts it as a segment before or after."""
     d = b - a
     d = d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
     mitre, links, goes_on = np.hstack([d, d]), links.copy(), np.full((len(a), 2), -1, np.int64)
-    on = np.flatnonzero((rid[1:] == rid[:-1]) & ((links[1:] & 1) > 0) & (a[1:] == b[:-1]).all(1))    # (segment i and i + 1)
-    # (i, its end: 0 its start, 1 its end; j, its end)
-    pairs = [np.c_[on, np.ones_like(on), on + 1, np.zeros_like(on)]]
+    # (i, its end: 0 its start, 1 its end; j, its end: each goes on into the other, once)
+    at, to = np.arange(2 * len(a)), nb.ravel()
+    on = at[(to > at) & (nb.ravel()[to] == at) & (rid[to >> 1] == rid[at >> 1])]
+    pairs = [np.c_[on >> 1, on & 1, to[on] >> 1, to[on] & 1]]
     seg = np.r_[np.flatnonzero(((links & 1) == 0) & ~trench), np.flatnonzero(((links & 2) == 0) & ~trench)]
     end = np.r_[np.zeros(int((((links & 1) == 0) & ~trench).sum()), np.int64), np.ones(int((((links & 2) == 0) & ~trench).sum()), np.int64)]
     if len(seg):
