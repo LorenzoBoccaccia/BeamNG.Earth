@@ -377,7 +377,8 @@ class LeadTest(unittest.TestCase):
         gallery = SimpleNamespace(surface="tunnel", fid="gal.0", spec=None, xy=np.c_[u, -0.19 * u],
                                   z=np.full(len(u), 10.0))
         nodes = {"big": [(7, 0.0, 0.0)], "gal": [(7, 0.0, 0.0)]}
-        xy, z = dv._lead(gallery, True, [gallery, tube], lambda q: np.full(len(q), 30.0), nodes, {})
+        lines = {"big": tube.xy, "gal": gallery.xy}
+        xy, z = dv._lead(gallery, True, [gallery, tube], lambda q: np.full(len(q), 30.0), nodes, lines)
         self.assertTrue((z == 10.0).all(), z)
         self.assertEqual(len(z), dv.LEAD_M)
         self.assertTrue(np.allclose(xy[:, 0], 0.0) and (xy[:, 1] > 0.0).all())     # (on along the tube, ahead)
@@ -423,6 +424,57 @@ class LeadTest(unittest.TestCase):
         xy, _z = dv._lead(a, False, [a], bank, {}, {"road1": np.array([[0.0, 0.0], [37.0, 0.0]])})
         self.assertTrue(np.allclose(xy[:, 0], np.arange(41.0, 51.0)), xy)
 
+    @staticmethod
+    def road(fid, turn, z=10.0, gap=0.0, length=40.0):
+        """A deck of road fid leaving (40, 0) at `turn` degrees off straight on, its first point gap m along it."""
+        from types import SimpleNamespace
+        s = np.arange(gap, length + 0.5, 1.0)
+        t = np.radians(turn)
+        return SimpleNamespace(surface="bridge", fid=fid, spec=None, xy=np.c_[40.0 + s * np.cos(t), s * np.sin(t)],
+                               z=np.full(len(s), z))
+
+    def lead_at(self, structures, lines):
+        """The lead past the end of road1's 40 m deck, at a map node all of `lines` hold; the ground at 2 m."""
+        a = self.deck("road1", 0.0, 40.0)
+        nodes = {f: [(7, 40.0, 0.0)] for f in ("road1", *lines)}
+        return dv._lead(a, False, [a, *structures], lambda q: np.full(len(q), 2.0), nodes, {"road1": a.xy, **lines})
+
+    def test_at_a_fork_the_straightest_road_goes_on_not_the_nearest(self):
+        # (#967, Breitenleer Strasse: the ramp joining at 115 degrees lay 0.2 m from the deck's end, the street's own next
+        # deck 0.4 m; mapped either way)
+        ramp, street = self.road("ramp", 115.0, z=7.0), self.road("street", 0.0, gap=0.4)
+        for line in (street.xy, street.xy[::-1]):
+            for both in ([ramp, street], [street, ramp]):
+                xy, z = self.lead_at(both, {"ramp": ramp.xy, "street": line})
+                self.assertTrue((z == 10.0).all() and len(z) == dv.LEAD_M, (xy, z))
+                self.assertTrue(np.allclose(xy[:, 1], 0.0), xy)
+
+    def test_a_road_on_the_ground_goes_on_before_a_forks_other_deck(self):
+        # (#967, the M1 and Porte Maillot: read back along the fork's other branch at 145 and 171 degrees)
+        branch = self.road("branch", 165.0, z=7.0)
+        on = self.road("on", 10.0).xy
+        xy, z = self.lead_at([branch], {"branch": branch.xy, "on": on})
+        self.assertTrue((z == 2.0).all() and len(z) == dv.LEAD_M, z)
+        self.assertTrue(np.allclose(xy, on[1:dv.LEAD_M + 1]), xy)       # (on the road's line, not straight on)
+
+    def test_a_sharp_corner_leaves_no_road_out(self):
+        # (#967: the points of the joined deck that lay behind the end were dropped, 33 m of road before it curved round)
+        for turn in (70.0, 110.0):
+            t = np.radians(turn)
+            leg = np.array([40.0, 0.0]) + np.arange(0.0, 31.0)[:, None] * [np.cos(t), np.sin(t)]
+            corner = self.road("other", turn)
+            corner.xy = np.concatenate([leg, leg[-1] + np.arange(1.0, 61.0)[:, None] * [1.0, 0.0]])    # (curving ahead again)
+            corner.z = 10.0 - 0.1 * np.arange(len(corner.xy))
+            xy, z = self.lead_at([corner], {"other": corner.xy})
+            self.assertTrue(np.allclose(xy, corner.xy[1:dv.LEAD_M + 1]), (turn, xy))
+            self.assertTrue(np.allclose(z, corner.z[1:dv.LEAD_M + 1]), (turn, z))
+
+    def test_its_own_road_goes_on_before_a_straighter_one(self):
+        xy, z = dv._lead(self.deck("road1", 0.0, 40.0), False, [], lambda q: np.full(len(q), 2.0),
+                         {"road1": [(7, 40.0, 0.0)], "road2": [(7, 40.0, 0.0)]},
+                         {"road1": np.array([[0.0, 0.0], [40.0, 0.0], [60.0, 20.0]]), "road2": np.array([[40.0, 0.0], [90.0, 0.0]])})
+        self.assertAlmostEqual(float(xy[-1, 1]), dv.LEAD_M / np.sqrt(2.0), places=6)
+
 
 class JoinTest(unittest.TestCase):
     """#960: across a join the distance is the road's: a sideways step between two pieces' lines is no length."""
@@ -442,7 +494,8 @@ class JoinTest(unittest.TestCase):
         got = {}
         report = SimpleNamespace(add=lambda where, xy, z, inside, centre: got.update(
             {m: float(fn(z, "motorway")[0].max()) for m, (_l, _t, fn, _on) in dv.METRICS.items()}))
-        dv._measure_structure(report, a, [a, b], lambda q: np.full(len(q), -50.0), nodes, {})
+        dv._measure_structure(report, a, [a, b], lambda q: np.full(len(q), -50.0), nodes,
+                              {"road1": a.xy, "road2": b.xy})
         return got
 
     def test_pieces_side_by_side_measure_as_one_straight_road(self):
@@ -499,8 +552,11 @@ class DrawnLineTest(unittest.TestCase):
         np.testing.assert_allclose(tracks["eB"][tracks["eB"][:, 0] > 100.0][:, 1], -8.7, atol=0.05)
 
         st = dv._structure("bridge", *deck[:4], flat)
-        lead, _z = dv._lead(st, True, [st], flat, {}, dv.road_lines([f], FRAME, roads))
+        lines = dv.road_lines([f], FRAME, roads)
+        lead, _z = dv._lead(st, True, [st], flat, {}, lines)
         np.testing.assert_allclose(lead[:, 1], -8.7, atol=0.05)
+        self.assertIsNone(roads.road_specs(f)[1])       # (a deck from end to end, no ground spec: it has its line too, #967)
+        np.testing.assert_allclose(lines["eD"][:, 1], -8.7, atol=0.05)
 
 
 if __name__ == "__main__":
