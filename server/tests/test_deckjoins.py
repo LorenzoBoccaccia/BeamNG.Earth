@@ -211,6 +211,15 @@ class SkewTest(unittest.TestCase):
         self.assertEqual(roads.level_ranges(f, 1)[0][0], 0.0)
         self.assertEqual(roads.level_ranges(f, 2), [])
 
+    def test_a_bridge_a_metre_short_of_its_road_s_end_goes_on_to_it(self):
+        """The road's last metre is too short to be a piece: the deck stopped there, short of the road it goes on into (a
+        motorway at the A61, #791)."""
+        f = features([[(-2000.0, 0.0), (2000.0, 0.0)], [(-26.0, -40.0), (54.0, 40.0)]], ["motorway", "track"],
+                     flags=[(0, "is_bridge", 0.503, 0.9998)])
+        a, b, kind = roads.level_ranges(f, 0)[-1]
+        self.assertEqual((b, kind), (1.0, "bridge"))
+        self.assertGreater(roads.part_floor(f, 0, [(a, b, kind)]), 1.0 - 0.9998)
+
     def test_a_tunnel_stays_the_map_s(self):
         """Bridges only: the tunnel beside the deck keeps its mapped range, and the deck stops at its portal."""
         f = features([[(-200.0, 0.0), (200.0, 0.0)], [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"],
