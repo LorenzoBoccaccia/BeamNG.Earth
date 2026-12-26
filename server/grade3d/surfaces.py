@@ -40,11 +40,12 @@ EASE_GRADE = (0.0080, 0.0070, 0.0060, 0.0050, 0.0044, 0.0035)
 
 
 def order(network, samples, chains):
-    """(N,) the place of each sample's road in the order of the roads that meet there, -1 where none does: the faster (posted,
-    whatever its corners) first, then the wider, then by the map's own names. A road is read where it meets the others and
-    half way on to where it meets some next (HALF_M at most): read over its whole path, the order at a place changed with how
-    far that path had been read. The samples of roads on one pavement, or joined, and the ones between them along each road, are
-    one place: its roads have one order there."""
+    """(N,) the place of each sample's road in the order of the roads that meet there, -1 where none does: one that goes on past
+    the place before one that ends there (Marseille's street by the old port leaned 8 % along the fall of a yard's way that
+    ends on it), then the faster (posted, whatever its corners), then the wider, then by the map's own names. A road is read
+    where it meets the others and half way on to where it meets some next (HALF_M at most): read over its whole path, the order
+    at a place changed with how far that path had been read. The samples of roads on one pavement, or joined, and the ones
+    between them along each road, are one place: its roads have one order there."""
     N, off = len(samples), np.asarray(samples.off, np.int64)
     pid = np.repeat(np.arange(len(chains)), np.diff(off))
     ties = [(off[a] + i, off[b] + min(j + k, int(off[b + 1] - off[b]) - 1)) for a, i, b, j, t, _d, _c in samples.shared
@@ -67,7 +68,8 @@ def order(network, samples, chains):
             hi = min(hi, 0.5 * (s[b] + s[int(runs[n + 1][0]) - o]))
         near = (s >= lo) & (s <= hi)
         names = min(str(_network.way_of(network.members[m])) for m in set(samples.member[run].tolist()))
-        mine = (-float(np.max(np.asarray(c["kmh"])[near])), -float(np.max(np.asarray(c["lane"])[near])), names, min(samples.xy[run].tolist()))
+        ends = (a == 0 or b == len(s) - 1) and not np.array_equal(samples.xy[o], samples.xy[o + len(s) - 1])     # (a ring has no end)
+        mine = (ends, -float(np.max(np.asarray(c["kmh"])[near])), -float(np.max(np.asarray(c["lane"])[near])), names, min(samples.xy[run].tolist()))
         had = key.get((int(place[run[0]]), p))
         key[int(place[run[0]]), p] = mine if had is None else tuple(map(min, had, mine))
     rank = {k: n for n, k in enumerate(sorted(key, key=lambda k: (key[k], k)))}

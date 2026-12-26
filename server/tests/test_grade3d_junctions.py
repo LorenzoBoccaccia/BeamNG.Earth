@@ -446,8 +446,11 @@ def test_a_road_s_cross_slope_eases_where_one_part_of_it_ends_and_the_next_has_i
 
 def test_a_road_that_goes_on_from_another_s_last_point_has_its_cross_slope():
     # (Porte Maillot's 14fa10e8, from the end of 0de1ee05: 5.8 % across the one, 0 the other, a 0.16 m step under a wheel)
-    ms = [_m("fast", _line(-400, -90, 0, 0), cls="trunk"), _m("slow", _line(-400, 0, 400, 0), cls="tertiary")]
+    # (all three end there: of a road that goes on past the place it is the other that has the cross slope)
+    ms = [_m("fast", _line(-400, -90, 0, 0), cls="trunk"), _m("slow", _line(0, 0, 200, 346), cls="tertiary"),
+          _m("side", _line(0, 0, 200, -346), cls="residential")]
     net, sm, pr, js, z = _solve(ms, lambda xy: 10.0 + 0.05 * xy[:, 1] + 1.5 * np.sin(xy[:, 0] / 60.0))
+    assert len({_path(net, k) for k in ("fast", "slow", "side")}) == 3
     fast, slow = _path(net, "fast"), _path(net, "slow")
     last = len(sm.xy[sm.of(fast)]) - 1
     (row,) = [c for c in pr.couplings if c[4] == "on" and c[0] == slow and c[2] == fast and c[3] + c[6] == last]
@@ -660,6 +663,41 @@ def test_the_order_of_the_roads_at_a_place_is_read_there():
         assert min(at.values()) >= 0 and at["a"] != at["b"]
         first.append(min(at, key=at.get))
     assert len(set(first)) == 1, first
+
+
+def _first(ms, keys, at=(0.0, 0.0)):
+    """The one of the roads keys that comes first of them at the place."""
+    from grade3d import surfaces
+    linenet.reset()
+    net, sm, pr, _js = _posed(ms)
+    rank, by = surfaces.order(net, sm, pr.chains), {}
+    for k in keys:
+        i = np.flatnonzero(sm.member == [str(m.key) for m in net.members].index(k))
+        by[k] = int(rank[i[np.hypot(*(sm.xy[i] - at).T).argmin()]])
+    assert min(by.values()) >= 0 and len(set(by.values())) == len(by), by
+    return min(by, key=by.get)
+
+
+def test_a_road_that_goes_on_past_a_place_comes_before_one_that_ends_there():
+    # (Marseille's old port, #791: a street leaned 8 % along the fall of a yard's way that ends on it, the wider of the two)
+    through, ends = _line(-300, 0, 300, 0), _line(0, -300, 0, 0)
+    for a, b in (("tertiary", "primary"), ("residential", "residential")):      # (whatever the class of the other)
+        assert _first([_m("z", through, cls=a), _m("a", ends, cls=b)], "za") == "z"
+    # (of two that go on, and of two that end, the faster; of two as fast, the map's names)
+    cross = _line(0, -300, 0, 300)
+    assert _first([_m("z", through, cls="tertiary"), _m("a", cross, cls="primary")], "za") == "a"
+    assert _first([_m("z", through, cls="tertiary"), _m("a", cross, cls="tertiary")], "za") == "a"
+    two = [_m("on", through, cls="residential"), _m("z", ends, cls="primary"), _m("a", _line(150, -260, 0, 0), cls="tertiary")]
+    assert _first(two, ["on", "z", "a"]) == "on" and _first(two, "za") == "z"
+    two[1] = _m("z", ends, cls="tertiary")
+    assert _first(two, "za") == "a"
+
+
+def test_which_road_goes_on_past_a_place_is_read_there():
+    ms = [_m("z", _line(-300, 0, 300, 0), cls="tertiary"), _m("a", _line(0, -300, 0, 0), cls="primary")]
+    far = [_m("z2", _line(300, 0, 1900, 0), cls="tertiary"), _m("a2", _line(0, -300, 0, -1900), cls="trunk"),
+           _m("x", _line(700, -300, 700, 300))]
+    assert [_first(ms + far[:n], "za") for n in range(4)] == ["z"] * 4
 
 
 def test_a_ring_s_first_and_last_samples_are_not_told_apart_by_what_else_was_read():
