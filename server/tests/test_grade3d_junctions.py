@@ -553,13 +553,22 @@ def test_a_road_is_solved_the_same_to_the_last_bit_whichever_way_its_path_runs()
         assert {"main1", "main2", "main3", "side", "tight", "into", "under"} <= set(_same(there, back))
 
 
-def test_what_a_junction_aims_at_is_read_off_its_own_stretch_of_the_road():
-    # (the A61, #791: the line a connector's far end aims at was the whole path's, solved as far as it had been read)
-    ms = [_m("main", _line(-1700, 0, 1700, 0), cls="primary")] + _bridge(0.0, "a")
-    steep = lambda xy: _hills(xy) + 14.0 * np.tanh((xy[:, 0] - 1440.0) / 25.0)
-    near, _p = _window(ms, steep)
-    far, _p = _window(ms + [_m("on", _line(1700, 0, 2900, 0), cls="primary")], steep)
-    assert "main" in _same(near, far)
+def test_what_a_junction_aims_at_is_read_off_its_own_stretch_of_the_road(monkeypatch):
+    # (the A61, #791: the line a connector's far end aims at was the whole path's, solved as far as it had been read: here 36 m
+    # higher with a hill read that starts past the last intersection)
+    ms = [_m("main", _line(-1700, 0, 1560, 0), cls="primary")] + _bridge(0.0, "a")
+    hill = lambda xy: _hills(xy) + 60.0 * np.tanh((xy[:, 0] - 1575.0) / 25.0)
+    part, aims = junctions.Junctions._part, []
+
+    def seen(self, p, i0, i1, *a, **k):
+        o = int(self.off[p])
+        aims[-1].update({(*self.sm.xy[o + i0], *self.sm.xy[o + i1]): k["aim"]} if k.get("aim") else {})
+        return part(self, p, i0, i1, *a, **k)
+    monkeypatch.setattr(junctions.Junctions, "_part", seen)
+    for more in ([], [_m("on", _line(1560, 0, 2900, 0), cls="primary")]):
+        aims.append({})
+        _window(ms + more, hill)
+    assert len(aims[0]) >= 3 and aims[0] == aims[1]
 
 
 def test_the_order_of_the_roads_at_a_place_is_read_there():
