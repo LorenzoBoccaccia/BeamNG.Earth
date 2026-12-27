@@ -3695,8 +3695,9 @@ class _Planner:
         return got
 
     def _home_members(self, k):
-        """_cell_members of cell k, each road's those of the copy that is built: its owner cell's (Features.own); where the map
-        read ends short of that, the first's of the cells its line passes that has it."""
+        """_cell_members of cell k, each road's those of the copy that is built: its owner cell's (Features.own). A road
+        longer than a cell's read (pmtiles.CAP) can be cut in the copy that names its cell: the cell its cut lies in, which
+        doesn't own the road and may have nothing of it in k. k keeps its own copy then."""
         own = self._cell_members(k)
         f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         away = [] if f is None or f.own is None else np.flatnonzero(~np.asarray(f.own, bool)).tolist()
@@ -3704,6 +3705,14 @@ class _Planner:
             return own
         import mapcells
         ox, oy = mapcells.owner(np.asarray(f.attrs["cx"])[away], np.asarray(f.attrs["cy"])[away], k.z)
+
+        owned = {}
+
+        def owns(c, fid):
+            if c not in owned:
+                g = self.md.cell(c, layers=("roads",), kind="demand").layers.get("roads")
+                owned[c] = set() if g is None or g.own is None else {str(x) for x in np.asarray(g.ids)[np.asarray(g.own, bool)]}
+            return fid in owned[c]
 
         def roads_of(c):
             memo = self.__dict__.setdefault("_road_members_memo", {})
@@ -3724,11 +3733,9 @@ class _Planner:
             fid = str(f.ids[i])
             if fid not in here:
                 continue
-            ll = np.asarray(f.lonlat, np.float64)[f.coord_off[f.ring_off[f.part_off[i]]]:f.coord_off[f.ring_off[f.part_off[i + 1]]]]
-            for c in dict.fromkeys([mapcells.CellKey(k.z, x, y), *mapcells.cells_of(ll[:, 1], ll[:, 0])]):
-                if fid in roads_of(c):
-                    took[fid] = list(roads_of(c)[fid])
-                    break
+            c = mapcells.CellKey(k.z, x, y)
+            if owns(c, fid) and fid in roads_of(c):
+                took[fid] = list(roads_of(c)[fid])
         for m in own:
             if m.key[0] not in took:
                 out.append(m)

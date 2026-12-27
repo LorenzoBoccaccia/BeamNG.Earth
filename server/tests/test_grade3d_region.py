@@ -260,6 +260,28 @@ def test_every_cell_has_a_road_as_the_cell_that_builds_it_has_it():
     assert a["r"].half == b["r"].half == 7.0 and sorted(b) == ["own", "r"] and sorted(a) == ["r"]
 
 
+class _Cut(_Copies):
+    """The road r longer than a cell reads: the first cell's copy ends in the second, whose own copy begins past the first
+    and names a third."""
+
+    def cell(self, k, layers, kind):
+        got = _Copies.cell(self, k, layers, kind)
+        if k == self.homes[1]:
+            got.layers["roads"].own = np.array([False])
+        return got
+
+
+def test_a_road_cut_in_every_copy_is_the_cells_own():
+    # (the Gotthard's second road tunnel, 17 km, not open yet: the copy of the cell where 14/8583/5784's read of it ends
+    # has none of its 0.8 km in 14/8583/5784, #791)
+    home = mapcells.cell_of(45.0, 7.0)
+    east = mapcells.CellKey(home.z, home.x + 1, home.y)
+    _w, s, e, n = home.bounds()
+    pl = _Cut([home, east], np.array([(e - 1e-3, 0.5 * (s + n)), (e + 2e-3, 0.5 * (s + n))]))
+    a, b = ({m.key[0]: m for m in grading._Planner._shape_members(pl, k)} for k in (home, east))
+    assert a["r"].half == 9.0 and b["r"].half == 7.0
+
+
 def test_a_lines_points_on_its_deck():
     # (a road's line every 4 m and its deck from 9 to 30 m along it, decks.find's ends: the points between them; a
     # deck of the road elsewhere, past this line's end, none of its points; one that begins on it and ends past its
