@@ -44,8 +44,8 @@ ISO1_SHARE_CODE = "f9e757b72d29c2af"
 # (e65e78b81's were z e59a2c12..., plans 32cb316c... / d83f0049...).
 PAYLOAD = {"z": "077ca7bf0397fc01f80d0e583daca3f5550b18852aa62d84a3baeceecff880ac",
            "stores": [["cellfacts", "facts.json", "8cccc3b57cbbaa53f5ab25c2000adbcd782da82edbee0e6cc0d31748187faa62"],
-                      ["plans", "plans.npz", "76b38bafada855c83ed6530d5a5cfb56c258dfbc0e9e59c633eb08b33478e323"],
-                      ["plans", "plans.npz", "f8260bf9e3b18de0bd59e2d360ba60bf5be939999325fae62ebe5c85f75580ed"]],
+                      ["plans", "plans.npz", "49c615ae706cdf931862a0906a18f2519ede1f84fb4afac856b7f1b74d0d6c37"],
+                      ["plans", "plans.npz", "4f9571f96696582f1b4a6f6bb81c793114f4e8e8f61703c51e03c03381b0b8fa"]],
            "specs": "1972a8dd37efb62647718b00803d3303659957bb869113d78ee480484cb3902a"}
 
 
