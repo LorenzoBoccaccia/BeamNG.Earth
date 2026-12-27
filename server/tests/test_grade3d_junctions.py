@@ -526,3 +526,76 @@ def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     assert abs(b - a - 8.0) < 0.6 and abs(d) == 4.0
     edge = np.interp([a, b], s, z[k]) + d * np.interp([a, b], s, js.lean[k])
     assert abs(edge[0] - edge[1]) < 0.03, edge
+
+
+def _window(ms, elev=_hills):
+    """The heights and the cross slopes of the roads of ms within 800 m of the origin, solved with the junctions of those within
+    400 m: {member key: (its samples' places, heights, cross slopes toward its line's left)}, read the way it is drawn."""
+    linenet.reset()
+    net, sm, pr, _js = _posed(ms, elev)
+    cuts = np.zeros(len(sm), bool)
+    for x in (-1500.0, -900.0, 900.0, 1500.0):
+        cuts[np.hypot(sm.xy[:, 0] - x, sm.xy[:, 1]).argmin()] = True
+    js = junctions.Junctions(net, sm, pr, cuts=cuts)
+    js.extent((np.abs(sm.xy[:, 0]) < 400.0) & (np.abs(sm.xy[:, 1]) < 400.0))
+    z = js.place()
+    assert not js.failed, js.failed
+    out = {}
+    for p, path in enumerate(net.paths):
+        for i, forward in path.parts:
+            on = np.flatnonzero((sm.member == i) & np.isfinite(z) & (np.hypot(*sm.xy.T) < 800.0))
+            on = on if forward else on[::-1]
+            if len(on):
+                out[str(net.members[i].key)] = sm.xy[on], z[on], js.lean[on] * (1.0 if forward else -1.0), forward
+    return out, pr
+
+
+def _same(a, b):
+    """The members of both (_window), none of whose heights or cross slopes differ in a bit."""
+    keys = sorted(set(a) & set(b))
+    for k in keys:
+        for what, x, y in zip(("places", "heights", "cross slopes"), a[k], b[k]):
+            assert x.shape == y.shape and np.array_equal(x, y), (k, what, np.abs(x - y).max() if x.shape == y.shape else (x.shape, y.shape))
+    return keys
+
+
+def test_what_a_junction_aims_at_is_read_off_its_own_stretch_of_the_road(monkeypatch):
+    # (the A61, #791: the line a connector's far end aims at was the whole path's, solved as far as it had been read)
+    ms = [_m("main", _line(-1700, 0, 1700, 0), cls="primary")] + _bridge(0.0, "a")
+    steep = lambda xy: _hills(xy) + 14.0 * np.tanh((xy[:, 0] - 1440.0) / 25.0)
+    part, aims = junctions.Junctions._part, []
+
+    def seen(self, p, i0, i1, *a, **k):
+        if k.get("aim") and p == _path(self.net, "main"):
+            aims.append([(i0, i1)] + [tuple(map(float, x)) for x in k["aim"]])
+        return part(self, p, i0, i1, *a, **k)
+    monkeypatch.setattr(junctions.Junctions, "_part", seen)
+    near, _p = _window(ms, steep)
+    n = len(aims)
+    far, _p = _window(ms + [_m("on", _line(1700, 0, 2900, 0), cls="primary")], steep)
+    assert n and aims[:n] == aims[n:], aims
+    assert "main" in _same(near, far)
+
+
+def test_both_junctions_of_a_connector_aim_along_the_road_that_goes_on_past_it(monkeypatch):
+    # (Vienna's Kennedybruecke, #791: 43 m between two intersections over an 8 m dip of the ground; the road each aimed along ended
+    # at the other's first sample, so nothing held its end there: 1.7 m low and climbing at 15 %, and the road built went 17 %)
+    dip = lambda xy: 10.0 - 8.0 * np.exp(-((xy[:, 0] - 70.0) / 14.0) ** 2)
+    street = _m("street", _line(-600, 0, 700, 0))
+    _net, sm1, _pr, _js, z1 = _solve([street], dip)
+    linenet.reset()
+    part, aims = junctions.Junctions._part, []
+
+    def seen(self, p, i0, i1, *a, **k):
+        if k.get("aim") and p == _path(self.net, "street"):
+            aims.extend((float(self.sm.xy[self.off[p] + i0, 0] + at * np.sign(self.sm.xy[self.off[p] + i1, 0] - self.sm.xy[self.off[p] + i0, 0])), z)
+                        for at, z, _g, _far in k["aim"])
+        return part(self, p, i0, i1, *a, **k)
+    monkeypatch.setattr(junctions.Junctions, "_part", seen)
+    _solve([street] + [_m("x%d" % x, _line(x, -300, x, 300)) for x in (0, 90)], dip)
+    aims = [(x, z) for x, z in aims if -30.0 < x < 120.0]
+    assert len(aims) == 2, aims
+    line = sm1.of(_path(_net, "street"))
+    o = np.argsort(sm1.xy[line][:, 0])
+    off = [z - float(np.interp(x, sm1.xy[line][o, 0], z1[line][o])) for x, z in aims]
+    assert np.abs(off).max() < 0.25, (aims, off)      # (0.1: a road of another length has its curve's pieces elsewhere)
