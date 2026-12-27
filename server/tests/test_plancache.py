@@ -494,8 +494,8 @@ class RoadStageTest(unittest.TestCase):
                     self.assertEqual((np.asarray(u).dtype, np.asarray(u).shape), (v.dtype, v.shape), name)
                     self.assertEqual(np.ascontiguousarray(u).tobytes(), v.tobytes(), name)
                     self.assertTrue(v.flags.writeable, "arrays of the reader's own")
-            self.assertEqual((x.half, x.abut, x.road_half, x.rid, x.rank, x.max_wall, x.steep, x.bbox),
-                             (y.half, y.abut, y.road_half, y.rid, y.rank, y.max_wall, y.steep, y.bbox))
+            self.assertEqual((x.half, x.abut, x.road_half, x.rid, x.rank, x.max_wall, x.wall_edge, x.steep, x.bbox),
+                             (y.half, y.abut, y.road_half, y.rid, y.rank, y.max_wall, y.wall_edge, y.steep, y.bbox))
         self.assertEqual(len(rk), len(keeps))
 
     def test_other_process_reads_the_stage_and_plans_the_same(self):

@@ -929,7 +929,7 @@ def raceway_dominance(lines):
 class Plan:
     """One road's grading: vertices (n, 2) in the frame's ENU metres, their target heights, core half width; abut: does
     it lead onto a bridge at its (first, last) vertex (grade_points)."""
-    __slots__ = ("xy", "z", "half", "bbox", "abut", "cut", "road_half", "rid", "rank", "max_wall", "bank", "steep",
+    __slots__ = ("xy", "z", "half", "bbox", "abut", "cut", "road_half", "rid", "rank", "max_wall", "wall_edge", "bank", "steep",
                  "widen", "open_tunnel", "tunnel_section", "surface_width")
 
     def __init__(self, xy, z, half, abut=(False, False), cut=None, road_half=None):
@@ -941,6 +941,7 @@ class Plan:
         self.rid = -1           # the road (map feature) it is part of: _plan_cell (each cell plans its own stretch of it)
         self.rank = -1          # grade_rank of its road: a lower one gives way over a higher one's core (-1: no road)
         self.max_wall = WALL_MAX_H_M    # its cuttings' walls at most this tall (wall_max_h)
+        self.wall_edge = self.road_half     # its walls' faces no nearer its centre line than this (roads.wall_halves)
         self.bank = None                # (n,) its cross slope (m per m toward its left: a banked curve, bank) or None
         self.steep = False              # a mountain pass road's: steep sides (STEEP_RUN, roads._mountain_roads)
         self.open_tunnel = False        # a tunnel part's open section: a lower road crossing it eases onto it (_plan_flags)
@@ -1598,6 +1599,7 @@ def _plan(xy, z, spec, abut=(False, False), ext=(0, 0), step=PROFILE_STEP, bank_
     plan = Plan(xy[keep], zs[keep], half, abut, road_half=road_half)
     plan.rank = grade_rank(spec)
     plan.max_wall = wall_max_h(spec)
+    plan.wall_edge = roadsmod.wall_halves(spec)[0]
     plan.steep = bool(getattr(spec, "mountain", False))
     bext = ext if bank_ext is None else bank_ext
     b = bank(xy if bank_xy is None else bank_xy, spec, abut if bank_abut is None else bank_abut, bext) \
@@ -1781,7 +1783,7 @@ def _replan(p, xy, z, abut=None, cut=False):
     """A new Plan of p's road on line xy / heights z (abut: its ends' abutments, p's by default; cut: p's cuttings
     kept, else none), p's other attributes carried over."""
     q = Plan(xy, z, p.half, p.abut if abut is None else abut, p.cut if cut else None, p.road_half)
-    q.rid, q.max_wall, q.bank = p.rid, p.max_wall, getattr(p, "bank", None)
+    q.rid, q.max_wall, q.wall_edge, q.bank = p.rid, p.max_wall, p.wall_edge, getattr(p, "bank", None)
     q.rank = getattr(p, "rank", GRADE_RANK_NONE)
     q.steep = bool(getattr(p, "steep", False))
     q.open_tunnel = bool(getattr(p, "open_tunnel", False))
@@ -4039,7 +4041,7 @@ class _Planner:
             if np.abs(z - np.asarray(p.z, np.float64)).max() < 1e-6:
                 continue
             np_ = Plan(p.xy, z, p.half, p.abut, p.cut, p.road_half)
-            np_.rid, np_.max_wall, np_.bank = p.rid, p.max_wall, getattr(p, "bank", None)
+            np_.rid, np_.max_wall, np_.wall_edge, np_.bank = p.rid, p.max_wall, p.wall_edge, getattr(p, "bank", None)
             np_.rank = getattr(p, "rank", GRADE_RANK_NONE)
             np_.steep = getattr(p, "steep", False)
             for a_ in ("tunnel_section", "open_tunnel"):
@@ -7167,7 +7169,7 @@ def mapped_plan(p, fn):
     """Plan p with its vertices through fn (xy (n, 2) -> (n, 2): geotiles.world_xy_map); heights, widths, cuttings and
     banking as they are (geodetic, or along / across the road)."""
     q = Plan(fn(p.xy), p.z, p.half, p.abut, p.cut, p.road_half)
-    q.rid, q.max_wall, q.bank = p.rid, p.max_wall, getattr(p, "bank", None)
+    q.rid, q.max_wall, q.wall_edge, q.bank = p.rid, p.max_wall, p.wall_edge, getattr(p, "bank", None)
     q.rank = getattr(p, "rank", GRADE_RANK_NONE)
     q.steep = getattr(p, "steep", False)
     q.open_tunnel = getattr(p, "open_tunnel", False)
@@ -8019,7 +8021,7 @@ def trim_plan(p, box):
             q = Plan(pxy, pz, p.half, (p.abut[0] and i == 0 and t0 == 0.0, p.abut[1] and j == n - 1 and t1 == 1.0),
                      None if p.cut is None else np.asarray(p.cut)[i:j + 1].copy(), p.road_half)
             q.rid = getattr(p, "rid", -1)
-            q.max_wall = getattr(p, "max_wall", WALL_MAX_H_M)
+            q.max_wall, q.wall_edge = p.max_wall, p.wall_edge
             q.rank = getattr(p, "rank", GRADE_RANK_NONE)
             q.bank = pb
             q.steep = getattr(p, "steep", False)
@@ -8253,6 +8255,7 @@ class PlanPack:
             float(ABUT_NEAR_M), float(T_MAX), int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M),
             float(roadsmod.MOUNTAIN_TURN_DEG))
         self.__dict__.update(got)
+        self.wall_edge = np.array([p.wall_edge for p in plans], f64)       # (plans,)
 
     def seg_keep(self, x0, y0, x1, y1):
         """(segments,) uint8: 1 for the segments of the plans whose boxes meet (x0, y0, x1, y1) (near's, without
@@ -8658,24 +8661,24 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     return surf, share
 
 
+WALL_FACE_OUT_M = 0.51      # m a wall's face can lie past its road's core (roads.wall_steps' last, less wall_face's room)
+
+
 def wall_strips(px, py, z, pack, lift, behind):
     """The ground z (n,) at the points (px, py), cut down to a road's own surface in the strip beside its lanes where a
     wall holds the ground back (#950: "earth cut should receeded of a quad and be replaced by a wall to hide the
-    spikes"). The strip: from the carriageway's edge past the core's by FILL_FLAT_M, the terrain lattice's reach, so that
-    no triangle of the terrain stands in front of the face. The core ends at the line between two roads at different
-    levels (Plan.cut, level_boundary: never past it). A cutting's line out past the core is where the data's climb is
-    half done: its bank is the hillside's, and its wall stands at the bank's foot, the core's edge. Only where a wall
-    holds the ground back, by what roads.retaining_walls asks, read at the point's own place along the road: the ground
-    a step and a probe past the strip more than roads.WALL_KEEP_M over the road, a wall may stand there
-    (roads.wall_may_stand), and the bank climbs as a cutting's does (roads.bank_rise). behind(xy (k, 2)) -> the graded
-    ground there before the strips. Not asked here: what the walls judge over a whole run of stations (its least
-    length, its median rise), as a point's height is its own, and a deck too low over the road for a wall.
+    spikes"). The strip: from the carriageway's edge to FILL_FLAT_M, the terrain grid's diagonal, past the wall's face,
+    so that no triangle of the terrain stands in front of it. The face is the walls' own (roads.wall_face, read at the
+    point's place along the road on the ground before the strips: behind(xy (k, 2)) -> its height), and the strip is
+    cut only where roads.retaining_walls has a wall by what it asks there: the ground past the core more than
+    roads.WALL_KEEP_M over the road, a wall may stand (roads.wall_may_stand), and the bank climbs as a cutting's does
+    (roads.bank_rise). Not asked: what the walls judge over a whole run of stations (its least length, its median
+    rise), as a point's height is its own whatever other points are asked with it, and a deck too low for a wall.
     What is another road's ground stays: beside its line, its core (its carriageway where unpaved) as far out as it goes
-    (Plan.cut's fall), where that road stands over this one. There is no square to spare there. Round past its end a
-    road has none: its bridge carries it on, or the road it meets has its own. Nor has a railway: its track lies on its
-    own ballast, on the wall's top as on a bridge's end (the depot road under the railway by Tamar). Not beside a tunnel's
-    section in the open: its walls are the trench's. Never raised; a point's height is its own whatever other points
-    are asked with it. Pure given behind."""
+    (Plan.cut's fall), where that road stands over this one. Round past its end a road has none: its bridge carries it
+    on, or the road it meets has its own. Nor has a railway: its track lies on its own ballast, on the wall's top as on
+    a bridge's end (the depot road under the railway by Tamar). Not beside a tunnel's section in the open: its walls are
+    the trench's. Never raised. Pure given behind."""
     px = np.asarray(px, np.float64).ravel()
     py = np.asarray(py, np.float64).ravel()
     out = np.array(z, np.float64, copy=True).ravel()
@@ -8688,7 +8691,7 @@ def wall_strips(px, py, z, pack, lift, behind):
     a, b, za, zb, h, rh, rid, rk, _ab, cut, ba, bb, st, lk, _abd = (np.asarray(v) for v in got)
     if not (rk >= GRADE_RANK_BUILT).any():
         return out
-    reach = np.maximum(h, rh) + FILL_FLAT_M
+    reach = np.maximum(h, rh) + WALL_FACE_OUT_M + FILL_FLAT_M
     segs = (a, b, za, zb, h, rh, rid & ((1 << LEG_RID_SHIFT) - 1), rk, cut, np.nan_to_num(ba), np.nan_to_num(bb),
             (st.astype(np.int64) & (PLAN_TUNNEL | PLAN_OPEN_TUNNEL)) != 0, lk.astype(np.int64), reach)
     whole = np.flatnonzero(pack.seg_keep(float(px[ok].min()), float(py[ok].min()), float(px[ok].max()),
@@ -8697,18 +8700,40 @@ def wall_strips(px, py, z, pack, lift, behind):
     index = _lane_index(a, b, reach)
     for k in range(0, len(idx), LANE_CHUNK):
         sub = idx[k:k + LANE_CHUNK]
-        at, surf, probe, face, out_n, seg, along, off = _strip_pick(px[sub], py[sub], out[sub], segs, lift, index)
-        if len(at):
-            held = np.asarray(behind(probe), np.float64) - surf > roadsmod.WALL_KEEP_M
-            at, surf, face, out_n, seg, along, off = (v[held] for v in (at, surf, face, out_n, seg, along, off))
-        if len(at):
-            held = roadsmod.wall_may_stand(face, _strip_bends(pack, whole[seg], along),
-                                           lambda f: _on_strip_lanes(f, seg, segs, off))
-            at, surf, face, out_n = (v[held] for v in (at, surf, face, out_n))
-        if len(at):
-            held = roadsmod.bank_rise(face, out_n, behind) >= roadsmod.WALL_STEEP
-            np.minimum.at(out, sub[at[held]], surf[held])
+        at, surf, mid, d, foot, out_n, seg, along, off = _strip_pick(px[sub], py[sub], out[sub], segs, lift, index)
+        if not len(at):
+            continue
+        core = h[seg]
+        held = np.asarray(behind(foot + out_n * (core + FILL_FLAT_M + WALL_T_M + roadsmod.WALL_PROBE_M)[:, None]),
+                          np.float64) - mid > roadsmod.WALL_KEEP_M
+        at, surf, mid, d, foot, out_n, seg, along, off, core = (
+            v[held] for v in (at, surf, mid, d, foot, out_n, seg, along, off, core))
+        if not len(at):
+            continue
+        edge = pack.wall_edge[pack.of[whole[seg]]]
+        side = np.where(off > 0.0, 0, 3)
+        line = np.where(_level_line(cut[seg, side], cut[seg, side + 2], rh[seg]), cut[seg, side], np.nan)
+        steps = [roadsmod.wall_steps(e, c) for e, c in zip(edge.tolist(), core.tolist())]
+        n = max(len(v) for v in steps)
+        steps = np.stack([np.r_[v, np.full(n - len(v), np.nan)] for v in steps])
+        up = np.full(steps.shape, np.nan)
+        i, j = np.nonzero(np.isfinite(steps))
+        up[i, j] = np.asarray(behind(foot[i] + out_n[i] * steps[i, j][:, None]), np.float64) - mid[i]
+        face = roadsmod.wall_face(up, steps, edge, core, line)
+        fp = foot + out_n * face[:, None]
+        held = d <= face + FILL_FLAT_M
+        held[held] = roadsmod.wall_may_stand(fp[held], _strip_bends(pack, whole[seg[held]], along[held]),
+                                             lambda f, m=held: _on_strip_lanes(f, seg[m], segs, np.isfinite(line[m])))
+        held[held] = roadsmod.bank_rise(fp[held], out_n[held], behind) >= roadsmod.WALL_STEEP
+        np.minimum.at(out, sub[at[held]], surf[held])
     return out
+
+
+def _level_line(line, top_off, rh):
+    """Which of Plan.cut's lines line (k,), their tops' offsets top_off (k,), beside carriageways rh (k,) wide each side,
+    lie between two roads at different levels (level_walls: the top starts right behind the wall's band), not on a
+    hillside's cutting (_add_cuts: where its climb is done). NaN: no line, or a fall. Pure."""
+    return np.abs(top_off - np.maximum(line + WALL_FLAT_M + WALL_T_M, rh)) < 1e-6
 
 
 def _strip_bends(pack, seg, along):
@@ -8730,18 +8755,16 @@ def _strip_bends(pack, seg, along):
     return out
 
 
-def _on_strip_lanes(face, seg, segs, off):
-    """Which places face (k, 2) of a wall's face, beside the segments seg (k,) at off (k,) (left +) of wall_strips' segs,
-    lie on a carriageway; where the face is the line between two roads at different levels, on neither of theirs."""
+def _on_strip_lanes(face, seg, segs, level):
+    """Which places face (k, 2) of a wall's face, beside the segments seg (k,) of wall_strips' segs, lie on a carriageway;
+    where the face is the line between two roads at different levels (level (k,)), on neither of theirs."""
     import fast
     fast.require(0, "points_near_segments")
-    a, b, _za, _zb, h, rh, road, rk, cut = segs[:9]
+    a, b, _za, _zb, _h, rh, road, rk, cut = segs[:9]
     a, b, rh = (np.ascontiguousarray(v, np.float64) for v in (a, b, rh))
 
     def on(f, use):
         return np.asarray(fast._ef.points_near_segments(np.ascontiguousarray(f), a[use], b[use], rh[use]), bool)
-    side = np.where(off > 0.0, 0, 3)
-    level = np.isfinite(cut[seg, side + 1]) & (cut[seg, side] <= h[seg])
     out = np.zeros(len(face), bool)
     if not level.all():
         out[~level] = on(face[~level], rk >= 0)
@@ -8755,10 +8778,10 @@ def _on_strip_lanes(face, seg, segs, off):
 
 
 def _strip_pick(px, py, z, segs, lift, index):
-    """wall_strips' points that stand over a road in its strip, from the pack's segments (its segs) and their _lane_index:
-    (the point (k,), the road's surface there (k,), where the ground behind its wall is read (k, 2), its wall's face
-    (k, 2), the unit vector out from the road (k, 2), the segment (k,), how far along it (k,), the point's offset (k,)
-    left +)."""
+    """wall_strips' points that stand over a road where its strip can reach, from the pack's segments (its segs) and their
+    _lane_index: (the point (k,), the road's surface there (k,) and on its centre line (k,), the point's distance from
+    that (k,), its foot there (k, 2), the unit vector out from the road (k, 2), the segment (k,), how far along it (k,),
+    the point's offset (k,) left +)."""
     a, b, za, zb, h, rh, road, rk, cut, ba, bb, trench, lk, reach = segs
     P, S = _lane_pairs(px, py, a, b, reach, index)
     abx, aby = b[S, 0] - a[S, 0], b[S, 1] - a[S, 1]
@@ -8788,17 +8811,16 @@ def _strip_pick(px, py, z, segs, lift, index):
         v[one] for v in (P, S, abx, aby, ln, t, tc, d, off, line, top, core, lane, surf))
     beside = ((t >= 0.0) | ((lk[S] & 1) > 0)) & ((t <= 1.0) | ((lk[S] & 2) > 0)) & ~trench[S]
     built = rk[S] >= GRADE_RANK_BUILT
-    end = core + np.where(np.isfinite(line) & ~np.isfinite(top), 0.0, FILL_FLAT_M)      # (no strip past a fall)
+    end = np.where(np.isfinite(line) & ~np.isfinite(top), core, h[S] + WALL_FACE_OUT_M + FILL_FLAT_M)  # (none past a fall)
     in_strip = built & beside & (d > lane) & (d <= end) & (z[P] > surf)
     # (the highest road whose own ground the point is)
     own = beside & (rk[S] >= 0) & (d <= np.where(built, core, lane))
     high = np.full(len(px), -np.inf)
     np.maximum.at(high, P[own], surf[own])
     k = np.flatnonzero(in_strip & (surf >= high[P]))
-    far = end[k] + WALL_T_M + roadsmod.WALL_PROBE_M
     q = a[S[k]] + tc[k, None] * np.stack([abx[k], aby[k]], axis=1)
     out_n = np.stack([-aby[k], abx[k]], axis=1) * (np.where(off[k] > 0.0, 1.0, -1.0) / ln[k])[:, None]
-    return (P[k], surf[k], q + out_n * far[:, None], q + out_n * (core[k] + 0.1)[:, None], out_n, S[k], tc[k], off[k])
+    return P[k], surf[k], za[S[k]] + tc[k] * (zb[S[k]] - za[S[k]]) + lift, d[k], q, out_n, S[k], tc[k], off[k]
 
 
 # The ground under the decks (#195: "sometime the road graded solution cut below ground level, ground need to be lowered

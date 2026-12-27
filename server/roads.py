@@ -15042,6 +15042,34 @@ def slope_rocks(frame, roads, elev, exact, decks=(), owner=None):
     return rows
 
 
+def wall_halves(spec):
+    """(lane edge, core) half widths (m) of road spec as its walls take them: no face nearer than the edge."""
+    import grading
+    width = spec.width if spec.mountain else max(spec.width, carriageway(spec.cls, spec.kind, True, None, spec.oneway))
+    return width / 2, width / 2 + grading.shoulder(spec)
+
+
+def wall_steps(edge, core):
+    """The offsets (m) from a road's centre line at which its bank is read, from its lane edge past its core."""
+    import grading
+    return np.arange(edge + 0.5, core + grading.FILL_FLAT_M + 1.51, 1.0)
+
+
+def wall_face(up, steps, edge, core, level):
+    """Per place (k,): the offset (m) of a wall's face from its road's centre line. up (k, m): how far the graded ground
+    at the offsets steps (m,) or (k, m) stands over the road (NaN: not read); level (k,): the line where another road
+    beside it at another level meets it, the face there, NaN none. Else in front of where the ground starts to climb,
+    by a step and the terrain grid's diagonal (grading.FILL_FLAT_M: its triangles reach that far down a step at an
+    angle to them), never nearer than the lane edge; at the core's edge where nothing climbs. Pure. The walls
+    (retaining_walls) and the ground cut clear in front of them (grading.wall_strips) take it alike (#950)."""
+    import grading
+    climbs = up > WALL_STEP_UP_M
+    steps = np.broadcast_to(steps, climbs.shape)
+    first = np.take_along_axis(steps, np.argmax(climbs, axis=1)[:, None], axis=1)[:, 0]
+    face = np.where(climbs.any(axis=1), np.maximum(first - 1.0 - grading.FILL_FLAT_M, edge + 0.1), core + 0.1)
+    return np.where(np.isfinite(level), level, face)
+
+
 def wall_may_stand(face, bend, lanes):
     """Which of the places face (k, 2) of a wall's face may have a wall, whatever ground it would hold back: none into a
     tight bend (bend (k,), grading.bend_zone) and none on a carriageway (lanes(face) -> (k,)), a hairpin's other leg
@@ -15175,14 +15203,13 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
         d = np.gradient(xy, axis=0)
         d /= np.maximum(dnp.hypot(*d.T), 1e-9)[:, None]
         nl = np.stack([-d[:, 1], d[:, 0]], axis=1)
-        width = spec.width if spec.mountain else max(spec.width, carriageway(spec.cls, spec.kind, True, None, spec.oneway))
-        core = width / 2 + grading.shoulder(spec)
+        edge, core = wall_halves(spec)
         # (the grading's sharp cuttings end the core sooner; its flat strip behind a wall reaches past the core)
-        steps = np.arange(width / 2 + 0.5, core + grading.FILL_FLAT_M + 1.51, 1.0)
+        steps = wall_steps(edge, core)
         for side in (1.0, -1.0):
             probe = xy + nl * side * (core + grading.FILL_FLAT_M + grading.WALL_T_M + WALL_PROBE_M)
             pts_all.append(probe)
-            info.append((xy, z, nl * side, core, inside, width / 2, steps, spec.cls in CONCRETE_WALL_CLASSES,
+            info.append((xy, z, nl * side, core, inside, edge, steps, spec.cls in CONCRETE_WALL_CLASSES,
                          fid, not spec.urban,
                          # (parapets: (the drop that gets one, within m of the edge), None none)
                          ((PARAPET_DROP_MOUNTAIN_M, PARAPET_PROBE_MOUNTAIN_M) if spec.mountain
@@ -15251,12 +15278,7 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
         if need:                    # the wall where the graded ground starts to climb (a sharp cutting: before the core's edge)
             gs = gsteps[k:k + len(xy) * len(steps)].reshape(len(steps), len(xy)).T
             k += len(xy) * len(steps)
-            up = gs - z[:, None] > WALL_STEP_UP_M
-            first = np.argmax(up, axis=1)
-            # (the grading's flat strip in front of the climb: the terrain's 2 m lattice draws a step at an angle to it
-            # as teeth reaching up to a grid diagonal out, under the wall's top; its face in front of them)
-            face = np.where(up.any(axis=1), np.maximum(steps[first] - 1.0 - grading.FILL_FLAT_M, rh + 0.1), face)
-            face = np.where(at, lvl, face)     # (where two roads at other levels meet: the one line)
+            face = wall_face(gs - z[:, None], steps, rh, core, lvl)
             # its top back to where the graded ground is up again (no trough behind it: a street above drove into one)
             full = gs >= (z + WALL_FULL * (gg - z))[:, None]
             back = np.argmax(full, axis=1)

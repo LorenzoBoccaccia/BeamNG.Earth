@@ -468,6 +468,11 @@ class GradePointsTest(unittest.TestCase):
             surf, _share = grading.lane_surface(at[:, 0], at[:, 1], grading.PlanPack(out))
             self.assertLess(np.abs(surf - (p.z[0] + t * (p.z[1] - p.z[0]))).max(), 0.02)
 
+    # (_strip's road: its bank climbs at the core's edge, 5 m, read at 5.5 m; a step and the grid's diagonal in front of
+    # that lies inside its lanes, so its wall's face is at their edge)
+    FACE = 4.1
+    END = FACE + grading.FILL_FLAT_M
+
     def _strip(self, others=(), behind=105.0, cut=None, y=None):
         """(offsets, the ground after wall_strips) across a road 8 m wide at 100 m along y = 0 (its core 5 m), the ground
         at 104 m before it; behind: the ground past its core as its wall is read (or a function of the offsets)."""
@@ -482,7 +487,7 @@ class GradePointsTest(unittest.TestCase):
     def test_a_wall_on_one_side_of_a_road_has_its_strip_alone(self):
         y, z = self._strip(y=np.arange(-12.0, 12.0, 0.25),
                            behind=lambda xy: np.where(xy[:, 1] > 5.0, 105.0, 100.0))
-        strip = (y > 4.0) & (y <= 5.0 + grading.FILL_FLAT_M)
+        strip = (y > 4.0) & (y <= self.END)
         self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), z)
 
     def test_no_strip_where_no_wall_may_stand(self):
@@ -506,25 +511,29 @@ class GradePointsTest(unittest.TestCase):
         self.assertTrue(np.allclose(z, [104.0, 100.0]), z)
 
     def test_no_ground_stands_within_the_lattices_reach_of_a_walls_face(self):
-        end = 5.0 + grading.FILL_FLAT_M
         y, z = self._strip()
-        strip = (y > 4.0) & (y <= end)
+        strip = (y > 4.0) & (y <= self.END)
         self.assertTrue(np.allclose(z[strip], 100.0), z)
         self.assertTrue(np.allclose(z[~strip], 104.0), z)       # (its lanes are lane_surface's, the rest the bank's)
 
-    def test_a_strip_ends_past_the_core_or_the_nearer_line_between_two_roads(self):
+    def test_a_strip_ends_a_grid_diagonal_past_the_walls_face(self):
         up = grading.Plan(np.array([[-40.0, 10.0], [40.0, 10.0]]), np.array([104.0, 104.0]), 2.5, road_half=2.0)
         up.rid, up.rank = 2, grading.grade_rank(roads.Spec(4.0, "paved", False, "tertiary"))
-        # (a line between two roads lies in the core. A hillside cutting's, its climb half done 4 m past the core: the
-        # bank between is the hill's, over a wall at its foot, a hairpin's upper leg near by or not. Cut flat as far as
-        # the line, it left Casagranda's hairpins a bare step and no wall)
-        for line, edge in ((4.5, 4.5), (9.0, 5.0)):
+        # (the line between two roads at different levels is the face. A hillside cutting's line, its climb half done 4 m
+        # past the core, is not: the bank between is the hill's, a hairpin's upper leg near by or not. Cut flat as far as
+        # that line, it left Casagranda's hairpins a bare step and no wall)
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        for line, top_off, face in ((4.5, 4.5 + band, 4.5), (9.0, 13.0, self.FACE)):
             cut = np.full((1, 6), np.nan)
-            cut[0, :3] = line, 104.0, line + grading.WALL_FLAT_M + grading.WALL_T_M
+            cut[0, :3] = line, 104.0, top_off
             for more in ([], [up]):
                 y, z = self._strip(more, cut=cut)
-                strip = (y > 4.0) & (y <= edge + grading.FILL_FLAT_M)
+                strip = (y > 4.0) & (y <= face + grading.FILL_FLAT_M)
                 self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), z)
+        # (a bank further out, read at 7.5 m, has its wall and the strip's end further out)
+        y, z = self._strip(behind=lambda xy: np.where(np.abs(xy[:, 1]) <= 7.2, 100.0, 105.0))
+        strip = (y > 4.0) & (y <= 7.5 - 1.0)
+        self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), z)
 
     def test_a_low_bank_behind_the_strip_is_no_wall(self):
         _y, z = self._strip(behind=100.0 + roads.WALL_KEEP_M - 0.1)
@@ -539,18 +548,18 @@ class GradePointsTest(unittest.TestCase):
         dirt = grading.grade_rank(roads.Spec(4.0, "dirt", False, "track"))
         for rank, own in ((paved, 3.0), (dirt, 2.0)):            # (a road's core, an unpaved one's carriageway)
             y, z = self._strip([beside(8.0, 104.0, rank)])
-            strip = (y > 4.0) & (y <= 5.0 + grading.FILL_FLAT_M) & (y < 8.0 - own)
+            strip = (y > 4.0) & (y <= self.END) & (y < 8.0 - own)
             self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), (rank, z))
         # (one lower than this road holds nothing, nor one that has ended, its bridge carrying it on, nor a railway)
         for other in (beside(8.0, 99.0, dirt), beside(8.0, 104.0, paved, (0.5, 40.0)), beside(8.0, 104.0, -1)):
             y, z = self._strip([other])
-            self.assertTrue(np.allclose(z[(y > 4.0) & (y <= 5.0 + grading.FILL_FLAT_M)], 100.0), z)
+            self.assertTrue(np.allclose(z[(y > 4.0) & (y <= self.END)], 100.0), z)
 
     def test_a_road_over_itself_has_its_strip_on_its_lower_turn(self):
-        up = grading.Plan(np.array([[-40.0, 4.5], [40.0, 4.5]]), np.array([110.0, 110.0]), 0.5, road_half=0.5)
+        up = grading.Plan(np.array([[-40.0, 6.0], [40.0, 6.0]]), np.array([110.0, 110.0]), 0.4, road_half=0.4)
         up.rid, up.rank = 1, grading.grade_rank(roads.Spec(1.0, "paved", False, "tertiary"))
         y, z = self._strip([up])
-        strip = (y > 5.0) & (y <= 5.0 + grading.FILL_FLAT_M)
+        strip = (y > 5.0) & (y <= self.END)
         self.assertTrue(np.allclose(z[strip], 100.0), z)
 
     def test_two_side_roads_over_a_crossroads_are_not_one_road(self):
