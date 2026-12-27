@@ -22,7 +22,7 @@ and the clearances), every coupling a constraint.
 - A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve nor drive law:
   its samples are too close for one.
 
-Each chain carries its height's curve (curves.Curve, from curves.knots_of) and tau, the curve's control heights that
+Shaped (Problem.shaped), each chain carries its height's curve (curves.Curve, from curves.knots_of) and tau, the curve's control heights that
 fit its terrain (curves.fit): what the solve is made of; and ref, what a height that costs no earthwork is measured from
 (reference, #941)."""
 from dataclasses import dataclass, field
@@ -47,7 +47,7 @@ MERGE_DEG = 30.0          # a join whose end meets the other's line this near st
 
 @dataclass
 class Problem:
-    """chains: [dict] one per path (laws.chain, and curve, tau, ref, ground, starts, mouths); couplings: [(chain a, sample i, chain b,
+    """chains: [dict] one per path (laws.chain, and ground, starts, mouths; curve, tau, ref once shaped); couplings: [(chain a, sample i, chain b,
     sample j, kind, value)], kind "eq" (z_a = z_b), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
     value times b's: a road going on into another); off: (N,) bool, the samples held off their ground (starts); under:
     (len(couplings),) bool, the clearances of a bridge over a road at its ground; along: (len(couplings),) bool, those of two
@@ -66,8 +66,13 @@ class Problem:
         kinds = {}
         for w, _k in self.why:
             kinds[w] = kinds.get(w, 0) + 1
-        return dict(chains=len(self.chains), samples=sum(len(c["t"]) for c in self.chains),
-                    controls=sum(c["curve"].n_control for c in self.chains), **kinds)
+        return dict(chains=len(self.chains), samples=sum(len(c["t"]) for c in self.chains), **kinds)
+
+    def shaped(self):
+        """The problem, its chains with their curves (shape): what solve.program takes. pose makes none: junctions solves
+        stretches of the chains, each on a curve of its own, and most of the roads it reads are not solved at all (#721)."""
+        shape(self.chains)
+        return self
 
 
 def tangent(samples, p, i):
@@ -462,7 +467,6 @@ def pose(network, samples, laws, lines=None):
         ch["road"] = road[samples.member[samples.of(p)]] & ~pr.off[samples.of(p)]
         ch["bridged"] = bridged[samples.of(p)]
         ch["start"], ch["base"] = start[samples.of(p)], base[samples.of(p)]
-    shape(chains)
     return pr
 
 

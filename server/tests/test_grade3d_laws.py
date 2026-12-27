@@ -130,7 +130,7 @@ def test_under_a_deck_the_road_keeps_its_ground_and_the_deck_s_approaches_yield(
 def _posed(ms, elev):
     from grade3d import problem
     net, sm, lw = _lay(ms, elev)
-    return net, sm, lw, problem.pose(net, sm, lw)
+    return net, sm, lw, problem.pose(net, sm, lw).shaped()
 
 
 def test_a_road_may_follow_ground_steeper_than_its_grade():

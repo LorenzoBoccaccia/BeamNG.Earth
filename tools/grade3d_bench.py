@@ -190,7 +190,7 @@ def main(argv=None):
         lw = laws.lay(whole, sm, g)
         t = clock("laws", "lay", t, **laws.summary(lw))
     if "problem" in steps:
-        pr = problem.pose(whole, sm, lw)
+        pr = problem.pose(whole, sm, lw).shaped()
         t = clock("problem", "pose", t, **pr.summary())
     if "solve" in steps:
         sol = solve3d.solve(pr)

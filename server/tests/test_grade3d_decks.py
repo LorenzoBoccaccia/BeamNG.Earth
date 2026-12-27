@@ -23,7 +23,7 @@ def _decks(ms, elev):
     net = network.build(ms)
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.read(elev, sm))
-    pr = problem.pose(net, sm, laws.lay(net, sm, g))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g)).shaped()
     z = solve.solve(pr).z
     return decks.find(net, sm, pr, z)
 
@@ -142,7 +142,7 @@ def test_a_thin_cover_far_from_the_portals_is_kept_by_the_tube_going_down():
     net = network.build(ms)
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.read(lambda xy: np.full(len(xy), 10.0), sm))
-    pr = problem.pose(net, sm, laws.lay(net, sm, g))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g)).shaped()
     z = solve.solve(pr).z
     assert decks.find(net, sm, pr, z) == []
     clear = [(c, w) for c, (w, _k) in zip(pr.couplings, pr.why) if w == "clear"]

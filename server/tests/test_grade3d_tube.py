@@ -47,7 +47,7 @@ def _solved(ms):
     net = network.build(ms)
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.read(_hill, sm))
-    pr = problem.pose(net, sm, laws.lay(net, sm, g))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g)).shaped()
     return net, sm, pr, solve.solve(pr)
 
 
@@ -76,7 +76,7 @@ def test_a_tube_between_ends_at_two_heights_follows_the_curve_meeting_their_grad
         return np.where(x < 150.0, 10.0, np.where(x > 650.0, 16.0, 30.0))
     net = network.build(ms)
     sm = samples.sample(net, layers.order(net))
-    pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm))))
+    pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm)))).shaped()
     sol = solve.solve(pr)
     t = _of(net, sm, "t")
     assert np.abs(sol.z[t] - _cubic(sm, sol.z, t)).max() < 0.1
