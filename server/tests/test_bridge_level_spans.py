@@ -160,5 +160,50 @@ class LayeredTest(unittest.TestCase):
         self.assertEqual(under(0.2, 0.6), [True])
 
 
+class OpenStretchTest(unittest.TestCase):
+    """roads._open_stretches (#987): Saltash's Albert Road, at layer -1 under a railway bridge with neither tunnel=* nor
+    covered=*, was built as a tube 110 m long."""
+
+    @staticmethod
+    def tunnels(tunnel, covered, level=((0.2, 0.6),), flags=(), cls='residential'):
+        """The tunnel ranges of a road at layer -1 over level, its ways' tags [(value, start, end)] (osmtags.way_tags)."""
+        f = features([[(0., 0.), (1000., 0.)]], [cls], flags=[(0, 'is_tunnel', a, b) for a, b in flags],
+                     levels=[(0, -1., a, b) for a, b in level])
+        for name, rows in (('osm_tunnel', tunnel), ('osm_covered', covered)):
+            f.rules[name] = mapgeom.rule_table([(0, v, (a, b)) for v, a, b in rows], 'text')
+        return [(round(a, 3), round(b, 3)) for a, b, k in roads.tag_level_ranges(f, 0) if k == 'tunnel']
+
+    def test_a_way_known_to_have_neither_tag_is_open_road(self):
+        for none in ('', 'no'):
+            self.assertEqual(self.tunnels([(none, 0.2, 0.6)], [(none, 0.2, 0.6)]), [])
+
+    def test_a_tunnel_value_overture_does_not_flag_stays_a_tunnel(self):
+        self.assertEqual(self.tunnels([('avalanche_protector', 0.2, 0.6)], [('', 0.2, 0.6)]), [(0.2, 0.6)])
+
+    def test_a_covered_way_stays_as_it_is(self):
+        self.assertEqual(self.tunnels([('', 0.2, 0.6)], [('yes', 0.2, 0.6)]), [(0.2, 0.6)])
+
+    def test_a_buildings_passage_stays_as_it_is(self):
+        self.assertEqual(self.tunnels([('building_passage', 0.2, 0.6)], [('', 0.2, 0.6)], flags=[(0.2, 0.6)]), [(0.2, 0.6)])
+
+    def test_not_known_is_not_without(self):
+        self.assertEqual(self.tunnels([], []), [(0.2, 0.6)])
+        self.assertEqual(self.tunnels([('', 0.2, 0.6)], []), [(0.2, 0.6)], 'covered not known')
+        self.assertEqual(self.tunnels([('', 0.2, 0.4)], [('', 0.2, 0.4)]), [(0.4, 0.6)], 'one of its two ways not known')
+
+    def test_overtures_flag_holds_against_the_missing_tag(self):
+        self.assertEqual(self.tunnels([('', 0.2, 0.6)], [('', 0.2, 0.6)], flags=[(0.2, 0.6)]), [(0.2, 0.6)])
+
+    def test_a_stretch_going_on_from_a_tagged_tunnel_of_its_road_is_the_tunnels(self):
+        ways = [('', 0.2, 0.4), ('', 0.4, 0.6)]
+        self.assertEqual(self.tunnels(ways, ways, flags=[(0.6, 0.8)]), [(0.2, 0.8)])
+        self.assertEqual(self.tunnels(ways, ways, flags=[(0.7, 0.8)]), [(0.7, 0.8)], 'open road between them')
+        self.assertEqual(self.tunnels(ways + [('building_passage', 0.6, 0.8)], ways, flags=[(0.6, 0.8)]), [(0.6, 0.8)],
+                         "a building's passage is no tunnel to go on from")
+
+    def test_a_footway_stays_as_the_layer_has_it(self):
+        self.assertEqual(self.tunnels([('', 0.2, 0.6)], [('', 0.2, 0.6)], cls='footway'), [(0.2, 0.6)])
+
+
 if __name__ == '__main__':
     unittest.main()

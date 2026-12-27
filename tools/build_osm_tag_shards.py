@@ -93,21 +93,26 @@ COLUMNS = {
     "osm_layer": "TRY_CAST(layer AS INTEGER)",
     # a bridge's kind (bridge=covered, movable, boardwalk...: footbridges.parts' light span only on a plain "yes")
     "osm_bridge": "bridge",
+    # whether a road at a layer below 0 is in a tunnel or under a roof (roads._open_stretches, #987): Overture's flags drop the
+    # values it does not know (tunnel=avalanche_protector). "" on such a way without the tag, which NULL, a way or a build
+    # not known, is not
+    "osm_tunnel": "COALESCE(tunnel, CASE WHEN TRY_CAST(layer AS INTEGER) < 0 THEN '' END)",
+    "osm_covered": "COALESCE(covered, CASE WHEN TRY_CAST(layer AS INTEGER) < 0 THEN '' END)",
     "name": "name",
     "osm_highway": "CASE WHEN highway IN ('construction', 'proposed') THEN highway END",
     "lane_hw": "CASE WHEN highway IN ('motorway', 'trunk', 'motorway_link', 'trunk_link') THEN highway END",
     "bx0": "bbox.xmin", "by0": "bbox.ymin", "bx1": "bbox.xmax", "by1": "bbox.ymax",
 }
 TEXT_COLUMNS = {"sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "name", "osm_highway", "lane_hw",
-                "osm_bridge"}
+                "osm_bridge", "osm_tunnel", "osm_covered"}
 EXACT32 = {"bx0", "by0", "bx1", "by1", "lanes", "osm_layer"}
 USED = {"id", "bbox", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway", "layer", "name",
-        "bridge"}
-# the tags that make a way a row (the query's filter): USED but its box, id and bridge=*, read only on a way kept for another
-# tag. A bridge-only way kept as a row skipped the same-named way's tags in the join (osmjoin: its id found), changing
+        "bridge", "tunnel", "covered"}
+# the tags that make a way a row (the query's filter): USED but its box, id, bridge=*, tunnel=* and covered=*, read only on a way
+# kept for another tag. A bridge-only way kept as a row skipped the same-named way's tags in the join (osmjoin: its id found), changing
 # the roads' width and surface where facts and plans are kept by format (the Layercake path's constant "layercake";
 # Codex r2 on #1605): the rows are those from before the bridge column
-ROW_TAGS = tuple(sorted(USED - {"id", "bbox", "bridge"}))
+ROW_TAGS = tuple(sorted(USED - {"id", "bbox", "bridge", "tunnel", "covered"}))
 UNBUILT = ("construction", "proposed")
 RACEWAY_COLUMNS = ("id", "highway", "name", "surface", "width", "lanes", "layer", "bridge", "tunnel", "oneway")
 # ---------------------------------------------------------------------------------------------------------------------

@@ -62,6 +62,11 @@ COLUMNS = {
     "osm_layer": "TRY_CAST(layer AS INTEGER)",
     # a bridge's kind (bridge=covered, movable, boardwalk...: footbridges.parts' light span only on a plain "yes")
     "osm_bridge": "bridge",
+    # whether a road at a layer below 0 is in a tunnel or under a roof (roads._open_stretches, #987): Overture's flags drop the
+    # values it does not know (tunnel=avalanche_protector). "" on such a way without the tag, which NULL, a way or a build
+    # not known, is not
+    "osm_tunnel": "COALESCE(tunnel, CASE WHEN TRY_CAST(layer AS INTEGER) < 0 THEN '' END)",
+    "osm_covered": "COALESCE(covered, CASE WHEN TRY_CAST(layer AS INTEGER) < 0 THEN '' END)",
     # for the segments Overture took from a relation (no way id: Samara's Novo-Sadovaya, "r3851280@53", drawn 10 m wide
     # instead of its 6 lanes, the user 2026-10-24): the way of the same name around them (join)
     "name": "name",
@@ -74,7 +79,7 @@ COLUMNS = {
     "bx0": "bbox.xmin", "by0": "bbox.ymin", "bx1": "bbox.xmax", "by1": "bbox.ymax",
 }
 TEXT_COLUMNS = {"sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "name", "osm_highway", "lane_hw",
-                "osm_bridge"}
+                "osm_bridge", "osm_tunnel", "osm_covered"}
 INT_COLUMNS = {"lanes", "osm_layer"}
 GROUPS_FILE = overture.GROUPS_FILE     # the version's parsed row groups (OsmTags._groups)
 TABLE_DIR = "rg"        # a row group's decoded ways (OsmTags._table), in the version's folder
@@ -82,17 +87,17 @@ TABLE_MEM = 6           # decoded row groups kept in memory (~6 MB each; a place
 EXACT32 = {"bx0", "by0", "bx1", "by1", "lanes", "osm_layer"}   # float32 (the file's bbox; small integers)
 TABLE_WAIT_S = 60.0     # a row group another process decodes is waited for this long
 USED = {"id", "bbox", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway", "layer", "name",
-        "bridge"}
-# the tags that make a way a row (the query's filter): USED but its box, id and bridge=*, read only on a way kept for another
-# tag. A bridge-only way kept as a row skipped the same-named way's tags in the join (osmjoin: its id found), changing
+        "bridge", "tunnel", "covered"}
+# the tags that make a way a row (the query's filter): USED but its box, id, bridge=*, tunnel=* and covered=*, read only on a way
+# kept for another tag. A bridge-only way kept as a row skipped the same-named way's tags in the join (osmjoin: its id found), changing
 # the roads' width and surface where facts and plans are kept by format (the Layercake path's constant "layercake";
 # Codex r2 on #1605): the rows are those from before the bridge column
-ROW_TAGS = tuple(sorted(USED - {"id", "bbox", "bridge"}))
+ROW_TAGS = tuple(sorted(USED - {"id", "bbox", "bridge", "tunnel", "covered"}))
 FLOATS = ("lanes", "width", "maxspeed", "osm_layer")
 TEXTS = ("sidewalk", "lit", "smoothness", "osm_surface", "osm_oneway", "osm_highway", "osm_bridge")
 # text columns a published tag shard build may lack (built before them: osmtagshards.schema_ok takes it; cell_rows reads
-# them as NULL there): osm_bridge (#1605), until the next weekly build has it
-OPTIONAL_TEXT = ("osm_bridge",)
+# them as NULL there): osm_bridge (#1605), osm_tunnel and osm_covered (#987), until the next weekly build has them
+OPTIONAL_TEXT = ("osm_bridge", "osm_tunnel", "osm_covered")
 GEOMETRY_MARGIN_M = 6.0    # m round a tagged highway's bbox a replaced way's line may reach (roadlanes.join's 6 m)
 UNBUILT = ("construction", "proposed")      # osm_highway's values: not drawn (roads.unbuilt)
 NAME_MATCH_M = 25.0     # m a segment's middle may lie outside the bbox of the same-named way it takes the tags of
@@ -263,7 +268,7 @@ class OsmTags:
         def load():
             try:
                 with np.load(path, allow_pickle=False) as f:
-                    if "osm_bridge_ok" not in f.files or "bus" not in f.files:  # (decoded before busways: decoded again)
+                    if "osm_covered_ok" not in f.files or "bus" not in f.files:  # (decoded before the column or busways: decoded again)
                         return None
                     return {c: f[c] for c in f.files}
             except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):    # (damaged: decoded again)
@@ -522,6 +527,9 @@ def _join_ways(t, feats, extra):
     ids = {int(w["id"]) for w in extra}
     if recs is not None:
         ids |= {way_id(str(r)) for r in np.unique(np.asarray(recs))} - {None}
+    parts = feats.rules.get("src_ways")
+    if parts is not None and len(parts):        # (way_tags: each way of a segment of several)
+        ids |= {way_id(str(r)) for r in np.unique(np.asarray(parts.value))} - {None}
     out |= np.isin(t["id"], np.array(sorted(ids), np.int64))
     called = {str(w.get("name") or "") for w in extra}
     if names is not None:
@@ -705,4 +713,24 @@ def join(feats, tags, geometry=None):
                             feats.lonlat, list(FLOATS), list(TEXTS), sorted(roadlanes.HIGHWAYS),
                             way_id, mg.text_column)
     roadlanes.join(feats, tags, ids, geometry)
+    for name in WAY_RULES:
+        feats.rules[name] = way_tags(feats, tags, name)
     return feats
+
+
+WAY_RULES = ("osm_tunnel", "osm_covered")
+
+
+def way_tags(feats, tags, name):
+    """The rule table of column name (WAY_RULES) along each road: a row where the source way there (the "src_ways" rule,
+    else the segment's one way) is known to have the tag or to lack it (""). No row: not known, the way not among tags
+    or tags from a build without the column. A same-named way's tags (join) say nothing of the way itself."""
+    import mapgeom as mg
+    recs, parts, rows = feats.attrs.get("src_record"), feats.rules.get("src_ways"), []
+    if parts is not None and len(parts):
+        rows = list(zip(parts.feature.tolist(), parts.value.tolist(), zip(parts.start.tolist(), parts.end.tolist())))
+    if recs is not None:
+        several = {r[0] for r in rows}
+        rows += [(i, r, None) for i, r in enumerate(np.asarray(recs).tolist()) if i not in several]
+    got = [(i, tags.get(way_id(str(r)), {}).get(name), between) for i, r, between in rows]
+    return mg.rule_table(sorted((r for r in got if r[1] is not None), key=lambda r: (r[0], r[2] or (0.0, 1.0))), "text")

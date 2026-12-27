@@ -70,7 +70,8 @@ def fixture_rows(seed=7):
                     maxspeed=[None, "30 mph", "50", "none"][i % 4], sidewalk=[None, "both", "no"][i % 3],
                     lit=[None, "yes"][i % 2], smoothness=[None, "good", None, "bad"][i % 4],
                     surface=[None, "asphalt", "gravel"][i % 3], oneway=[None, "yes", "-1"][i % 3],
-                    layer=[None, "1", "-1", "x"][i % 4])
+                    layer=[None, "1", "-1", "x"][i % 4], tunnel=[None, "yes", "avalanche_protector"][i % 3],
+                    covered=[None, "yes", None, None, "no"][i % 5])
         if i % 11 == 0:                         # (no tag the roads use: left out)
             tags = dict(highway="footway")
         if i % 13 == 0:
@@ -96,7 +97,7 @@ def fixture_rows(seed=7):
 def write_parquet(path, rows, group_rows=64):
     con = duckdb.connect()
     cols = ["highway", "name", "lanes", "width", "maxspeed", "sidewalk", "lit", "smoothness", "surface", "oneway",
-            "layer", "bridge", "tunnel", "ref"]
+            "layer", "bridge", "tunnel", "covered", "ref"]
     con.execute("CREATE TABLE h (id BIGINT, " + ", ".join(f'"{c}" VARCHAR' for c in cols)
                 + ", bbox STRUCT(xmin FLOAT, ymin FLOAT, xmax FLOAT, ymax FLOAT), geometry BLOB)")
     for wid, tags, line in rows:

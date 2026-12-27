@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -69,6 +70,38 @@ class JoinTest(unittest.TestCase):
         old = [c for c in text if c not in osmtags.OPTIONAL_TEXT]
         self.assertTrue(osmtagshards.schema_ok({"numeric": num, "text": old, "lines": lines}), "an older build")
         self.assertFalse(osmtagshards.schema_ok({"numeric": num, "text": old[:-1], "lines": lines}))
+        # (and a server from before a column takes the build that has it: #987's osm_tunnel and osm_covered)
+        before = {c: v for c, v in osmtags.COLUMNS.items() if c not in osmtags.OPTIONAL_TEXT}
+        with mock.patch.multiple(osmtags, TEXT_COLUMNS=set(old), OPTIONAL_TEXT=(), COLUMNS=before):
+            self.assertTrue(osmtagshards.schema_ok({"numeric": num, "text": text, "lines": lines}), "a newer build")
+
+    def test_a_missing_tunnel_tag_is_told_from_one_not_known(self):
+        # (#987: the columns as Layercake's file gives them; "" only where a layer below 0 asks for them)
+        import duckdb
+        con = duckdb.connect()
+        got = [con.execute(f"SELECT {osmtags.COLUMNS['osm_tunnel']}, {osmtags.COLUMNS['osm_covered']} FROM (SELECT "
+                           "?::VARCHAR AS layer, ?::VARCHAR AS tunnel, ?::VARCHAR AS covered)", row).fetchone()
+               for row in (("-1", None, None), ("-1", "avalanche_protector", None), ("-1", None, "yes"), (None, None, None),
+                           (None, "building_passage", None))]
+        self.assertEqual(got, [("", ""), ("avalanche_protector", ""), ("", "yes"), (None, None), ("building_passage", None)])
+
+    def test_way_tags_are_each_ways_own_along_the_road(self):
+        import mapgeom
+        f = features([[(0, y), (100, y)] for y in (0, 20, 40, 60)], ["primary"] * 4)
+        f.attrs["src_record"] = np.array(["w5@1", "w6@1", "w7@1", "r9@1"])
+        f.attrs["name"] = np.array(["", "", "", "Main"])
+        f.rules["src_ways"] = mapgeom.rule_table([(0, "w5@1", (0.0, 0.25)), (0, "w8@2", (0.25, 0.75)),
+                                                  (0, "w6@1", (0.75, 1.0))], "text")
+        box = {"bx0": -180.0, "by0": -90.0, "bx1": 180.0, "by1": 90.0}
+        osmtags.join(f, {5: {"osm_tunnel": "", "osm_covered": ""}, 8: {"osm_tunnel": "yes"}, 6: {"lanes": 2},
+                         10: dict(box, name="Main", lanes=4, osm_tunnel="", osm_covered="")})
+
+        def rows(name):
+            t = f.rules[name]
+            return list(zip(t.feature.tolist(), t.value.tolist(), t.start.tolist(), t.end.tolist()))
+        self.assertEqual(rows("osm_tunnel"), [(0, "", 0.0, 0.25), (0, "yes", 0.25, 0.75)])
+        self.assertEqual(rows("osm_covered"), [(0, "", 0.0, 0.25)])
+        self.assertEqual(f.attrs["osm_lanes"][3], 4, "the same-named way's lanes, but not its want of a tunnel")
 
     def test_way_id(self):
         self.assertEqual(osmtags.way_id("w1360453999@2"), 1360453999)
