@@ -340,9 +340,9 @@ def test_a_connector_has_its_junctions_breakpoints_to_its_middle_whichever_was_s
 
 
 def test_a_connector_bends_wherever_one_on_its_surface_is_held_to_it(monkeypatch):
-    ms = [_m("main", _line(-600, 0, 900, 0), "rail"), _m("off", _line(0, 0, 900, 60), "rail"), _m("on", _line(-600, 40, 0, 0), "rail")]
+    ms = [_m("main", _line(900, 0, -600, 0), "rail"), _m("off", _line(900, 60, 0, 0), "rail"), _m("on", _line(-600, 40, 0, 0), "rail")]
     ms += _bridge(-300.0, "a") + _bridge(500.0, "b")
-    _net, sm, _pr, js = _posed(ms, lambda xy: 10.0 + 0.8 * np.sin(xy[:, 0] / 30.0))
+    _net, sm, pr, js = _posed(ms, lambda xy: 10.0 + 0.8 * np.sin(xy[:, 0] / 30.0))
     seen, solved = [], js._solved
 
     def run(chains, cps, why, count, what, log):
@@ -352,11 +352,16 @@ def test_a_connector_bends_wherever_one_on_its_surface_is_held_to_it(monkeypatch
         return out
     monkeypatch.setattr(js, "_solved", run)
     js.extent(np.ones(len(sm), bool))
+    # (one foot past a connector's last sample, as a street's was at Kennedybruecke: read at that sample, as the solve does)
+    _gap, k, last = min((ln.j - c[3], k, ln.j) for k, c in enumerate(pr.couplings) for ln in js.all
+                        if c[4] == "on" and c[8] and ln.path == c[2] and ln.i < c[3] < ln.j)
+    c = pr.couplings[k]
+    pr.couplings[k] = (*c[:3], last, *c[4:6], 0.5, *c[7:])
     js.place()
     assert not js.failed, js.failed
-    assert len(seen) > 3
+    assert len(seen) > 3 and any(c[6] > 0 and c[3] == len(ch["s"]) - 1 for ch, c in seen)
     for ch, c in seen:
-        for k in ([c[3], c[3] + 1] if c[6] > 0 else [c[3]]):
+        for k in ([c[3], min(c[3] + 1, len(ch["s"]) - 1)] if c[6] > 0 else [c[3]]):
             assert np.abs(ch["curve"].knots - ch["s"][k]).min() < 1e-9
 
 

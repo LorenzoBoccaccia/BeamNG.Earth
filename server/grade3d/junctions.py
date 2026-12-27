@@ -594,7 +594,8 @@ class Junctions:
         for c in cps:                       # (a road bends where one on its surface does, whose height is read at these samples)
             if c[4] == "on" and c[8]:
                 on = chains[c[2]]
-                on["must"] = np.union1d(on["must"], np.asarray(on["s"], np.float64)[[c[3], c[3] + 1] if c[6] > 0 else [c[3]]])
+                s = np.asarray(on["s"], np.float64)
+                on["must"] = np.union1d(on["must"], s[[c[3], min(c[3] + 1, len(s) - 1)] if c[6] > 0 else [c[3]]])
         piece, m = np.zeros(0, np.int64), len(chains)
         if m:                               # (the roads along each other are one connector)
             e = np.array([(c[0], c[2]) for c in cps], np.int64).reshape(-1, 2)
