@@ -117,8 +117,9 @@ def test_a_street_over_a_tunnel_stays_on_its_terrain_and_the_tunnel_goes_under()
           _m("e", _line(150, 0, 600, 0, 46), cls="primary"), _m("street", _line(0, -300, 0, 300, 61), cls="residential")]
     net, sm, _lw, _pr, sol, got = _run(ms)
     _held(got)
-    assert abs(_z(net, sm, sol, "street", y=0.0) - 10.0) < 1e-5
-    assert _z(net, sm, sol, "tube", x=0.0) <= 10.0 - gsh.headroom(ms[1]) - gsh.COVER_M + 1e-5
+    # (the tunnel's entrances may take a road that far off its ground, and no farther)
+    assert max(abs(_z(net, sm, sol, "street", y=float(y)) - 10.0) for y in range(-300, 301, 10)) <= solve.ROAD_HOLD_M + 1e-5
+    assert _z(net, sm, sol, "tube", x=0.0) <= 10.0 - gsh.headroom(ms[1]) - gsh.COVER_M + solve.ROAD_HOLD_M + 1e-5
 
 
 def test_a_road_ending_near_a_tunnels_middle_is_not_joined_to_it():
@@ -548,6 +549,23 @@ def test_an_entrance_with_nothing_in_the_way_is_at_its_roads_line():
     net, sm, sol = _under_a_bank(street=False)
     for x in (-8.0, 8.0):
         assert abs(_z(net, sm, sol, "tube", x=x) - 10.0) < 2 * solve.PORTAL_HOLD_M
+
+
+def test_an_approach_stays_near_its_ground_where_its_mouth_reads_a_cliff():
+    # (AGENTS.md 1, #386, #436: the last 25 m before the mouth read 12 m up. Free to, the approach stood 4.8 m over its ground 50 m out
+    # for an entrance at the cliff's)
+    ms = [_m("w", _line(-500, 0, 0, 0, 51)), _m("tube", _line(0, 0, 300, 0, 31), "tunnel", level=-1.0), _m("e", _line(300, 0, 700, 0, 41))]
+    elev = lambda xy: np.where((xy[:, 0] > 12.0) & (xy[:, 0] < 288.0), 70.0, 10.0 + 12.0 * np.clip((xy[:, 0] + 29.0) / 4.0, 0.0, 1.0) * (xy[:, 0] < 150.0))
+    net, sm, _lw, pr, sol, _got = _run(ms, elev)
+    (p,) = {int(net.at[i][0]) for i in range(len(ms))}
+    c, z = pr.chains[p], sol.z[sm.of(p)]
+    lp = solve.program(pr)
+    assert abs(lp.lay["portals"][0][2] - 22.0) < 0.1                  # (the entrance is asked for up there)
+    lp.first, lp.held, lp.ahead = lp.ahead.first, lp.ahead.held, None  # (no entrance held)
+    free = np.asarray(lp.lay["Z"] @ solve.highs(lp).x[:lp.lay["N"]]).ravel()
+    on, t = np.asarray(c["ground"], bool), np.asarray(c["t"], float)
+    assert (np.abs(z - t) - np.abs(free - t))[on].max() <= solve.ROAD_HOLD_M + 1e-5
+    assert _z(net, sm, sol, "w", x=-70.0) < 10.5 and _z(net, sm, sol, "tube", x=0.0) < 22.0 - 3.0
 
 
 def _alone_in_a_tunnel(elev, under=True, length=60.0):

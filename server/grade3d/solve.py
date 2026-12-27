@@ -29,9 +29,9 @@ The earthwork is linear in depth, per control height: w_k |c_k - tau_k|, tau the
 the terrain, w_k the metres of path, times the carriageway's width, times (speed / REF)^2 that its basis function
 carries (laws' weight per sample, spread by the basis: a deck and a tunnel cost nothing). A tunnel's entrance (invariant
 1) holds unless a law cannot reach it, or the tunnel has no room there under the ground over it or under a line on the
-ground (_lifts: that line stays near its ground), or another road would leave its ground for it, and then yields as
+ground (_lifts: that line stays near its ground), or a road on the ground would leave its ground for it, and then yields as
 little as they need: an order of solves, not a weight. A block with entrances is solved with none of them held first: no
-road on the ground is farther from it than there, to ROAD_HOLD_M, in what follows, but one with an entrance of its own (LP.ahead; AGENTS.md 1: the roads at
+road on the ground is farther from it than there, to ROAD_HOLD_M, in what follows (_kept) (LP.ahead; AGENTS.md 1: the roads at
 ground level are held near their ground and the tunnel is pushed around, #957: with the entrances first, two of a service
 road under Italy's SS675 lifted its carriageways up to 3.8 m farther). Then for the least sum of |z - the approach road's line| at the
 entrances under every row; then for the least cost with that sum held (to PORTAL_HOLD_M), each from the last one's basis
@@ -62,7 +62,7 @@ from . import curves as _curves
 
 LAMBDA = 1.0e-3             # of the median earthwork weight per m: the smoothness of what the earthwork leaves free
 PORTAL_HOLD_M = 0.01        # m: the entrances' least total offset (the first solve's) is held to within this after it
-ROAD_HOLD_M = 0.01          # m: a road on the ground, none of its own a tunnel, is at most this farther from it than with no entrance held (LP.ahead)
+ROAD_HOLD_M = 0.01          # m: a road on the ground is at most this farther from it than with no entrance held (LP.ahead, _kept)
 PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
 TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
 LAW_W = 1000.0              # of the median earthwork weight per m: a metre of road past a law by 1 g (_law_rows), and ...
@@ -601,6 +601,24 @@ def _portals(chains):
             # a breakpoint on it; read off its row, not a hair beside it, #755)
             e = float(at[0]) if len(at) else float(s[b])
             out.append((p, float(s[a] if abs(s[a] - e) < abs(s[b] - e) else s[b]), float(c["t"][a])))
+    return out
+
+
+def _kept(c):
+    """(k,) bool: the samples of path c on the ground that no entrance takes farther off it (LP.ahead). All of a road's, but where it has an
+    entrance of its own: there the stretch from the entrance to its next structure, or its end (AGENTS.md 1: a ground road round a mouth,
+    its approach included, stays near its ground; the reading at the mouth may be a cliff's). Past that structure the road is free to
+    climb to it sooner, and so to be back at its ground by the mouth."""
+    on, tube = np.asarray(c["ground"], bool), np.asarray(c["tube"], bool)
+    edge = np.flatnonzero(tube[:-1] != tube[1:])
+    if not len(edge):
+        return on
+    out = np.zeros(len(on), bool)
+    for i in edge.tolist():
+        j, way = (i, -1) if not tube[i] else (i + 1, 1)
+        while 0 <= j < len(on) and on[j]:
+            out[j] = True
+            j += way
     return out
 
 
@@ -1152,9 +1170,7 @@ def program(problem):
             lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt), np.ones(ku), np.zeros(past_)], LIFT_HOLD_M))
         if kp:
             mouths = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + ku + past_)]
-            own = {p for p, _s, _h in portals}      # (a road gives way for its own tunnel's entrance: Popoli's motorway climbs from
-            #                                         its ground to its viaduct sooner, to be back at it by the mouth)
-            on = np.flatnonzero(cost & np.concatenate([np.asarray(c["ground"], bool) & (p not in own) for p, c in enumerate(chains)]))
+            on = np.flatnonzero(cost & np.concatenate([_kept(c) for c in chains]))
             lp.ahead = Ahead(np.where(mouths > 0, 0.0, lp.first), list(lp.held), Zc[on], t[on])
             lp.held.append((mouths, PORTAL_HOLD_M))
     return lp
