@@ -8661,10 +8661,12 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
 def wall_strips(px, py, z, pack, lift, behind):
     """The ground z (n,) at the points (px, py), cut down to a road's own surface in the strip beside its lanes where a
     wall holds the ground back (#950: "earth cut should receeded of a quad and be replaced by a wall to hide the
-    spikes"). The strip: from the carriageway's edge past the core's (past the wall's face where the plan has its line,
-    Plan.cut) by FILL_FLAT_M, the terrain lattice's reach, so that no triangle of the terrain stands in front of the
-    face. A wall holds the ground back where that stands more than roads.WALL_KEEP_M over the road at the place
-    roads.retaining_walls reads it, a step and a probe past the strip: behind(xy (k, 2)) -> the graded ground there.
+    spikes"). The strip: from the carriageway's edge past the core's by FILL_FLAT_M, the terrain lattice's reach, so that
+    no triangle of the terrain stands in front of the face. Below another road the face is on the line between the two
+    (Plan.cut, level_boundary), and the strip goes past that. A cutting's line out past the core is where the data's climb
+    is half done: its bank is the hillside's, and its wall stands at the bank's foot, the core's edge. A wall holds the
+    ground back where that stands more than roads.WALL_KEEP_M over the road at the place roads.retaining_walls reads
+    it, a step and a probe past the strip: behind(xy (k, 2)) -> the graded ground there.
     What is another road's ground stays: beside its line, its core (its carriageway where unpaved) as far out as it goes
     (Plan.cut's fall), where that road stands over this one. There is no square to spare there. Round past its end a
     road has none: its bridge carries it on, or the road it meets has its own. Nor has a railway: its track lies on its
@@ -8683,7 +8685,8 @@ def wall_strips(px, py, z, pack, lift, behind):
     a, b, za, zb, h, rh, rid, rk, _ab, cut, ba, bb, st, lk, _abd = (np.asarray(v) for v in got)
     if not (rk >= GRADE_RANK_BUILT).any():
         return out
-    reach = np.fmax(np.maximum(h, rh), np.fmax(cut[:, 0], cut[:, 3])) + FILL_FLAT_M
+    # (as far as a higher road beside a point of the strip stands from it, too: level_boundary's band)
+    reach = np.fmax(np.maximum(h, rh), np.fmax(cut[:, 0], cut[:, 3])) + FILL_FLAT_M + WALL_FLAT_M + WALL_T_M
     segs = (a, b, za, zb, h, rh, rid & ((1 << LEG_RID_SHIFT) - 1), rk, cut, np.nan_to_num(ba), np.nan_to_num(bb),
             (st.astype(np.int64) & (PLAN_TUNNEL | PLAN_OPEN_TUNNEL)) != 0, lk.astype(np.int64), reach)
     idx = np.flatnonzero(ok)
@@ -8729,8 +8732,14 @@ def _strip_pick(px, py, z, segs, lift, index):
         v[one] for v in (P, S, abx, aby, ln, t, tc, d, off, line, top, core, lane, surf))
     beside = ((t >= 0.0) | ((lk[S] & 1) > 0)) & ((t <= 1.0) | ((lk[S] & 2) > 0)) & ~trench[S]
     built = rk[S] >= GRADE_RANK_BUILT
-    # (the strip ends FILL_FLAT_M past the wall's line, the core's edge where the plan has none; no strip past a fall)
-    end = np.where(np.isfinite(top), line, core) + np.where(np.isfinite(line) & ~np.isfinite(top), 0.0, FILL_FLAT_M)
+    # (a wall's line is the one between two levels where a road over this one has its own end facing the point, a fall:
+    # level_walls gives the two together. A higher road near by is not enough: a hairpin's upper leg stands over a
+    # cutting's line too)
+    over = np.full(len(px), -np.inf)
+    fall = beside & np.isfinite(line) & ~np.isfinite(top)
+    np.maximum.at(over, P[fall], surf[fall])
+    level = np.isfinite(top) & (over[P] - surf > roadsmod.WALL_KEEP_M)
+    end = np.where(level, line, core) + np.where(fall, 0.0, FILL_FLAT_M)    # (no strip past a fall)
     in_strip = built & beside & (d > lane) & (d <= end) & (z[P] > surf)
     # (the highest road whose own ground the point is)
     own = beside & (rk[S] >= 0) & (d <= np.where(built, core, lane))
