@@ -2300,6 +2300,13 @@ def highway_shoulders(spec):
                                   or spec.link and spec.cls in ("motorway", "trunk"))
 
 
+def _lanes_width(spec):
+    """The width (m) of a road's driving lanes as carriageway gives them: its mapped lane count's, else its class's."""
+    if spec.lanes:
+        return spec.lanes * LANE_W.get(spec.cls, LANE_W_DEFAULT)
+    return ONEWAY_STYLE.get(spec.cls, STYLE[spec.cls][0]) if spec.oneway else STYLE[spec.cls][0]
+
+
 def assumed_parking(spec):
     """Width the carriageway estimate adds for curbside parking (PR #505's European street edges take it off a
     street that has none): a town street's parking lanes, as lane_layout leaves them out."""
@@ -2311,11 +2318,7 @@ def assumed_parking(spec):
         return PARKING_M if spec.oneway else 2 * PARKING_M
     # (WIDTH_TABLE: the street's width less its driving lanes, two parking lanes at most: a mapped lane count's
     # lanes first, else the class's driving width; a one-way street parks on both sides where it is wide enough)
-    if spec.lanes:
-        drive = spec.lanes * LANE_W.get(spec.cls, LANE_W_DEFAULT)
-    else:
-        drive = ONEWAY_STYLE.get(spec.cls, STYLE[spec.cls][0]) if spec.oneway else STYLE[spec.cls][0]
-    return float(np.clip(float(spec.width) - drive, 0.0, 2 * PARKING_M))
+    return float(np.clip(float(spec.width) - _lanes_width(spec), 0.0, 2 * PARKING_M))
 
 
 def cycle_streets(feats):
@@ -2364,7 +2367,10 @@ def edge_margin(spec, side=None):
     if (spec.urban or spec.kind not in BUILT or spec.cls == "service" or spec.mountain
             or getattr(spec, "street", None) is not None):
         return 0.0
-    return EDGE_STRIP_CLASS_M.get(spec.cls, EDGE_STRIP_M)
+    # (a mapped width has no strips added to it (carriageway): its strips are what its lanes leave of it. Casagranda's
+    # track of 1.5 m had -0.5 m to drive on, #1010)
+    strip = EDGE_STRIP_CLASS_M.get(spec.cls, EDGE_STRIP_M)
+    return float(np.clip((float(spec.width) - _lanes_width(spec)) / 2, 0.0, strip))
 
 
 def driving_offset(spec):
