@@ -206,16 +206,15 @@ def measure(name, threads=1, approach=None, plans_format=None):
         tunnels.ends = lambda la, lo, base=None: grader.apply(la, lo, site.sample(la, lo) if base is None else base,
                                                                grading.ROAD_LIFT, roads_only=True)
         report = Report()
-        with _conflict_named(store):
-            nodes = map_nodes(cells, site.frame)
-            corner = _corner_speeds(cells, site.frame, nodes, roads)
-            _measure_ground(report, cells, site.frame, ground, roads, corner)
-            structures = [s for fid, spec, xy, z, _lon in _drawn_decks(bridges, cells, box, site.frame, roads)
-                          for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
-                          if s is not None] + _tunnel_chains(tunnels, cells, box, ground)
-            lines = road_lines(cells, site.frame, roads)
-            for st in structures:
-                _measure_structure(report, st, structures, ground, nodes, corner, lines)
+        nodes = map_nodes(cells, site.frame)
+        corner = _corner_speeds(cells, site.frame, nodes, roads)
+        _measure_ground(report, cells, site.frame, ground, roads, corner)
+        structures = [s for fid, spec, xy, z, _lon in _drawn_decks(bridges, cells, box, site.frame, roads)
+                      for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
+                      if s is not None] + _tunnel_chains(tunnels, cells, box, ground)
+        lines = road_lines(cells, site.frame, roads)
+        for st in structures:
+            _measure_structure(report, st, structures, ground, nodes, corner, lines)
     return {"site": name, **report.result()}
 
 
