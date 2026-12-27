@@ -2163,6 +2163,7 @@ class RetainingWallTest(unittest.TestCase):
         self.assertEqual(ends(deck((1.0, 0.0, 5.0), (-30.0, 0.0, 5.0))), (True, False))
         self.assertEqual(ends(deck((48.7, 0.0, 5.0), (51.0, 0.0, 5.0)), deck((51.0, 0.0, 5.0), (80.0, 0.0, 5.0))),
                          (False, True), "a deck in two chunks")
+        self.assertEqual(ends(deck((50.001, 1.3, 5.0), (80.0, 1.3, 5.2))), (False, True), "shifted, level with the end")
         for other in (deck((48.7, 0.0, 9.8), (80.0, 0.0, 9.8)), deck((20.0, 0.0, 5.0), (50.0, 0.0, 5.0)),
                       deck((60.0, 0.0, 5.0), (90.0, 0.0, 5.0)), deck((50.0, 5.0, 5.0), (50.0, 40.0, 5.0))):
             self.assertEqual(ends(other), (False, False))

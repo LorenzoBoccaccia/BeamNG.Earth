@@ -14646,8 +14646,8 @@ def wall_top_over(top, back_top, face, thick, steps, gs):
     return np.maximum(top, np.where(under, need, -np.inf).max(axis=1))
 
 
-DECK_CARRY_M = 2.0      # m past a road's end a deck still lies at its level where a bridge carries the road on (it laps the
-                        # end by about 1.3 m) ...
+DECK_CARRY_M = 2.0      # m past a road's end a deck lies at its level where a bridge carries the road on (it starts level with
+                        # the end, up to about 1.3 m to the side of it: a deck shifted at a merge) ...
 DECK_CARRY_DZ_M = 0.5   # ... within this of the road's height
 
 
@@ -14674,8 +14674,8 @@ def _carried_ends(pts, decks):
             q = a[None] + np.clip(t, 0.0, 1.0)[:, :, None] * ab[None]
             hit = (dnp.hypot(q[:, :, 0] - at[:, None, 0], q[:, :, 1] - at[:, None, 1]) <= float(ch.get("w") or 0) / 2) & \
                 (np.abs(q[:, :, 2] - end[2]) <= DECK_CARRY_DZ_M)
-            hit[:, 0] &= t[:, 0] >= 0.0         # (beside the deck, not before its start or past its end)
-            hit[:, -1] &= t[:, -1] <= 1.0
+            hit[1, 0] &= t[1, 0] >= 0.0         # (past the road's end: beside the deck, not before its start or past
+            hit[1, -1] &= t[1, -1] <= 1.0       # its end; at the road's end the deck may only just start)
             on |= hit.any(axis=1)
         out.append(bool(on.all()))
     return tuple(out)
