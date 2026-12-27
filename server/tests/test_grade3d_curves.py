@@ -49,6 +49,31 @@ def test_a_cubic_is_reproduced_with_its_grade_and_curvature():
     np.testing.assert_allclose(curves.basis(c, q, 2) @ coef, z.deriv(2)(q), atol=1e-9)
 
 
+def test_a_grade_s_middle_term_that_only_the_grid_of_places_keeps_from_0_is_0():
+    # (#1026: at 1e-8 beside neighbours of 0.13 HiGHS's dual simplex did not end on it)
+    left = 0
+    for h in (3.97, 8.0 + network.PLACE_M / 3.0, 12.3, 41.7):
+        c = curves.Curve(network.placed(np.arange(12) * h))                                     # (equal spans, on the grid)
+        u = c.full
+        along = (u[1:-3] + u[2:-2] + u[3:-1])[:c.n_control] / 3.0                                # (the controls of a slope of 1)
+        rows = curves.basis(c, c.knots[2:-2], 1).toarray()
+        was = curves.exact(curves._design(c.knots[2:-2], u[1:-1], 2) @ curves.grade_rows(c)[0]).toarray()
+        for k, row in enumerate(rows):
+            assert np.flatnonzero(row).tolist() == [k + 2, k + 4], (h, k, row)
+            assert abs(row.sum()) < 1e-15 and abs(row @ along - 1.0) < 1e-13
+            left += was[k, k + 3] != 0.0
+    assert left > 8, "the grid leaves the middle term, or this measures nothing"
+
+
+def test_a_grade_s_middle_term_of_spans_that_differ_is_kept_to_the_bit():
+    for d in (4 * network.PLACE_M, 1e-3, 0.05, 1.0):
+        c = curves.Curve(np.array([0.0, 8.0, 16.0, 24.0 + d, 32.0 + d, 40.0 + d]))
+        u = c.full
+        got = curves.basis(c, c.knots[2:4], 1)
+        want = curves.exact(curves._design(c.knots[2:4], u[1:-1], 2) @ curves.grade_rows(c)[0])
+        assert (got != want).nnz == 0 and min(got.getnnz(axis=1)) == 3, d
+
+
 def test_the_curve_is_c2_at_every_breakpoint():
     c = curves.Curve(KNOTS)
     coef = RNG.normal(size=c.n_control)

@@ -114,14 +114,41 @@ def basis(curve, s, d=0):
     if d == 0:
         return exact(_design(s, u, 3))
     D, _den = grade_rows(curve)
+    second = curve.__dict__.get("_second_rows")                      # (the control coefficients of z'': once per curve)
+    if second is None:
+        second = curve.__dict__["_second_rows"] = _curvature_rows(curve) @ D
     if d == 1:
-        return exact(_design(s, u[1:-1], 2) @ D)
+        return _cancelled(curve, s, exact(_design(s, u[1:-1], 2) @ D), second)
     if d == 2:
-        second = curve.__dict__.get("_second_rows")                  # (the control coefficients of z'': once per curve)
-        if second is None:
-            second = curve.__dict__["_second_rows"] = _curvature_rows(curve) @ D
         return exact(_design(s, u[2:-2], 1) @ second)
     raise ValueError("d is 0, 1 or 2: %r" % (d,))
+
+
+def _cancelled(curve, s, G, second):
+    """The grade's rows G at stations s, a term the grid of places (network.PLACE_M) alone keeps from 0 at 0. At a breakpoint between equal
+    spans the middle control's term is 0; the grid leaves such spans up to a step apart and the term at 1e-8, and HiGHS's dual
+    simplex did not end on sixteen of them (Zurich's Duttweilerbruecke, #1026).
+    The bound: with a and b the lengths of the grade's two coefficients (grade_rows' denominators) and h, k the spans on either
+    side, the term is 3 (k / a - h / b) / (h + k). Each of its five breakpoints is off by PLACE_M / 2 at most, which moves it by
+    3 PLACE_M (1 / a + 1 / b) / (h + k) at most: PLACE_M / 2 times the same control's term in z''. So a term is 0 where its zero is
+    within half a step of the station.
+    What it was goes to the two controls beside it, by their distances: a level road's grade stays 0 and a straight slope's its
+    slope. On a bend the grade is read as if half a step away at most: PLACE_M / 2 times z'', 3e-8 on a curve of 15 m."""
+    from .network import PLACE_M
+    if not G.nnz or np.abs(G.data).min() > PLACE_M / 2.0 * np.abs(second.data).max():
+        return G
+    at = G.tocoo()
+    bend = np.asarray(sparse.csr_matrix(_design(s, curve.full[2:-2], 1) @ second)[at.row, at.col]).ravel()
+    k = np.flatnonzero((np.abs(at.data) <= PLACE_M / 2.0 * np.abs(bend)) & (at.col > 0) & (at.col < G.shape[1] - 1))
+    if not len(k):
+        return G
+    row, col, v = at.row[k], at.col[k], at.data[k]
+    den = grade_rows(curve)[1]                                      # (three times the controls' distances)
+    low = den[col] / (den[col - 1] + den[col])                      # (the share of the control before)
+    out = G + sparse.csr_matrix((np.r_[v * low, v * (1.0 - low)], (np.r_[row, row], np.r_[col - 1, col + 1])), shape=G.shape)
+    out[row, col] = 0.0
+    out.eliminate_zeros()
+    return out
 
 
 EXACT_REL = 1.0e-12         # of a row's largest entry: smaller ones are round-off of an exact 0
