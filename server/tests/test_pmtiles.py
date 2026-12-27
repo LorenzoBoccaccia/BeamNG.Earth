@@ -473,6 +473,38 @@ class LongLineTest(Base):
         self.assertEqual([x[0] for x in c], ["k1", "k2", "k3"])       # the connectors on the line we have
         self.assertAlmostEqual(float(c[1][1]), (EXT + 2048) / (3 * EXT), delta=1e-3)
 
+    def test_a_cut_line_with_one_connector_on_it_ends_before_the_next(self):
+        # (the Gotthard's road tunnel, 17 km, #791: read as far as the cap from its first cell, with the connector at its start alone
+        # on it. Its tunnel, 99 % of the whole, was 99 % of what was read, and the last of that a road on the ground, on the mountain)
+        xs = [CELL.x + k for k in range(5)]
+        for back in (False, True):
+            at = (lambda v: 1.0 - v) if back else (lambda v: v)
+            between = [sorted((at(0.0), at(0.95)))]
+            props = {"id": "tube", "subtype": "road", "class": "trunk",
+                     "connectors": sorted(({"connector_id": f"k{k}", "at": at(v)} for k, v in ((0, 0.0), (3, 0.9), (4, 1.0))),
+                                          key=lambda c: c["at"]),
+                     "road_flags": [{"values": ["is_tunnel"], "between": b} for b in between],
+                     "level_rules": [{"value": -3, "between": b} for b in between],
+                     "sources": [{"dataset": "OpenStreetMap", "license": "ODbL-1.0", "record_id": "w9@1"}]}
+            tiles = {}
+            beside = dict(props, id="a", connectors=[], road_flags=None, level_rules=None)      # (cut at the same tile, read first)
+            for k, x in enumerate(xs):
+                line = [(100 if k == 0 else -64, 2048), (3996 if k == 4 else 4160, 2048)]
+                conn = {0: 100, 4: 3996}.get(k)
+                tiles[(14, x, CELL.y)] = mvt({
+                    "segment": [(2, [[(px, 2148) for px, _y in line]], {k: v for k, v in beside.items() if v is not None}),
+                                (2, [line[::-1] if back else line], props)],
+                    "connector": [] if conn is None else [(1, [[(conn, 2048)]], {"id": f"k{k}", "sources": [{"dataset": "OpenStreetMap"}]})]})
+            r, _ = self.reader({"transportation.pmtiles": archive(tiles)})
+            with mock.patch.dict(pmtiles.CAP, {14: 1}):
+                f, _ = r.query("roads", CELL)
+            i = f.index("tube")
+            self.assertLess(abs(np.subtract(*self.span(f, i))), 2.1 * EXT)
+            for name in ("level", "flags"):
+                (_v, s, e), = f.rules[name].for_feature(i)
+                self.assertEqual((float(s), float(e)), (0.0, 1.0), (name, back))
+            self.assertEqual([v for v, _s, _e in f.rules["connectors"].for_feature(i)], ["k0"], "no road meets it at the cut")
+
     def test_a_line_that_comes_whole_keeps_its_ranges(self):
         f, i, (x0, x1) = self.cut_rail(6)
         a, b = self.span(f, i)

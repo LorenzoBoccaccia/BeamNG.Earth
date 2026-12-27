@@ -512,7 +512,7 @@ class Junctions:
             return
         if c[4] == "on" and c[7] is None:   # (the two give way to what either is held by)
             return
-        b1, d, lim = min(b + 1, int(self.off[c[2] + 1]) - 1), 0.0, float(c[5])
+        b1, d, lim = min(b + 1, int(self.off[c[2] + 1]) - 1) if c[6] > 0 else b, 0.0, float(c[5])
         if c[4] == "on":
             d, lim = lim, 0.0
         if ca is not None:
@@ -564,13 +564,14 @@ class Junctions:
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
             if not along or self.link[a] < 0 and self.link[b] < 0:
                 continue                    # (between two intersections' own samples it is theirs)
-            x, y = at.get(a), at.get(b)
+            # (a connector's end is its junction's, its height known: a law of the other alone, and the two are not one piece. A
+            # foot between two samples is inside where either is)
+            in_a, in_b = self.link[a] >= 0, self.link[b] >= 0 or len(c) > 6 and c[6] > 0 and self.link[min(b + 1, int(self.off[c[2] + 1]) - 1)] >= 0
+            x, y = at.get(a) if in_a else None, at.get(b) if in_b else None
             if x and y:
-                if all(k in (0, len(chains[q]["s"]) - 1) for q, k in (x, y)):
-                    continue                # (two ends, their junctions')
                 cps.append((*x, *y, *c[4:]))
                 why.append(w)
-            elif x and self.link[a] >= 0 or y and self.link[b] >= 0:
+            elif x or y:
                 self._known(chains, z, c, a, b, *(x or (None, None)), *(y or (None, None)))
         piece, m = np.zeros(0, np.int64), len(chains)
         if m:                               # (the roads along each other are one connector)
