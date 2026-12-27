@@ -1,9 +1,11 @@
 """Step 7 of the 3D solve: each intersection solved by itself, then the road between two laid to meet them (#791).
 
-    Junctions(network, samples, problem, given, leans, grades, cuts)      the area's junctions and the roads between them (no
+    Junctions(network, samples, problem, given, leans, grades, breaks, cuts)      the area's junctions and the roads between them (no
                                                     solve yet); given, leans, grades (N,): the heights and cross slopes already
                                                     solved and the grades where a junction solved leaves a road, NaN at the
-                                                    others; cuts (N,) bool: where a road on the ground may be cut
+                                                    others; breaks {sample: [m along its path]}: where from there that
+                                                    junction's curve of the road has its breakpoints; cuts (N,) bool: where a
+                                                    road on the ground may be cut
     Junctions.extent(want (N,) bool) -> (N,) bool   the samples that answering the wanted ones takes
     Junctions.place() -> z                          their heights; NaN elsewhere, and where there is no answer (self.failed)
 
@@ -35,6 +37,9 @@ sides at two levels: "a large jump to join unless we get them an approximate ini
   crest. In the air both sides aim at one line, from the one starting height to the other (_aim).
 - Then each connector is one curve of its own, from the height, the grade and the cross slope the one junction leaves it with
   to the other's. The connectors the junctions were solved with are nobody's answer: each core's end has one height and grade.
+  As far as its middle it has the breakpoints of the junction's own curve there, so the end is that of a shape it can draw; and
+  one at each sample where another connector on its surface is held to it. With fewer, three tracks at Vienna's
+  Kennedybruecke, tied to each other, were 3 mm off what they could do, and one sank 1.35 m (#984).
 - A junction solved before stays as it is: a connector asked later starts from the height, grade and cross slope it was left
   with, where its heights end (more of the map read may have its core a sample longer: _known_ends)."""
 from concurrent.futures import ThreadPoolExecutor
@@ -105,7 +110,7 @@ def _why(r):
 
 
 class Junctions:
-    def __init__(self, network, samples, problem, given=None, leans=None, grades=None, cuts=None):
+    def __init__(self, network, samples, problem, given=None, leans=None, grades=None, breaks=None, cuts=None):
         n = len(samples)
         self.net, self.sm, self.pr = network, samples, problem
         self.given = np.full(n, np.nan) if given is None else np.asarray(given, np.float64)
@@ -128,6 +133,8 @@ class Junctions:
         self.own = {}                       # (_roads)
         self.ends = {}                      # ({(core, which end): (height, grade, cross slope)} where a junction solved leaves a
                                             # road to a connector)
+        self.breaks = {}                    # ({as self.ends: [m along the path from there]} the breakpoints of its curve past it)
+        self.kept = breaks or {}
         self._cores()
 
     # ---- the junctions and the connectors ----
@@ -495,6 +502,8 @@ class Junctions:
             for end, k in ((e, w) for e, w in enumerate((u, v)) if ch["left"][e]):
                 grade = _curves.basis(ch["curve"], [ch["s"][k]], 1) @ x[:ch["curve"].n_control]
                 self.ends[ch["core"], end] = float(z[k]), float(grade[0]), float(self.lean[o + k])
+                past = np.asarray(ch["curve"].knots, np.float64) - float(ch["s"][k])
+                self.breaks[ch["core"], end] = past[past > 0.0 if end else past < 0.0].tolist()
 
     def _known(self, chains, z, c, a, b, ca, i, cb, j):
         """The coupling c of a sample a to b, one of them solved elsewhere, as a law of the other's chain alone (ca, its sample i, or
@@ -536,6 +545,20 @@ class Junctions:
         fit = np.polyfit(s[k[:m]] - s[k[0]], z[:m], m - 1)
         return float(z[0]), float(fit[-2]), float(self.lean[o + k[0]])
 
+    def _handed(self, ln, s):
+        """The stations of the connector ln (its samples' s, from its first) where the curves its two junctions laid over it have
+        breakpoints, each one's as far as the middle."""
+        L, at = float(s[-1]), []
+        for q, end in ((ln.a, 1), (ln.b, 0)):
+            if int(self.of[q]) in self.had:
+                p, a, b = self.cores[q]
+                past = self.kept.get(int(self.off[p]) + (b if end else a), ())
+            else:
+                past = self.breaks.get((q, end), ())
+            at += [d if end else L + d for d in past if (0.0 < d <= 0.5 * L if end else -0.5 * L <= d < 0.0)]
+        # (each on the sample it is at: a station a hair past one is a sliver, curves.knots_of)
+        return s[[int(np.abs(s - v).argmin()) for v in at]] if at else np.zeros(0)
+
     def _connect(self, links):
         """Each connector as one curve from what the one junction leaves it with to what the other does. It crosses nothing: the
         bound of a road's ground beside a structure (solve._under) is its junction's, where the structure could lower it. Held
@@ -554,6 +577,7 @@ class Junctions:
             at.update((int(self.off[ln.path]) + v, (len(chains), v - ln.i)) for v in range(ln.i, ln.j + 1))
             chains.append(self._part(ln.path, ln.i, ln.j, len(chains), L * np.arange(1, 4) / 4.0 if L >= ROOM_M else (), held=[(0.0, 0, ends[0]), (L, 1, ends[1])],
                                      beside=None))
+            chains[-1]["must"] = np.union1d(chains[-1]["must"], self._handed(ln, np.asarray(chains[-1]["s"], np.float64)))
         cps, why, z = [], [], np.where(np.isfinite(self.given), self.given, self.z)
         for c, w, along in zip(self.pr.couplings, self.pr.why, self.along) if chains else ():
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
@@ -567,6 +591,10 @@ class Junctions:
                 why.append(w)
             elif x and self.link[a] >= 0 or y and self.link[b] >= 0:
                 self._known(chains, z, c, a, b, *(x or (None, None)), *(y or (None, None)))
+        for c in cps:                       # (a road bends where one on its surface does, whose height is read at these samples)
+            if c[4] == "on" and c[8]:
+                on = chains[c[2]]
+                on["must"] = np.union1d(on["must"], np.asarray(on["s"], np.float64)[[c[3], c[3] + 1] if c[6] > 0 else [c[3]]])
         piece, m = np.zeros(0, np.int64), len(chains)
         if m:                               # (the roads along each other are one connector)
             e = np.array([(c[0], c[2]) for c in cps], np.int64).reshape(-1, 2)

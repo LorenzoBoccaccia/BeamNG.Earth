@@ -282,7 +282,7 @@ def test_a_street_s_one_sample_solved_earlier_is_where_its_connector_starts():
     js.extent(np.abs(sm.xy[:, 0]) < 5.0)
     z = js.place()
     assert not js.failed
-    part = region.Part({}, region._segments(outputs.profiles(net, sm, z)), 0.0, {}, ends=region._ends(net, sm, js))
+    part = region.Part({}, region._segments(outputs.profiles(net, sm, z)), 0.0, {}, ends=region._ends(net, sm, js)[0])
     known = region._given(net, sm, [part])
     for (q, end), (h, grade, _lean) in js.ends.items():
         p, a, b = js.cores[q]
@@ -293,6 +293,71 @@ def test_a_street_s_one_sample_solved_earlier_is_where_its_connector_starts():
     z2 = later.place()
     assert not later.failed, later.failed
     assert np.isfinite(np.where(np.isfinite(known[0]), known[0], z2)).all()
+
+
+def _connectors(js, monkeypatch):
+    """{path: its connector's curve}, filled in as js lays them."""
+    got, solved = {}, js._solved
+
+    def run(chains, cps, why, count, what, log):
+        out = solved(chains, cps, why, count, what, log)
+        if what == "connector":
+            got.update({ch["path"]: ch["curve"] for ch, _x, _z in out})
+        return out
+    monkeypatch.setattr(js, "_solved", run)
+    return got
+
+
+def test_a_connector_has_its_junctions_breakpoints_to_its_middle_whichever_was_solved_first(monkeypatch):
+    # (Vienna's Kennedybruecke, #984: with fewer, three tracks tied to each other could not go on from the end they were given,
+    # and one sank 1.35 m over 3 mm)
+    hills = lambda xy: 10.0 + 1.5 * np.sin(xy[:, 0] / 45.0) + 1.2 * np.cos(xy[:, 1] / 70.0)
+    net, sm, pr, js = _posed([_m("street", _line(-600, 0, 600, 0))] + _bridge(-300.0, "a") + _bridge(300.0, "b"), hills)
+    p, all_ = _path(net, "street"), np.ones(len(sm), bool)
+    ln, = [ln for ln in js.all if ln.path == p]
+    o, s = int(js.off[p]), sm.s[sm.of(p)]
+    curve = _connectors(js, monkeypatch)
+    js.extent(all_)
+    z = js.place()
+    assert not js.failed
+    half = 0.5 * (s[ln.j] - s[ln.i])
+    past = {end: [abs(d) for d in js.breaks[q, end] if abs(d) <= half] for q, end in ((ln.a, 1), (ln.b, 0))}
+    want = np.array(past[1] + [2.0 * half - d for d in past[0]])
+    assert past[0] and past[1] and np.abs(curve[p].knots[:, None] - want).min(0).max() < 1e-6
+    # (each junction solved in a call of its own, the connector in the last: as with all of them solved in one, to the last bit)
+    for order in ((ln.a, ln.b), (ln.b, ln.a)):
+        parts = []
+        for ask in [(js.core >= 0) & (js.of[js.core] == js.of[q]) for q in order] + [all_]:
+            known = region._given(net, sm, parts)
+            js1 = junctions.Junctions(net, sm, pr, *known)
+            js1.extent(ask)
+            z1 = js1.place()
+            assert not js1.failed, js1.failed
+            ends, breaks = region._ends(net, sm, js1)
+            parts.append(region.Part({}, region._segments(outputs.profiles(net, sm, z1)), 0.0, {},
+                                     leans=region._leans(net, sm, z1, js1.lean), ends=ends, breaks=breaks))
+        assert z1[o + ln.i:o + ln.j + 1].tobytes() == z[o + ln.i:o + ln.j + 1].tobytes()
+
+
+def test_a_connector_bends_wherever_one_on_its_surface_is_held_to_it(monkeypatch):
+    ms = [_m("main", _line(-600, 0, 900, 0), "rail"), _m("off", _line(0, 0, 900, 60), "rail"), _m("on", _line(-600, 40, 0, 0), "rail")]
+    ms += _bridge(-300.0, "a") + _bridge(500.0, "b")
+    _net, sm, _pr, js = _posed(ms, lambda xy: 10.0 + 0.8 * np.sin(xy[:, 0] / 30.0))
+    seen, solved = [], js._solved
+
+    def run(chains, cps, why, count, what, log):
+        out = solved(chains, cps, why, count, what, log)
+        if what == "connector":
+            seen.extend((chains[c[2]], c) for c in cps if c[4] == "on" and c[8])
+        return out
+    monkeypatch.setattr(js, "_solved", run)
+    js.extent(np.ones(len(sm), bool))
+    js.place()
+    assert not js.failed, js.failed
+    assert len(seen) > 3
+    for ch, c in seen:
+        for k in ([c[3], c[3] + 1] if c[6] > 0 else [c[3]]):
+            assert np.abs(ch["curve"].knots - ch["s"][k]).min() < 1e-9
 
 
 def test_a_road_s_far_end_is_not_a_second_height_where_its_junction_leaves_it():
@@ -308,7 +373,7 @@ def test_a_road_s_far_end_is_not_a_second_height_where_its_junction_leaves_it():
     js.extent(np.arange(len(sm)) == v)
     z = js.place()
     assert not js.failed and {e for c, e in js.ends if c == q} == {int(sm.xy[v + 1][0] > 0.0)}
-    part = region.Part({}, region._segments(outputs.profiles(net, sm, z)), 0.0, {}, ends=region._ends(net, sm, js))
+    part = region.Part({}, region._segments(outputs.profiles(net, sm, z)), 0.0, {}, ends=region._ends(net, sm, js)[0])
     known = region._given(net, sm, [part])
     assert abs(known[0][v] - z[v]) < 1e-9, (known[0][v], z[v])
     later = junctions.Junctions(net, sm, pr, *known)

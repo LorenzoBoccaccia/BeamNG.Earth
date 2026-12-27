@@ -124,7 +124,7 @@ def test_a_part_gives_the_next_solve_its_heights_and_cross_slopes_to_the_last_bi
     (net, sm, z, _flat), = left
     lean = 0.05 * np.sin(sm.xy[:, 0] / 70.0)
     part = region.Part({}, parts[0].prof, 0.0, {}, leans=leans(net, sm, z, lean))
-    got_z, got_lean, _grade = region._given(net, sm, [part])
+    got_z, got_lean, _grade, _breaks = region._given(net, sm, [part])
     on = np.isfinite(got_z)
     np.testing.assert_array_equal(got_z[on], z[on])
     on = np.isfinite(got_lean)
@@ -347,7 +347,8 @@ def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_wit
 def test_a_part_read_back_from_the_shared_cache_has_the_ends_its_junctions_left(tmp_path):
     import plancache
     rows = np.arange(14.0).reshape(2, 7)
-    part = region.Part({"k": None}, {}, 1.0, {}, ends={("r", "set"): rows, ("s", "deck"): rows[:1] + 0.5})
+    part = region.Part({"k": None}, {}, 1.0, {}, ends={("r", "set"): rows, ("s", "deck"): rows[:1] + 0.5},
+                       breaks={("r", "set"): np.arange(15.0).reshape(3, 5)})
     pc = plancache.PlanCache.__new__(plancache.PlanCache)
     pc.dir = str(tmp_path)
     assert pc.part_store("1_2", 0, part)
@@ -355,6 +356,8 @@ def test_a_part_read_back_from_the_shared_cache_has_the_ends_its_junctions_left(
     assert set(back.ends) == set(part.ends)
     for k in part.ends:
         np.testing.assert_array_equal(back.ends[k], part.ends[k])
+    assert set(back.breaks) == set(part.breaks)
+    np.testing.assert_array_equal(back.breaks["r", "set"], part.breaks["r", "set"])
 
 
 def test_a_road_going_on_from_a_part_s_end_is_read_off_the_part_it_is_in():

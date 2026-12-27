@@ -56,6 +56,8 @@ class Part:
                                                     # ground at their segments' ends (m per m toward the left), and the way of the line (2)
     ends: dict = field(default_factory=dict)        # {(fid, mode): (k, 7)}: x, y, the way of the line (2), and the height, the grade along
                                                     # it and the cross slope toward its left a junction solved leaves the road with there
+    breaks: dict = field(default_factory=dict)      # {(fid, mode): (k, 5)}: as ends' x, y and way, and how far along that way from there
+                                                    # the junction's curve of the road has a breakpoint (m, a row each)
     index: dict = field(default_factory=dict, repr=False, compare=False)     # (fid, mode): _Segments, made once (z_at)
 
 
@@ -135,16 +137,18 @@ def _cuts(planner, sm):
 
 
 def _ends(net, sm, js):
-    """Part.ends of the junctions js solved: each under the features the road is there."""
-    got, last = {}, np.asarray(sm.off[1:], np.int64) - 1
+    """(Part.ends, Part.breaks) of the junctions js solved: each under the features the road is there."""
+    got, breaks, last = {}, {}, np.asarray(sm.off[1:], np.int64) - 1
     for (q, end), left in js.ends.items():
         p, a, b = js.cores[q]
         o = int(js.off[p])
         i = b if end else a
-        row = np.r_[sm.xy[o + i], _tangents(sm.xy[sm.of(p)])[i], left]
+        at = np.r_[sm.xy[o + i], _tangents(sm.xy[sm.of(p)])[i]]
         for m in {int(sm.member[v]) for v in range(max(o + i - 1, o), min(o + i + 1, int(last[p])) + 1)}:
-            got.setdefault((outputs.fid_of(net.members[m]), outputs.MODE[net.members[m].kind]), []).append(row)
-    return {k: np.array(v) for k, v in got.items()}
+            key = outputs.fid_of(net.members[m]), outputs.MODE[net.members[m].kind]
+            got.setdefault(key, []).append(np.r_[at, left])
+            breaks.setdefault(key, []).extend(np.r_[at, d] for d in js.breaks[q, end])
+    return {k: np.array(v) for k, v in got.items()}, {k: np.array(v) for k, v in breaks.items() if v}
 
 
 def lean_at(planner, homes, fid, xy):
@@ -318,7 +322,7 @@ def _solve(planner, key, pts, got):
             "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
             "connectors": len(js.links), "past": js.past, "parted": js.parted, "joined": max(js.joined, default=0.0),
             "joins": len(js.joined)}
-    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, _leans(net, sm, z, js.lean), _ends(net, sm, js))
+    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, _leans(net, sm, z, js.lean), *_ends(net, sm, js))
 
 
 def _known(planner, pts, parts):
@@ -338,14 +342,18 @@ def _known(planner, pts, parts):
 
 def _given(net, sm, parts):
     """(N,) x 3: the samples' heights in the parts, their cross slopes (toward their paths' left), and their grades where a
-    junction solved leaves its road (Part.ends); NaN where none has one. A height with none next to it is in no segment of
+    junction solved leaves its road (Part.ends), NaN where none has one; and {sample: [m]}, its breakpoints from there
+    along the sample's path (Part.breaks). A height with none next to it is in no segment of
     a part: a junction's one sample on a road was lost, and the road's connector had no end to start from."""
     out, lean, grade = (np.full(len(sm), np.nan) for _ in range(3))
-    ends = {}
-    for part in parts:
-        for (f, mode), rows in part.ends.items():
-            ends.setdefault((str(f).partition("~lanes")[0], mode), []).append(rows)
-    ends = {k: np.concatenate(v) for k, v in ends.items()}
+
+    def rows_of(name):
+        got = {}
+        for part in parts:
+            for (f, mode), rows in getattr(part, name).items():
+                got.setdefault((str(f).partition("~lanes")[0], mode), []).append(rows)
+        return {k: np.concatenate(v) for k, v in got.items()}
+    ends, past, breaks = rows_of("ends"), rows_of("breaks"), {}
     tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))]) if ends and len(sm) else None
     have = {(str(f).partition("~lanes")[0], mode) for part in parts for f, mode in part.prof}
     for i, m in enumerate(net.members):
@@ -363,7 +371,10 @@ def _given(net, sm, parts):
             if d[k] <= END_M:
                 way = np.sign(cos[k])
                 out[v], grade[v], lean[v] = e[k, 4], way * e[k, 5], way * e[k, 6]
-    return out, lean, grade
+                b = past.get((fid.partition("~lanes")[0], mode), np.zeros((0, 5)))
+                b = b[(np.hypot(*(b[:, :2] - e[k, :2]).T) <= POINT_M) & (np.abs(b[:, 2:4] @ e[k, 2:4]) >= DIR_COS)]
+                breaks[int(v)] = (np.sign(b[:, 2:4] @ tan[v]) * b[:, 4]).tolist()
+    return out, lean, grade, breaks
 
 
 def where(planner, pts):
