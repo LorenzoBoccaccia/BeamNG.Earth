@@ -145,7 +145,8 @@ class Covered:
     def _round(self, xy, reach):
         """The cells with a point within reach of one of xy (k, 2) along the frame's axes."""
         q = np.concatenate([xy + np.array(d) for d in ((0.0, 0.0), (-reach, -reach), (-reach, reach), (reach, -reach), (reach, reach))])
-        return [self._cell(tuple(k)) for k in np.unique(self._keys(q), axis=0).tolist()]
+        x, y = self._keys(q).T
+        return [self._cell((int(v) >> 32, int(v) & 0xFFFFFFFF)) for v in np.unique((x.astype(np.int64) << 32) + y).tolist()]
 
     def inside(self, pts):
         """(k,) bool: which of the points pts (k, 2) are in a tunnel's footprint."""

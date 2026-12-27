@@ -105,6 +105,8 @@ def over_cuttings(network, samples, elev, raw, covered=None):
 
     covered (covered.Covered): the tunnels Earth does not build, a river's or the subway's (#993). They are part of the footprint, and a road
     over one is raised as over a road's tunnel where the ground at the tunnel is its cutting (Covered.cutting)."""
+    from scipy.spatial import cKDTree
+
     from . import covered as _covered
     from . import laws as _laws
     raw, members, at = np.asarray(raw, np.float64), network.members, network.at
@@ -150,7 +152,8 @@ def over_cuttings(network, samples, elev, raw, covered=None):
         t = np.gradient(xy, axis=0)
         t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
         side = np.c_[-t[:, 1], t[:, 0]]
-        k = np.hypot(*(samples.xy[i][:, None] - xy).transpose(2, 0, 1)).argmin(1)
+        d, k = cKDTree(xy).query(samples.xy[i], k=2)        # (of two as near, the first along the line)
+        k = np.where(d[:, 0] == d[:, 1], k.min(1), k[:, 0])
         d = samples.xy[i] - xy[k]
         ok = inner[k] & (np.abs((d * t[k]).sum(1)) <= h)
         return i[ok], k[ok], (d * side[k]).sum(1)[ok], side
@@ -158,6 +161,7 @@ def over_cuttings(network, samples, elev, raw, covered=None):
     def raise_(i, k, u, side, xy, half, cutting=None):
         """The banks of the samples i, over the points k of a tunnel's line xy, u m to its left (over_line); where cutting (points, their
         banks) says so, if given."""
+        i, k, u = (v[low[i]] for v in (i, k, u))
         q, back = np.unique(k, return_inverse=True)
         if not len(q):
             return
@@ -168,6 +172,34 @@ def over_cuttings(network, samples, elev, raw, covered=None):
             asked = np.unique(back[near])
             near &= np.isin(back, asked[cutting(q[asked], z[asked])])
         bank[i[near]] = np.maximum(bank[i[near]], z[back][near])
+    joined = {}                 # ({a sample: the samples of the roads joining it})
+    for pa, ia, pb, ib in samples.joins:
+        m, n = (int(samples.off[p]) + i % int(samples.off[p + 1] - samples.off[p]) for p, i in ((pa, ia), (pb, ib)))
+        joined.setdefault(m, []).append(n)
+        joined.setdefault(n, []).append(m)
+
+    def raised(bank):
+        """raw raised to the lower of bank (-inf: not over a tunnel) and the road's own ground along it."""
+        def end(i, inside, was):
+            """The level beyond a row's end: the road's next sample i, or, i past the road, what joins its last (inside)."""
+            if samples.off[p] <= i < samples.off[p + 1]:
+                return raw[i] if on[i] else -np.inf
+            return max((was[n] for n in joined.get(inside, ()) if on[n]), default=-np.inf)
+        out, over = raw.copy(), bank > -np.inf
+        while True:             # (a street that ends over the tunnel on another goes on at that one's: until none rises)
+            was = out.copy()
+            for p in np.unique(np.searchsorted(samples.off, np.flatnonzero(over), "right") - 1).tolist():
+                sl = samples.of(p)
+                rows = np.flatnonzero(np.diff(np.r_[False, over[sl], False])) + sl.start
+                for i, j in zip(rows[::2].tolist(), rows[1::2].tolist()):
+                    z = raw[i:j]
+                    before = np.maximum(np.maximum.accumulate(z), end(i - 1, i, was))
+                    after = np.maximum(np.maximum.accumulate(z[::-1])[::-1], end(j, j - 1, was))
+                    out[i:j] = np.maximum(z, np.minimum(np.minimum(before, after), bank[i:j]))
+            if np.array_equal(out, was):
+                return out
+    # (a sample its own road has nothing higher on both sides of is raised by no bank, nor does it part a row that is: not looked at)
+    low = raised(np.where(on, np.inf, -np.inf)) > raw
     for b, a in pairs:
         sb, sa = samples.of(b), samples.of(a)
         xy, i = samples.xy[sb], np.flatnonzero(on[sa]) + sa.start
@@ -188,30 +220,7 @@ def over_cuttings(network, samples, elev, raw, covered=None):
                 for cell, n, v, j, k, u, side in lines:
                     raise_(j, k, u, side, v.xy, np.full(len(v.xy), v.half),
                            lambda q, z: np.array([covered.cutting(cell, n, x, y) for x, y in zip(q.tolist(), z.tolist())], bool))
-    joined = {}                 # ({a sample: the samples of the roads joining it})
-    for pa, ia, pb, ib in samples.joins:
-        m, n = (int(samples.off[p]) + i % int(samples.off[p + 1] - samples.off[p]) for p, i in ((pa, ia), (pb, ib)))
-        joined.setdefault(m, []).append(n)
-        joined.setdefault(n, []).append(m)
-    out = raw.copy()
-
-    def end(i, inside, was):
-        """The level beyond a row's end: the road's next sample i, or, i past the road, what joins its last (inside)."""
-        if samples.off[p] <= i < samples.off[p + 1]:
-            return raw[i] if on[i] else -np.inf
-        return max((was[n] for n in joined.get(inside, ()) if on[n]), default=-np.inf)
-    while True:                 # (a street that ends over the tunnel on another goes on at that one's: until none rises)
-        was = out.copy()
-        for p in np.unique(np.searchsorted(samples.off, np.flatnonzero(np.isfinite(bank)), "right") - 1).tolist():
-            sl = samples.of(p)
-            rows = np.flatnonzero(np.diff(np.r_[False, np.isfinite(bank[sl]), False])) + sl.start
-            for i, j in zip(rows[::2].tolist(), rows[1::2].tolist()):
-                z = raw[i:j]
-                before = np.maximum(np.maximum.accumulate(z), end(i - 1, i, was))
-                after = np.maximum(np.maximum.accumulate(z[::-1])[::-1], end(j, j - 1, was))
-                out[i:j] = np.maximum(z, np.minimum(np.minimum(before, after), bank[i:j]))
-        if np.array_equal(out, was):
-            return out
+    return raised(bank)
 
 
 def over_tunnels(network, samples, elev, ground):
