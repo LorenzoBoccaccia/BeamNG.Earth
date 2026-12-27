@@ -94,6 +94,16 @@ def _along(net, path, s):
     return xy, mem
 
 
+def line(net, path):
+    """(xy (k, 2), s (k,)) of the path's own line: every vertex of its parts' lines and its arc length on the path, placed."""
+    at = [np.asarray(net.s[i], np.float64) if forward else (float(net.L[i]) - np.asarray(net.s[i], np.float64))[::-1]
+          for i, forward in path.parts]
+    s = np.concatenate([start + placed(np.maximum(v, 0.0)) for start, v in zip(path.start, at)])
+    xy = np.concatenate([net.lines[i] if forward else net.lines[i][::-1] for i, forward in path.parts])
+    keep = np.r_[True, np.diff(np.maximum.accumulate(s)) > 0.0]
+    return placed(xy[keep]), s[keep]
+
+
 def locate(network, path_s, i, s):
     """(path, sample index) nearest member i's arc length s (path_s: each path's samples' arc lengths)."""
     p, sp = network.path_s(i, s)

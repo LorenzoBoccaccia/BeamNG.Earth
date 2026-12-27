@@ -618,6 +618,31 @@ def test_a_foot_on_a_line_s_pass_goes_over_the_first_point_of_a_closed_line_and_
     assert foot(np.array([[0.0, 0.0], [4.0, 0.0], [40.0, -30.0], [6.0, 3.0], [0.0, 3.0]]), 0, 8.0, np.array([2.0, 2.5]))[0] == 0
 
 
+def _bend(radius, step):
+    """A road coming in from the west, turning 90 degrees left on a curve of the radius (m), a point about every step m of it."""
+    n = max(1, round(radius * np.pi / 2.0 / step))
+    a = np.radians(np.linspace(-90.0, 0.0, n + 1))
+    arc = np.stack([radius * np.cos(a), radius + radius * np.sin(a)], axis=1)
+    return np.concatenate([_line(-100, 0, 0, 0)[:-1], arc, _line(radius, radius, radius, 100 + radius)[1:]])
+
+
+def test_a_corner_is_where_the_lanes_fold_however_the_line_is_drawn_and_wherever_its_samples_are():
+    # (Popoli's SR17: 3.3 m to a side on a curve of 13 m, tied as 15 corners off samples 4 m apart and lifted 7.7 m, #1029)
+    kink = np.concatenate([_line(-100, 0, 0, 0)[:-1], _line(0, 0, 0, 100)])
+    # (a curve the lanes fit round; one they don't, no vertex of which turns more than 5 degrees or more than 30; a corner)
+    for name, line, edge in [("13 m, a point every %g m" % step, _bend(13.0, step), None) for step in (0.5, 1.0, 4.0)] \
+            + [("10 m, a point every %g m" % step, _bend(10.0, step), None) for step in (1.0, 4.0)] \
+            + [("2 m, a point every %g m" % step, _bend(2.0, step), 2.0 - 4.0) for step in (0.17, 1.0)] + [("a corner", kink, -4.0)]:
+        linenet.reset()
+        net, _sm, pr, _js = _posed([_m("bend", line, cls="residential")])
+        p = _path(net, "bend")
+        got = pr.chains[p]["corners"]
+        assert len(got) == (edge is not None), (name, got)
+        for a, b, d in got:                 # (the inside edge comes in along y = 4 and goes out along x = edge: they cross there)
+            xy, s = samples.line(net.net, net.paths[p])
+            assert d == 4.0 and abs(a - (100.0 + edge)) < 0.3 and abs(s[-1] - b - (100.0 + edge)) < 0.3, (name, got)
+
+
 def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     # (Tamar, Silistra, Vienna's Kennedybruecke: an inside wheel climbed 0.11 to 0.18 m from the one leg to the other in a metre)
     line = np.concatenate([_line(-300, 0, 0, 0)[:-1], _line(0, 0, 0, 300)])
