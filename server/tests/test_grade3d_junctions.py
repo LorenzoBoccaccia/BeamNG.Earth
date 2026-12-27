@@ -42,6 +42,13 @@ def _solve(ms, elev=_hills):
     return net, sm, pr, js, z
 
 
+def test_only_the_stretches_solved_get_a_curve():
+    # (#721: every road read was fitted with a curve of its own, which no solve read: 21 s of a 292 s build of Casagranda)
+    _net, _sm, pr, _js, _z = _solve(_bridge(0, "a") + [_m("low", _line(-400, 0, 400, 0))])
+    assert pr.chains and not any("curve" in ch or "tau" in ch or "ref" in ch for ch in pr.chains)
+    assert all("curve" in ch for ch in pr.shaped().chains)
+
+
 def _of(net, sm, key):
     return sm.of(net.at[[str(m.key) for m in net.members].index(key)][0])
 
@@ -83,7 +90,7 @@ def test_a_street_s_segment_under_a_bridge_is_in_the_bridge_s_junction_one_piece
     p = _path(net, "street")
     (j, a, b), = _stretches(js, sm, p)
     assert {j} == _holds(js, _path(net, "decka")) and -15.0 < a[0] < -5.0 and 5.0 < b[0] < 15.0
-    ch = pr.chains[p]
+    ch = pr.shaped().chains[p]
     x = np.asarray(ch["xy"])[:, 0]
     under = np.asarray(ch["s"])[ch["bridged"]]
     assert len(under) >= 3 and not ((ch["curve"].knots > under[0] + 1e-6) & (ch["curve"].knots < under[-1] - 1e-6)).any()
