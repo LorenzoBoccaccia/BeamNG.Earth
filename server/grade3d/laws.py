@@ -250,15 +250,26 @@ def stacked(network, samples):
     return out
 
 
-def yields(network, samples, grade, R):
+def _reach_m(h, g, r):
+    """m along a line in which it rises or sinks h m, eased in and out on its vertical curve r: at its grade g between the
+    two curves, or, where they meet before it is reached (h under g * g * r), on the curves alone."""
+    if g <= 0.0:
+        return np.inf
+    return h / g + g * r if h >= g * g * r else 2.0 * float(np.sqrt(h * r))
+
+
+def yields(network, samples, t, grade, R):
     """(keep, free) bool (N,) each: where a road on the ground crosses under or over a deck or a railway at two layers,
     the structure takes the clearance and the road keeps its ground (AGENTS.md 3: "a road that is neither an overpass
     nor a tunnel stays at ground level ... it is not dug under its ground, nor lifted off it, to make room for another
     structure"; AGENTS.md 5: the bridge lands where the map says, the road meeting it rises or falls back from it within
     its grade limits until it meets the ground, the earth filled or cut under it; the coordinator, #487). keep: the
     road's samples of the crossing (those stacked() frees), which keep their earthwork; free: the structure's path
-    within the reach its grade law needs to make the clearance (the clearance over its grade, eased in and out on its
-    vertical curve, along it either side), which rises or sinks at no cost, on fill or in a cut. Perth's Ellenbrook Line
+    within the reach its grade law needs to make what the clearance is short of (_reach_m), which rises or sinks at no
+    cost, on fill or in a cut. It is short of the clearance the solve holds there (problem.clearance) less what the ground
+    (t) of the two gives already: a line whose ground is clear of the other's keeps its own. Paris's Peripherique lies in a
+    cutting between its two tunnels at Porte Maillot, 7 m under the streets over them; free for the whole clearance, all
+    110 m of it stood 4 m under its carriageway for 0.2 % of its junction's cost (#980). Perth's Ellenbrook Line
     crosses the Tonkin Hwy roundabouts on two 24 m decks, on the ground on the island between, and Tonkin Hwy passes
     over them on its own decks: the ring, cheaper to move than the railway's track or the motorway's approaches, was dug
     2.9 m under them (its stacked samples cost nothing), its grade carrying the dip round the loop to its slip lane."""
@@ -283,8 +294,11 @@ def yields(network, samples, grade, R):
         sl = samples.of(pl)
         s = samples.s[sl]
         g, r = float(grade[sl.start + il]), float(R[sl.start + il])
-        reach = float(lay.need) / g + g * max(r, 0.0) if g > 0 else np.inf     # (its grade, eased in and out at its curve)
-        free[sl.start + np.flatnonzero(np.abs(s - s[il]) <= reach + STACK_M)] = True
+        upper, lower = ends if lay.upper == "a" else ends[::-1]
+        zu, zl = (float(t[samples.of(p)][i]) for p, i, _m in (upper, lower))
+        short = _problem.clearance(network, samples, lay, upper, lower) - (zu - zl)
+        if short > 0.0:
+            free[sl.start + np.flatnonzero(np.abs(s - s[il]) <= _reach_m(short, g, r) + STACK_M)] = True
     return keep, free
 
 FILL_REACH_M = 40.0        # m: how far from a deck's mapped end its approach may still be on its embankment's slope (#510)
@@ -412,7 +426,7 @@ def lay(network, samples, ground, shore=None, over=None):
     drive[slow] = np.minimum(drive[slow], corner[slow] ** 2 / (DRIVE_LIFT_G * DRIVE_G))
     landings(network, samples, grade, glim)
     # (a road on the ground crossed by a deck or a railway keeps its ground; the structure takes the clearance, #487)
-    keep, free = yields(network, samples, grade, R)
+    keep, free = yields(network, samples, t, grade, R)
     keep &= np.isin(kind[samples.member], EARTH_KINDS)
     w[keep] = wall[keep]
     w[free & ~keep] = 0.0

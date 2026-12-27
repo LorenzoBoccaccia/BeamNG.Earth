@@ -127,6 +127,45 @@ def test_under_a_deck_the_road_keeps_its_ground_and_the_deck_s_approaches_yield(
     assert np.all(w[np.abs(x) > 290.0] > 0.0)             # (far off, on its terrain)
 
 
+def _freed(give):
+    """(m of the approaches of a deck over a street free of earthwork, one side; the clearance) where the ground of the deck's road is
+    give(clearance) m over the street's."""
+    from grade3d import problem
+    net = network.build([_m("w", _line(-300, 0, -10, 0, 30)), _m("deck", _line(-10, 0, 10, 0, 3), "deck", level=1.0),
+                         _m("e", _line(10, 0, 300, 0, 30)), _m("st", _line(0, -300, 0, 300, 61))])
+    sm = samples.sample(net, layers.order(net))
+    road, st = _p(net, "w"), _p(net, "st")
+    (pa, ia, pb, ib, lay), = sm.crossings
+    up, low = ((pa, ia, lay.a), (pb, ib, lay.b)) if lay.upper == "a" else ((pb, ib, lay.b), (pa, ia, lay.a))
+    need = problem.clearance(net, sm, lay, up, low)
+    g = np.full(len(sm), 10.0)
+    g[sm.of(road)] += give(need)
+    lw = laws.lay(net, sm, g)
+    assert np.all(lw.w[sm.of(st)] > 0.0)
+    x = sm.xy[sm.of(road), 0]
+    return float(x[lw.w[sm.of(road)] == 0.0].max(initial=0.0)), need, float(lw.grade[sm.of(road)][0]), float(lw.R[sm.of(road)][0])
+
+
+def test_a_structure_s_road_is_free_for_the_clearance_its_ground_does_not_give():
+    # (#980, Porte Maillot: the Peripherique in its cutting, 7 m under the streets over its tunnels, was free of earthwork for the whole
+    # 5.85 m of their clearance, all of its open 110 m, and stood 4 m under its carriageway for 0.2 % of its junction's cost)
+    whole, need, grade, R = _freed(lambda need: 0.0)
+    assert abs(whole - (need / grade + grade * R + laws.STACK_M)) < 5.0
+    some = _freed(lambda need: need / 2.0)[0]
+    none = _freed(lambda need: need + 0.5)[0]
+    assert abs(some - (laws._reach_m(need / 2.0, grade, R) + laws.STACK_M)) < 5.0 and some < whole - 5.0
+    assert none < 10.0 + laws.STACK_M + 5.0                                   # (the deck, and where the two are stacked)
+    more = _freed(lambda need: -need / 2.0)[0]                                 # (the street's ground over the road's: more is missing)
+    assert more > whole + 5.0
+
+
+def test_the_reach_is_one_law_at_every_height():
+    g, r = 0.11, 193.0
+    h = g * g * r                                                              # (where the two curves meet at the grade)
+    assert abs(laws._reach_m(h, g, r) - laws._reach_m(h * (1.0 - 1e-9), g, r)) < 1e-6
+    assert laws._reach_m(1e-9, g, r) < 0.01 and laws._reach_m(1.0, 0.0, r) == np.inf
+
+
 def _posed(ms, elev):
     from grade3d import problem
     net, sm, lw = _lay(ms, elev)
