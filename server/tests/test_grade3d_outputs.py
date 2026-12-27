@@ -46,7 +46,7 @@ def _solved(ms, elev=lambda xy: 10.0 + xy[:, 0] * 0.01):
     sm = samples.sample(net, lay)
     g = ground.smooth(sm, ground.read(elev, sm))
     lw = laws.lay(net, sm, g)
-    sol = solve.solve(problem.pose(net, sm, lw))
+    sol = solve.solve(problem.pose(net, sm, lw).shaped())
     return net, sm, sol.z, outputs.profiles(net, sm, sol.z)
 
 
@@ -110,7 +110,7 @@ def _ceil_case():
           _m(("d", "ground", "1"), _line(-150, 100, -150, 300)),
           _rail("w1", _line(0, -300, 0, 300, 31)), _m(("g", "ground", "0"), _line(G_X, -300, G_X, 300))]
     net, sm, z, _prof = _solved(ms)
-    pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(lambda xy: 10.0 + xy[:, 0] * 0.01, sm))))
+    pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(lambda xy: 10.0 + xy[:, 0] * 0.01, sm)))).shaped()
     return ms, net, sm, z, pr
 
 
@@ -159,7 +159,7 @@ def test_a_road_on_the_ground_over_a_tube_with_its_soil_is_its_lid_not_its_roof(
           _m(("t", "ground", "1"), _line(100, 0, 500, 0)), _m(("g", "ground", "0"), _line(0, -300, 0, 300))]
     hill = lambda xy: 10.0 + 30.0 * np.exp(-(xy[:, 0] ** 2 + xy[:, 1] ** 2) / 120.0 ** 2)     # noqa: E731
     net, sm, z, _prof = _solved(ms, hill)
-    pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm))))
+    pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm)))).shaped()
     from grade3d import decks
     assert not decks.spans(net, sm, pr, z)
     assert outputs.ceilings(net, sm, pr, z) == {}
