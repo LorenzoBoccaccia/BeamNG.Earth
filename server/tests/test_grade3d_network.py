@@ -8,6 +8,11 @@ from gradeshapes import Member, TRAIN_HALF_M
 from grade3d import layers, network
 
 
+def _in(lo, hi):
+    """The area read lo .. hi, as network.build takes it."""
+    return lambda q: ((q >= lo) & (q <= hi)).all(1)
+
+
 def _line(x0, y0, x1, y1, n=6):
     return np.stack([np.linspace(x0, x1, n), np.linspace(y0, y1, n)], axis=1)
 
@@ -446,17 +451,17 @@ def test_two_ways_meeting_past_the_box_read_are_not_chained():
     # back on itself. Read with the node inside the box, they chain as before)
     ms = [_m("a", _line(0, 0, 300, 0)), _m("b", _line(300, 0, 0, 20))]
     out = (np.array([-50.0, -50.0]), np.array([200.0, 50.0]))
-    assert sorted(_paths(network.build(ms, box=out))) == [["a"], ["b"]]
+    assert sorted(_paths(network.build(ms, box=_in(*out)))) == [["a"], ["b"]]
     linenet.reset()
     inside = (np.array([-50.0, -50.0]), np.array([350.0, 50.0]))
-    assert [sorted(p) for p in _paths(network.build(ms, box=inside))] == [["a", "b"]]
+    assert [sorted(p) for p in _paths(network.build(ms, box=_in(*inside)))] == [["a", "b"]]
 
 
 def test_the_census_names_why_each_path_ends():
     ms = [_m("a", _line(0, 0, 100, 0, 11)), _m("b", _line(100, 0, 200, 0)), _m("c", _line(100, 0, 200, 80)),   # (a fork)
           _m("d", _line(50, 0, 50, -80)),                                                                    # (a T on a)
           _m("r", _line(0, 300, 100, 300), "rail"), _m("q", _line(100, 300, 200, 300))]                      # (a family change)
-    box = (np.array([-10.0, -100.0]), np.array([150.0, 400.0]))
+    box = _in(np.array([-10.0, -100.0]), np.array([150.0, 400.0]))
     net = network.build(ms, box=box)
     c = network.census(net, box)
     assert c["members"]["all"] == 6 and c["members"]["rail"] == 1 and c["paths"]["all"] == 5
@@ -504,3 +509,26 @@ def test_a_structure_is_cut_at_a_cells_edge_by_the_same_rule_with_its_own_ends_n
     assert lead > 40                                               # (the edge is within the lead of both landings)
     net = network.build(short_deck, cell_of=_east_of_zero)
     assert len(net.members) == 3 and len(net.paths) == 1
+
+
+def test_a_track_is_cut_under_its_own_bridge_however_short_from_end_to_end():
+    # (the M1 at Dundalk: the Dublin-Belfast line's bridges over its culverts, 1 to 6 m long, each with the track's own line
+    # on the ground still running under it: two members in one place, one up, one down)
+    ms = [_rail("w1", _line(0, 0, 1000, 0)), _rail("w1", _line(301, 0, 306, 0), "rail_deck"),
+          _rail("w1", _line(600.5, 0, 602, 0), "rail_deck")]
+    net = network.build(ms)
+    spans = sorted((round(float(min(m.line[0, 0], m.line[-1, 0])), 1), round(float(max(m.line[0, 0], m.line[-1, 0])), 1), m.kind)
+                   for m in net.members)
+    assert spans == [(0.0, 301.0, "rail"), (301.0, 306.0, "rail_deck"), (306.0, 600.5, "rail"), (600.5, 602.0, "rail_deck"),
+                     (602.0, 1000.0, "rail")]
+    assert len(net.paths) == 1 and abs(net.paths[0].length - 1000) < 0.1
+
+
+def test_copies_that_grow_over_each_other_are_one_line():
+    # (the M1's railway at Dundalk: two clips of the way kept apart, a third over the gap and both, a fourth past one: each
+    # kept line was added to over the other's stretch, and the track ran twice there)
+    ms = [_rail("w1", _line(0, 0, 400, 0)), _rail("w1", _line(700, 0, 1050, 0)), _rail("w1", _line(330, 0, 640, 0)),
+          _rail("w1", _line(820, 0, 560, 0))]
+    out = network.one_way(ms)
+    assert sum(abs(float(m.line[-1, 0] - m.line[0, 0])) for m in out) < 1050 + 2 * network.OVERLAP_M
+    assert min(float(m.line[:, 0].min()) for m in out) == 0.0 and max(float(m.line[:, 0].max()) for m in out) == 1050.0

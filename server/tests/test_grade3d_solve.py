@@ -1,7 +1,10 @@
 """grade3d.problem and grade3d.solve: the network's chains and couplings, the least earthwork that holds every join,
 clearance and law, the answer measured from the heights alone; with no answer, the contradiction named."""
+import os
+
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 import gradeshapes as gsh
 import linenet
@@ -27,7 +30,7 @@ def _pose(ms, elev=lambda xy: np.full(len(xy), 10.0), planner=None):
     lay = layers.order(net)
     sm = samples.sample(net, lay)
     g = ground.smooth(sm, ground.read(elev, sm))
-    lw = laws.lay(net, sm, g, None if planner is None else region.shore(planner, net, sm, g))
+    lw = laws.lay(net, sm, g, None if planner is None else region.shore(planner, net, sm, g), ground.over_tunnels(net, sm, elev, g))
     return net, sm, lw, problem.pose(net, sm, lw)
 
 
@@ -45,9 +48,16 @@ def _z(net, sm, sol, key, x=None, y=None):
     return float(z[k])
 
 
-def _held(got):
+def _held(got, sol=None):
+    """Every law and clearance held. With sol, a vertical curve may be past its limit by the first LAW_KNEE_G, which is
+    weighed against the earth it saves (#791, the user, 2026-12-23: g forces and earth moved are weighted)."""
     assert got["clear_short_max"] < 1e-5 and got["join_gap_max"] < 1e-6, got
-    assert got["grade_excess_max"] < 1e-6 and got["curve_excess_max"] < 1e-6, got
+    assert got["grade_excess_max"] < 1e-6, got
+    if sol is None:
+        assert got["curve_excess_max"] < 1e-6, got
+    else:
+        past = sol.diagnostics["past"]
+        assert all(q["law"] == "curve" and q["g"] <= solve.LAW_KNEE_G + 1e-6 for q in past), past
     assert got["drive_excess_max"] < 1e-6 and got["grade_gap_max"] < 1e-6, got
 
 
@@ -57,7 +67,7 @@ def _measured_lift(net, sm, sol, key, cls):
     i = [str(m.key) for m in net.members].index(key)
     p = net.at[i][0]
     s, z = sm.s[sm.of(p)], sol.z[sm.of(p)]
-    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), cls)[0]
+    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), dv.driven(cls))[0]
 
 
 def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it():
@@ -142,27 +152,87 @@ def _under_then_over():
             _m("hi", _line(10, 10, 10, -300, 63), "deck", level=3.0)]
 
 
+def _contradicted(ms):
+    """The problem of ms with a 5 m clearance put between two samples the map joins: two rows no height holds."""
+    _net, _sm, _lw, pr = _pose(ms)
+    k = next(j for j, c in enumerate(pr.couplings) if c[4] == "eq")
+    return problem.Problem(pr.chains, list(pr.couplings) + [tuple(pr.couplings[k][:4]) + ("ge", 5.0)],
+                           list(pr.why) + [("clear", 10 ** 6)], pr.names)
+
+
+def test_the_laws_give_way_and_no_clearance_does_where_both_cannot_hold():
+    # (#555, the user, 2026-12-23: a bridge's passing height never gives way; steepness and vertical curvature are weighted
+    # in g beside the earthwork, "so eventually a solution is found". This place had no answer before. The laws given
+    # way are named, by road, g and place)
+    _net, _sm, _lw, pr, sol, got = _run(_under_then_over())
+    assert got["clear_short_max"] < 1e-5 and got["join_gap_max"] < 1e-6, got
+    past = sol.diagnostics["past"]
+    assert past and past[0]["g"] == max(q["g"] for q in past) > 0.01, past
+    assert all(q["law"] in ("grade", "curve", "drive") and "deck" in q["road"] for q in past), past
+    assert all(abs(q["at"][0]) <= 300.0 and abs(q["at"][1]) <= 300.0 for q in past), past
+
+
+def test_a_fast_road_gives_way_less_than_a_slow_one():
+    # (#555, the user: "highway etc being naturally more resistant because a change in curvature at speed means we raise g
+    # higher": two decks of one shape and one law, each to climb 5 m in the 20 m between its two joined ends)
+    def most(v):
+        deck = _chain(np.full(3, 10.0), [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]], 100.0, 0.5, 0.0, ground=False)
+        slow = _chain(np.full(3, 10.0), [[0.0, 9.0], [10.0, 9.0], [20.0, 9.0]], 100.0, 0.5, 0.0, ground=False)
+        deck["v"], slow["v"] = np.full(3, v), np.full(3, 10.0)
+        end = _chain(np.full(2, 10.0), [[0.0, 5.0], [0.0, 105.0]], 0.0, 0.0, 1e6)
+        pr = problem.Problem([deck, slow, end], [(0, 0, 2, 0, "eq", 0.0), (0, 2, 2, 0, "eq", 0.0), (1, 0, 2, 0, "eq", 0.0),
+                                                 (1, 2, 2, 0, "eq", 0.0), (0, 1, 1, 1, "ge", 5.0)],
+                             [("join", 0), ("join", 1), ("join", 2), ("join", 3), ("clear", 0)], ["deck", "slow", "end"])
+        sol = solve.solve(pr)
+        z = sol.z
+        assert z[1] - z[4] >= 5.0 - 1e-6
+        return z[1] - z[6], z[6] - z[4]           # (what each gave of the 5 m, off the end both are joined to)
+    up, down = most(30.0)
+    assert down > up + 1.0, (up, down)
+    up, down = most(5.0)
+    assert up > down + 1.0, (up, down)
+
+
+def test_the_drive_law_gives_way_by_the_g_of_the_speed_it_is_written_at():
+    # (#555: a major road posted at 36 km/h, its drive law written at its class's 90: priced at the posted speed, a g past
+    # the law cost a fifth of it, and Casagranda's primary went to 0.35 g to save earthwork. The same place as above, both
+    # decks slow and of one vertical curve law; the first has a drive law too, looser than that curve)
+    deck = _chain(np.full(3, 10.0), [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]], 1000.0, 0.5, 0.0, ground=False)
+    slow = _chain(np.full(3, 10.0), [[0.0, 9.0], [10.0, 9.0], [20.0, 9.0]], 1000.0, 0.5, 0.0, ground=False)
+    R = 25.0 ** 2 / (laws.DRIVE_LIFT_G * laws.DRIVE_G)
+    deck["drive"] = np.full(3, R)
+    end = _chain(np.full(2, 10.0), [[0.0, 5.0], [0.0, 105.0]], 0.0, 0.0, 1e3)
+    pr = problem.Problem([deck, slow, end], [(0, 0, 2, 0, "eq", 0.0), (0, 2, 2, 0, "eq", 0.0), (1, 0, 2, 0, "eq", 0.0),
+                                             (1, 2, 2, 0, "eq", 0.0), (0, 1, 1, 1, "ge", 5.0)],
+                         [("join", 0), ("join", 1), ("join", 2), ("join", 3), ("clear", 0)], ["deck", "slow", "end"])
+    lp = solve.program(pr)
+    rows = lp.lay["laws"]
+    per = {k: {round(float(q), 6) for q, g in zip(rows["g"], rows["group"]) if g == k} for k in rows["group"]}
+    assert per["drive", 0] == {round(25.0 ** 2 / laws.DRIVE_G, 6)}
+    assert per["curve", 0] == per["curve", 1] == {round(10.0 ** 2 / laws.DRIVE_G, 6)}
+    z = solve.solve(pr).z
+    assert z[6] - z[4] > z[1] - z[6] + 1.0, z      # (the road with the drive law gives less of the 5 m)
+
+
+def test_a_block_whose_laws_can_hold_keeps_them():
+    # (#555: nothing is charged up to a limit, and past it the weight is over what any earthwork here saves)
+    for ms in (_grid_with_bridges(), _street_and_ramp("deck", 1.0, (-300.0, -4.0), cls="trunk_link")):
+        _net, _sm, _lw, _pr, sol, got = _run(ms)
+        _held(got)
+        assert sol.diagnostics["past"] == []
+
+
 def test_a_contradiction_is_named_not_eased():
     # (the solve names where, the test side's search what contradicts: no player waits for the search, #210)
-    _net, _sm, _lw, pr = _pose(_under_then_over())
+    far = [m._replace(line=m.line + np.array([5000.0, 5000.0])) for m in _grid_with_bridges()]
+    pr = _contradicted(_street_and_ramp("deck", 1.0, (-300.0, -4.0)) + far)
     with pytest.raises(solve.NotSolved) as e:
         solve.solve(pr)
     assert "the area has no answer" in str(e.value) and "\n" not in str(e.value), str(e.value)
     named = solve.conflict(pr)
-    msg = "\n".join(named)
-    assert "clearance" in msg and "mid deck" in msg and ("lo deck" in msg or "hi deck" in msg), msg
-    assert "grade" in msg or "vertical curve" in msg, msg           # (and the law that cannot reach it)
-
-
-def test_a_contradiction_is_named_by_what_lies_round_it():
-    # (the same contradiction with a city's streets and bridges 5 km off, which hold: the search reads round the
-    # conflict first, and names only what contradicts)
-    far = [m._replace(line=m.line + np.array([5000.0, 5000.0])) for m in _grid_with_bridges()]
-    _net, _sm, _lw, pr = _pose(_under_then_over() + far)
-    with pytest.raises(solve.NotSolved):
-        solve.solve(pr)
-    named = solve.conflict(pr)
-    assert named and all("mid deck" in ln or "lo deck" in ln or "hi deck" in ln for ln in named), named
+    # (only what contradicts: not the laws, which give way, nor the city round it)
+    assert len(named) == 2 and any(ln.startswith("clearance 5.00 m") for ln in named) and \
+        any(ln.startswith("join") for ln in named), named
 
 
 def _chain(t, xy, R, glim, w, ground=True):
@@ -172,25 +242,30 @@ def _chain(t, xy, R, glim, w, ground=True):
     s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
     curve = curves.Curve([0.0, float(s_[-1])]) if s_[-1] > 0 else curves.Curve([0.0, 0.0])
     t = np.asarray(t, np.float64)
-    return dict(s=s_, t=t, w=np.full(len(t), float(w)), xy=xy, R=np.full(len(t), float(R)), drive=np.zeros(len(t)),
-                ds=np.diff(s_), glim=np.full(len(t) - 1, float(glim)), lo=np.full(len(t), -np.inf),
-                tube=np.zeros(len(t), bool), ground=np.full(len(t), ground), starts=np.zeros(0), step=10.0,
-                curve=curve, tau=curves.fit(curve, s_, t))
+    return dict(s=s_, t=t, w=np.full(len(t), float(w)), xy=xy, R=np.full(len(t), float(R)), drive=np.zeros(len(t)), v=np.full(len(t), 10.0),
+                ds=np.diff(s_), glim=np.full(len(t) - 1, float(glim)), lo=np.full(len(t), -np.inf), most=np.full(len(t), np.inf),
+                tube=np.zeros(len(t), bool), ground=np.full(len(t), ground), starts=np.zeros(0), mouths=np.zeros(0), step=10.0,
+                curve=curve, **dict.fromkeys(("tau", "ref"), curves.fit(curve, s_, t)))
 
 
-def test_a_curve_law_in_a_contradiction_is_named():
+def test_a_clearance_the_laws_cannot_make_is_held_and_each_law_that_gives_way_is_named_with_how_much():
     # (a deck 20 m long, a vertical curve of 100 m: its |z''| is 0.01 at most at the breakpoints; both ends joined to a
-    # street's one sample, the middle 5 m over it needs 0.1: the contradiction is the two joins, the clearance and the
-    # curve, each named)
+    # street's one sample, the middle 5 m over it needs 0.1. The joins and the clearance are the map's: the grade and the
+    # curve give way, by what the deck's curve is past them)
+    from grade3d import curves
     deck = _chain(np.full(3, 10.0), [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]], 100.0, 0.5, 0.0, ground=False)
     street = _chain(np.full(1, 10.0), [[10.0, 5.0]], 0.0, 0.0, 1.0)
     pr = problem.Problem([deck, street], [(0, 0, 1, 0, "eq", 0.0), (0, 2, 1, 0, "eq", 0.0), (0, 1, 1, 0, "ge", 5.0)],
                          [("join", 0), ("join", 1), ("clear", 0)], ["the deck", "the street"])
-    with pytest.raises(solve.NotSolved):
-        solve.solve(pr)
-    named = solve.conflict(pr)
-    assert len(named) == 4 and any("vertical curve 100 m of [the deck]" in ln for ln in named) and \
-        any(ln.startswith("clearance 5.00 m") for ln in named) and sum(ln.startswith("join") for ln in named) == 2, named
+    sol = solve.solve(pr)
+    assert sol.z[1] - sol.z[3] >= 5.0 - 1e-6
+    assert abs(sol.z[0] - sol.z[3]) < 1e-6 and abs(sol.z[2] - sol.z[3]) < 1e-6
+    past = {q["law"]: q for q in sol.diagnostics["past"]}
+    assert set(past) == {"grade", "curve"} and all(q["road"] == "the deck" for q in past.values())
+    c = sol.c[:deck["curve"].n_control]
+    grade, bend = (np.abs(curves.basis(deck["curve"], [0.0, 20.0], d) @ c).max() for d in (1, 2))
+    assert abs(past["grade"]["g"] - (grade - 0.5)) < 1e-3
+    assert abs(past["curve"]["g"] - (bend - 1.0 / 100.0) * 10.0 ** 2 / 9.81) < 1e-2
 
 
 def test_a_short_stricter_grade_stretch_is_held_at_its_midpoint_not_across_its_coefficient_s_span():
@@ -206,7 +281,7 @@ def test_a_short_stricter_grade_stretch_is_held_at_its_midpoint_not_across_its_c
     ramp = _chain(np.full(len(s), 10.0), xy, 0.0, 0.18, 0.0, ground=False)
     ramp["curve"] = curve
     ramp["glim"] = np.where(np.arange(len(s) - 1) < 1, 0.05, 0.18)      # (the first 4 m segment a 5 % landing)
-    ramp["tau"] = curves.fit(curve, s, np.full(len(s), 10.0))
+    ramp["tau"] = ramp["ref"] = curves.fit(curve, s, np.full(len(s), 10.0))
     low = _chain(np.full(1, 10.0), [[0.0, 20.0]], 0.0, 0.0, 1e6)
     high = _chain(np.full(1, 22.0), [[120.0, 20.0]], 0.0, 0.0, 1e6)
     pr = problem.Problem([low, ramp, high],
@@ -221,6 +296,23 @@ def test_a_short_stricter_grade_stretch_is_held_at_its_midpoint_not_across_its_c
     g = curves.basis(curve, mid, 1) @ sol.c[1:1 + curve.n_control]
     assert abs(float(g[0])) <= 0.05 + 1e-6
     assert abs(float(sol.z[1:1 + len(s)][-1]) - 22.0) < 1e-4
+
+
+def test_a_road_on_its_terrain_is_past_its_class_s_grade_the_way_the_ground_goes_alone():
+    # (Vienna, Kennedybruecke's busway: tau rang where its pieces are short, 38 % at a place whose ground is flat, and the
+    # limit read off it let the road climb at 19 % there. Here the ground is flat, then falls at 20 %; its class has 10 %)
+    from grade3d import curves
+    s = np.arange(0.0, 121.0, 4.0)
+    road = _chain(10.0 - 0.2 * np.maximum(s - 60.0, 0.0), np.stack([s, np.zeros_like(s)], axis=1), 0.0, 0.10, 1.0)
+    road["curve"] = curve = curves.Curve([0.0, 40.0, 80.0, 120.0])
+    road["land"] = np.ones(len(s), bool)
+    ringing = curves.fit(curve, s, road["t"]) + np.where(np.arange(curve.n_control) == 1, 6.0, 0.0)
+    road["tau"] = road["ref"] = ringing
+    rows = solve.program(problem.Problem([road], [], [], ["the road"])).lay["laws"]
+    on = np.array([law == "grade" for law, _p in rows["group"]])
+    assert rows["lim"][on].max() > 0.3                                   # (what tau alone would allow)
+    assert np.allclose(rows["hi"][on], 0.10)                             # (it climbs nowhere: its class's)
+    assert np.isclose(rows["lo"][on].min(), -0.20) and (rows["lo"][on] <= -0.10 + 1e-12).all()
 
 
 def test_a_problem_with_an_answer_has_no_conflict():
@@ -245,10 +337,10 @@ def test_problem_holds_joins_equal_and_clearances_over():
     ms = [_m("a", _line(0, 0, 200, 0)), _m("x", _line(100, -100, 100, 100), "deck", level=1.0),
           _m("t", _line(200, 0, 200, 80)), _m("u", _line(200, 0, 300, -50))]
     _net, _sm, _lw, pr = _pose(ms)
-    # (the two streets leaving the node at (200, 0) side by side are one pavement there, #690)
-    assert {w for w, _k in pr.why} == {"join", "clear", "ground"}
+    # (the two streets leaving the node at (200, 0) side by side are one pavement there, #690: each on the other's surface)
+    assert {w for w, _k in pr.why} == {"join", "clear", "on"}
     for c, (what, _k) in zip(pr.couplings, pr.why):
-        assert c[4] in {"join": ("eq", "grade"), "clear": ("ge",), "ground": ("lean",)}[what]
+        assert c[4] in {"join": ("eq", "grade"), "clear": ("ge",), "on": ("on",)}[what]
     clear = [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "clear"]
     assert len(clear) >= 3 and len({c[3] for c in clear}) >= 3     # (the lower held along the deck's width)
 
@@ -361,8 +453,140 @@ def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     (p,) = [p for p, path in enumerate(net.paths) if str(net.members[path.parts[0][0]].key) == "tube"]
     need = max(lay.need for *_x, lay in sm.volumes if lay.upper is not None)
-    assert np.allclose(sol.z[sm.of(p)], 10.0, atol=1e-3)                       # (at its ground: flat 10 m)
+    assert np.allclose(sol.z[sm.of(p)], 10.0, atol=solve.PORTAL_HOLD_M + 1e-6)                       # (at its ground: flat 10 m)
     assert _z(net, sm, sol, "deck", x=0.0) - need >= 10.0 - 1e-3                  # (the deck clears it)
+
+
+def _under_a_track(ground, planner=None):
+    """(net, sm, sol, the clearance's need): a road in a 16 m tunnel under a track at ground level, flat ground with no
+    cutting in it."""
+    ms = [_m("rail", _line(0, -900, 0, 900, 181), "rail", cls="standard_gauge"),
+          _m("tube", _line(-8, 0, 8, 0, 5), "tunnel", level=-1.0),
+          _m("w", _line(-400, 0, -8, 0, 41)), _m("e", _line(8, 0, 400, 0, 41))]
+    net, sm, _lw, pr, sol, _got = _run(ms, lambda xy: np.full(len(xy), ground), planner)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    need = max(float(c[5]) for c in pr.couplings if c[4] == "ge")
+    assert _z(net, sm, sol, "rail", y=0.0) - _z(net, sm, sol, "tube", x=0.0) >= need - 1e-3
+    return net, sm, sol, need
+
+
+def test_a_tunnel_under_a_track_goes_down_for_it_and_the_track_stays_at_its_ground():
+    # (Popoli's SR17: the heightmap has no cutting, and the railway stood 6 m up over the entrances kept at it)
+    net, sm, sol, need = _under_a_track(10.0)
+    assert abs(_z(net, sm, sol, "rail", y=0.0) - 10.0) < 0.1
+    assert _z(net, sm, sol, "tube", x=0.0) < 10.0 - need + 0.2
+
+
+def test_a_track_over_a_tunnel_takes_only_what_its_approaches_cannot_reach():
+    # (by the sea the approaches go down to their floor, the track rises for the rest)
+    import grading
+    import seatiles
+    floor = seatiles.SEA_E + grading.UNDER_SEA_M
+    net, sm, sol, need = _under_a_track(3.0, _water_east_of(20.0))
+    mouth, rail = _z(net, sm, sol, "e", x=8.0), _z(net, sm, sol, "rail", y=0.0)
+    assert floor - 1e-6 <= mouth < floor + 0.2, mouth
+    assert 3.0 + 0.5 < rail < 3.0 + need - 1.0, rail
+
+
+def _alone_in_a_tunnel(elev, under=True, length=60.0):
+    """(net, sm, sol): a road in a tunnel, nothing over it, its approaches 400 m long."""
+    h = length / 2.0
+    ms = [_m("tube", _line(-h, 0, h, 0, 13), "tunnel", level=-1.0)._replace(under=under),
+          _m("w", _line(-400 - h, 0, -h, 0, 41)), _m("e", _line(h, 0, 400 + h, 0, 41))]
+    net, sm, _lw, _pr, sol, _got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    return net, sm, sol
+
+
+NEED = gsh.HEADROOM_M + gsh.HEADROOM_MARGIN_M + gsh.COVER_M
+
+
+def test_a_tunnel_on_flat_ground_goes_down_with_its_entrances_until_its_roof_is_under_it():
+    # (the user, 2026-12-24: "the road is marked as tunnel so has to be under the ground level")
+    net, sm, sol = _alone_in_a_tunnel(lambda xy: np.full(len(xy), 10.0))
+    for x in (-30.0, 0.0, 30.0):
+        assert _z(net, sm, sol, "tube", x=x) < 10.0 - NEED + 0.2
+    assert abs(_z(net, sm, sol, "w", x=-400.0) - 10.0) < 0.1          # (the approach is back on its ground)
+
+
+def test_a_passage_through_a_building_stays_on_the_ground():
+    # (OSM's tunnel=building_passage: a tunnel to Overture, at no layer under 0)
+    net, sm, sol = _alone_in_a_tunnel(lambda xy: np.full(len(xy), 10.0), under=False)
+    assert abs(_z(net, sm, sol, "tube", x=0.0) - 10.0) < 0.05
+
+
+def test_a_tunnel_into_a_hill_or_in_a_cutting_the_heightmap_shows_keeps_its_entrances():
+    # (a hill over it, 1 in 2 from its mouths; a hillside on one side alone, a snow shed's; and its own cutting 6 m deep,
+    # the heightmap read with the lid off)
+    for elev in (lambda xy: 10.0 + np.clip((30.0 - np.abs(xy[:, 0])) * 0.5, 0.0, 12.0),
+                 lambda xy: 10.0 + np.clip((xy[:, 1] - 6.0) * 0.8, 0.0, 30.0),
+                 lambda xy: np.where(np.abs(xy[:, 1]) < 9.0, 10.0, 16.0)):
+        net, sm, sol = _alone_in_a_tunnel(elev)
+        assert np.allclose(sol.z, _alone_in_a_tunnel(elev, under=False)[2].z, atol=0.02)
+
+
+def _viaduct(ms, elev):
+    """(net, sm, pr, sol, got) of a solved network whose laws and joins hold."""
+    net, sm, _lw, pr, sol, got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    return net, sm, pr, sol, got
+
+
+def test_the_hill_over_a_tunnel_is_no_ground_of_the_road_before_its_mouth():
+    # (Vienna's A23: its ground 3 m up before the mouth, and the entrance and the road with it)
+    net = network.build([_m("w", _line(-300, 0, 0, 0, 31)), _m("t", _line(0, 0, 200, 0, 21), "tunnel", level=-1.0), _m("e", _line(200, 0, 500, 0, 31))])
+    sm = samples.sample(net, layers.order(net))
+    raw = np.where((sm.xy[:, 0] > 0.0) & (sm.xy[:, 0] < 200.0), 30.0, 10.0)
+    inside = np.array([m.kind == "tunnel" for m in net.members], bool)[sm.member]
+    g = ground.smooth(sm, raw, inside)
+    assert np.allclose(g[~inside], 10.0, atol=1e-6)
+    assert g[inside].max() > 29.0, "the hill is the tunnel's own ground"
+    assert ground.smooth(sm, raw)[~inside].max() > 11.0, "it does reach the road where the two are smoothed as one"
+    # (nor is the hillside the heightmap reads just before the mouth; an approach going down to it keeps its own ground)
+    x = sm.xy[:, 0]
+    face = np.where((x > -10.0) & (x <= 0.0), 14.0, raw)
+    assert np.allclose(ground.smooth(sm, face, inside)[~inside], 10.0, atol=1e-6)
+    down = np.where(x <= 0.0, 10.0 - 0.05 * np.clip(x + 100.0, 0.0, None), raw)
+    assert ground.smooth(sm, down, inside)[(x > -9.0) & (x <= 0.0) & ~inside].max() < 5.8
+
+
+def test_a_viaduct_with_one_ramp_to_the_ground_does_not_float():
+    # (#941, Nanpu Bridge: one ramp down to a road took the millionth that holds a structure's height off the whole
+    # viaduct, and its decks stood 109 m over the ground. The approach climbs 6 % to its landing: the terrain's curve,
+    # going on at that slope past the last ground, is 36 m up at the deck's far end)
+    ground_at = lambda xy: 10.0 + 0.06 * np.clip(xy[:, 0] + 300.0, 0.0, 300.0)
+    ms = [_m("w", _line(-600, 0, 0, 0, 61)), _m("deck", _line(0, 0, 600, 0, 61), "deck", level=1.0)]
+    net, sm, _pr, sol, _got = _viaduct(ms, ground_at)
+    assert _z(net, sm, sol, "deck", x=600.0) < 28.0 + 3.0       # (level past its one landing, at 28 m, once eased)
+
+
+def test_a_deck_between_two_landings_over_low_ground_follows_their_line():
+    # (#941: over a valley 40 m deep, landings at 10 and 22 m: the deck's height is the line between them)
+    ground_at = lambda xy: np.where(np.abs(xy[:, 0]) < 295.0, -30.0, 16.0 + 6.0 * np.sign(xy[:, 0]))
+    ms = [_m("w", _line(-700, 0, -300, 0, 41)), _m("deck", _line(-300, 0, 300, 0, 61), "deck", level=1.0),
+          _m("e", _line(300, 0, 700, 0, 41))]
+    net, sm, _pr, sol, _got = _viaduct(ms, ground_at)
+    for x in (-150.0, 0.0, 150.0):
+        assert abs(_z(net, sm, sol, "deck", x=x) - (16.0 + 6.0 * x / 300.0)) < 1.0, x
+    # (and back on it past the street it rises over: it stood 4.6 m over its line 250 m on)
+    ms = ms + [_m("street", _line(-150, -300, -150, 300, 61))]
+    net, sm, _pr, sol, _got = _viaduct(ms, lambda xy: np.full(len(xy), 10.0))
+    assert _z(net, sm, sol, "deck", x=100.0) < 11.0
+
+
+def test_a_ground_approach_between_two_decks_stays_at_its_terrain():
+    # (#941, AGENTS.md 3: the road between two decks over streets may rise at no cost to clear them (laws.yields), but
+    # its height is measured from its terrain, not from the line between the decks' landings: here a dip 3 m deep)
+    dip = lambda xy: 10.0 - 3.0 * np.clip((200.0 - np.abs(xy[:, 0])) / 100.0, 0.0, 1.0)
+    ms = [_m("w", _line(-900, 0, -420, 0, 49)), _m("d1", _line(-420, 0, -380, 0, 5), "deck", level=1.0),
+          _m("mid", _line(-380, 0, 380, 0, 77)), _m("d2", _line(380, 0, 420, 0, 5), "deck", level=1.0),
+          _m("e", _line(420, 0, 900, 0, 49)),
+          _m("s1", _line(-400, -300, -400, 300, 61)), _m("s2", _line(400, -300, 400, 300, 61))]
+    net, sm, pr, sol, _got = _viaduct(ms, dip)
+    (ch,) = [c for c, path in zip(pr.chains, net.paths) if any(str(net.members[q[0]].key) == "mid" for q in path.parts)]
+    assert (np.asarray(ch["w"])[ch["ground"]] == 0).any()       # (a stretch of it does cost nothing)
+    assert abs(_z(net, sm, sol, "mid", x=0.0) - 7.0) < 0.3
 
 
 def _street_and_ramp(kind, level, start, cls="service"):
@@ -414,7 +638,7 @@ def test_a_tunnel_long_under_the_street_it_joins_is_under_it_from_where_its_own_
         elif x < need / g - 8.0:
             assert lay.upper is None and lay.why in ("merge", "joined"), (x, lay.why)
     assert _z(net, sm, sol, "street", x=-150.0) - _z(net, sm, sol, "ramp", x=-150.0) >= need - 1e-5
-    _held(got)
+    _held(got, sol)
 
 
 def test_a_link_deck_leaving_the_street_it_runs_along_climbs_onto_its_grade_on_its_drive_curve():
@@ -440,11 +664,23 @@ def test_a_link_deck_leaving_the_street_it_runs_along_climbs_onto_its_grade_on_i
     _held(got)
 
 
+def _one_surface(net, sm, sol, a, b, d, xs):
+    """The cross slope between the lines of the roads a and b, d m apart along x, at each of xs: within the camber limit, and
+    changing along them no faster than surfaces eases it."""
+    import grading
+    from grade3d import surfaces
+    e = np.array([_z(net, sm, sol, b, x=x) - _z(net, sm, sol, a, x=x) for x in xs]) / d
+    assert np.abs(e).max() <= grading.BANK_E_MAX + 1e-6, e
+    assert np.abs(np.diff(e) / np.diff(xs)).max() <= max(surfaces.EASE_GRADE) + 1e-6, e
+    return e
+
+
 def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
     # (no clearance between them: one pavement, #690)
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
-    _net, sm, _lw, pr = _pose(ms)
-    assert sm.volumes == [] and pr.couplings and {c[4] for c in pr.couplings} == {"lean"}
+    net, sm, _lw, pr, sol, _got = _run(ms)
+    assert sm.volumes == [] and pr.couplings and {c[4] for c in pr.couplings} == {"on"}
+    _one_surface(net, sm, sol, "a", "b", 4.0, np.linspace(-190.0, 190.0, 20))
 
 
 def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_and_two_apart_are_not():
@@ -454,11 +690,12 @@ def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_and
         return 10.0 + 0.15 * (np.asarray(xy)[:, 1] - 0.0)
     ms = [_m("a", _line(-100, 0, 100, 0, 41)), _m("b", _line(-100, 6, 100, 6, 41))]
     net, sm, _lw, pr, sol, got = _run(ms, tilted)
-    assert got["lean_excess_max"] < 1e-6 and {c[4] for c in pr.couplings} == {"lean"}
-    # (one surface within the banking limit, the coordinator's ruling on #690: no step between the two, a cross-slope of at
-    # most grading.BANK_E_MAX, not one height; the 15 % ground between them is not driveable)
+    assert got["lean_excess_max"] < 1e-6 and {c[4] for c in pr.couplings} == {"on"}
+    # (one surface within the banking limit, the coordinator's ruling on #690: no step between the two, one cross slope of
+    # grading.BANK_E_MAX, not one height; the 15 % ground between them is not driveable)
     import grading
-    assert abs(_z(net, sm, sol, "a", x=0.0) - _z(net, sm, sol, "b", x=0.0)) <= 0.05 + grading.BANK_E_MAX * 6.0 + 1e-6
+    e = _one_surface(net, sm, sol, "a", "b", 6.0, np.linspace(-90.0, 90.0, 19))
+    assert np.allclose(e, grading.BANK_E_MAX, atol=1e-6)
     ms = [_m("a", _line(-100, 0, 100, 0, 41)), _m("b", _line(-100, 60, 100, 60, 41))]
     net, sm, _lw, pr, sol, got = _run(ms, tilted)
     assert pr.couplings == []
@@ -545,7 +782,7 @@ def _sea_crossing(ground, planner=None):
 def _street_keeps_its_ground(ms, net, sm, sol, got, ground):
     """The street under _sea_crossing's deck on its ground (to the fit's tolerance), the deck over it by its need."""
     from grade3d import curves
-    _held(got)
+    _held(got, sol)
     assert got["under_short_max"] < 1e-6, got
     street = _z(net, sm, sol, "street", y=0.0)
     assert street >= ground - curves.FIT_TOL_M - 1e-6, street
@@ -676,7 +913,7 @@ def test_a_road_on_ground_under_its_floor_is_not_lowered_and_a_polder_s_dips():
     # (a bank under the floor, over a polder's: the road keeps its ground, it is not lowered)
     bank = (grading.UNDER_POLDER_M + floor) / 2
     ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(bank)
-    _held(got)
+    _held(got, sol)
     assert _z(net, sm, sol, "street", y=0.0) >= bank - 1e-6
     assert np.allclose(lw.lo[sm.of(net.at[3][0])], bank)
     # (a polder behind its dikes: no floor, the street keeps its ground under the deck as anywhere inland)
@@ -727,7 +964,8 @@ def test_an_order_of_solves_holds_the_first_s_least_whatever_the_second_costs():
     lp = solve.LP(np.array([0.0, 1.0]), sp.csr_matrix(np.array([[1.0, 1.0]])), np.array([1.0]), np.array([np.inf]),
                   np.zeros(2), np.full(2, np.inf), [None])
     assert solve.highs(lp).x[1] < 1e-9                  # (one cost: the earthwork's least moves the entrance by 1 m)
-    lp.first, lp.hold = np.array([1.0, 0.0]), solve.PORTAL_HOLD_M
+    lp.first = np.array([1.0, 0.0])
+    lp.held = [(lp.first, solve.PORTAL_HOLD_M)]
     res = solve.highs(lp)
     assert res.status == "Optimal" and res.first_s is not None
     assert res.x[0] <= solve.PORTAL_HOLD_M + 1e-9 and abs(res.x[0] + res.x[1] - 1.0) < 1e-9
@@ -771,8 +1009,8 @@ def test_the_map_s_joins_are_posed_as_a_forest_one_height_per_joined_set():
 def test_a_contradiction_is_named_from_the_solver_s_own_certificate():
     # (#709: a block with no answer is named by the rows of HiGHS's infeasibility certificate, its dual ray, in the one
     # solve: Vienna's block (0, 6) with a 2 m clearance put between two samples the map joins, 62k rows, was named in
-    # 9.6 s; its elastic program under IPM took 258 s. Here: _under_then_over's two clearances that cannot both hold)
-    _net, _sm, _lw, pr = _pose(_under_then_over())
+    # 9.6 s; its elastic program under IPM took 258 s. Here: the same, _contradicted)
+    pr = _contradicted(_street_and_ramp("deck", 1.0, (-300.0, -4.0)))
     lp = solve.program(pr)
     res = solve.highs(lp)
     assert res.status == "Infeasible" and res.ray is not None, res.status
@@ -858,17 +1096,48 @@ def test_the_two_paths_of_a_road_cut_at_a_cells_edge_meet_at_one_height_and_one_
     assert got["join_gap_max"] < 1e-6 and got["grade_gap_max"] < 1e-6
 
 
-def test_two_roads_no_move_can_give_a_wall_s_room_stand_at_one_level():
-    # (#764: two short roads 5 m apart whose ends meet nothing, the one on ground 4 m over the other's: no taper reaches a
-    # wall's room, so the room's law (plan.laws, before the heights) holds them within grading.WALL_CUT_M of each other,
-    # the earth between them a slope, where each on its own would follow its ground)
-    import grading
-    from grade3d import plan
-    ms = [_m("high", _line(-12, 0, 12, 0, 13), kmh=90.0), _m("low", _line(-12, 5, 12, 5, 13), kmh=90.0)]
-    net, sm, _lw, pr = _pose(ms, lambda xy: np.where(np.asarray(xy)[:, 1] < 2.5, 14.0, 10.0))
-    assert plan.laws(net, sm, pr) > 0
+def test_no_wall_s_room_holds_two_roads_side_by_side_at_one_level():
+    # (#953, the user: "the only wall we need is when quad from the tree would create these ugly triangles ... we don't
+    # shuffle and we don't juggle roads": 1 m between their pavements and 4 m in height, each follows its own ground)
+    ms = [_m("high", _line(-12, 0, 12, 0, 13), kmh=90.0), _m("low", _line(-12, 9, 12, 9, 13), kmh=90.0)]
+    net, sm, _lw, pr = _pose(ms, lambda xy: np.where(np.asarray(xy)[:, 1] < 4.5, 14.0, 10.0))
     sol = solve.solve(pr)
-    got = solve.measure(pr, sol)
-    _held(got)
-    assert got["room_excess_max"] < 1e-6, got
-    assert abs(_z(net, sm, sol, "high", x=0.0) - _z(net, sm, sol, "low", x=0.0)) <= grading.WALL_CUT_M + 1e-6
+    _held(solve.measure(pr, sol))
+    assert abs(_z(net, sm, sol, "high", x=0.0) - _z(net, sm, sol, "low", x=0.0) - 4.0) < 0.05
+
+
+def test_a_tie_no_map_makes_gives_way_to_a_clearance_the_map_makes():
+    # (#555, Yan'an Road: a ramp leaves the primary at their join, 160 m on the ground beside it, then a deck across it.
+    # A pavement tie holds the ramp within 2 m of the primary up to where the deck starts, 10 m from the clearance over it)
+    prim = _m("prim", _line(-200, 0, 400, 0, 121))
+    ramp = _m("ramp", np.array([[-160.0, 0.0], [-150.0, 6.0], [-140.0, 12.0]] + [[float(x), 12.0] for x in range(-135, 1, 5)]))
+    deck = _m("deck", np.array([[0.0, 12.0], [10.0, 0.0], [60.0, -60.0], [160.0, -180.0]]), "deck", level=1.0)
+    net = network.build([prim, ramp, deck])
+    sm = samples.sample(net, layers.order(net))
+    pr = problem.pose(net, sm, laws.lay(net, sm, np.full(len(sm), 10.0)))
+    assert any(w[0] == "clear" for w in pr.why), pr.summary()
+    p, q = (next(k for k, n in enumerate(pr.names) if key in n) for key in ("ramp", "prim"))
+    xp, xq = np.asarray(pr.chains[p]["xy"]), np.asarray(pr.chains[q]["xy"])
+    for i in np.flatnonzero((xp[:, 0] > -140.0) & (xp[:, 0] <= 0.0) & (xp[:, 1] > 0.0)).tolist():
+        pr.couplings.append((p, i, q, int(np.hypot(*(xq - xp[i]).T).argmin()), "lean", 2.0, 0.0))
+        pr.why.append(("ground", 0))
+    sol = solve.solve(pr)
+    got, parted = solve.measure(pr, sol), sol.diagnostics["parted"]
+    assert got["clear_short_max"] < 0.05 and got["join_gap_max"] < 1e-6, got
+    assert len(parted) == 1 and parted[0]["tie"] == "pavement" and abs(parted[0]["total"] - parted[0]["m"] - 2.0) < 1e-3, parted
+    assert parted[0]["m"] > 1.0 and abs(parted[0]["at"][0]) < 10.0, parted      # (the most where the deck starts)
+    assert abs(got["lean_excess_max"] - parted[0]["m"]) < 1e-2, (got, parted)
+    # (nothing asks the two apart without the clearance: the tie holds)
+    keep = [k for k, w in enumerate(pr.why) if w[0] != "clear"]
+    pr.couplings, pr.why = [pr.couplings[k] for k in keep], [pr.why[k] for k in keep]
+    sol = solve.solve(pr)
+    assert not sol.diagnostics["parted"] and solve.measure(pr, sol)["lean_excess_max"] < 1e-6
+
+
+def test_a_program_whose_costs_differ_by_eight_orders_is_solved():
+    # (three streets at Bologna's 929, #791: feasible, and HiGHS's simplex stopped on it, "Not Set", with its costs up to 1e5)
+    d = np.load(os.path.join(os.path.dirname(__file__), "fixtures", "highs_bologna_929.npz"))
+    lp = solve.LP(d["cost"], sp.csr_matrix((d["data"], d["indices"], d["indptr"]), shape=tuple(d["shape"])), d["lo"], d["hi"],
+                  d["col_lo"], d["col_hi"], [])
+    lp.first, lp.held = d["first"], [(d["held"], float(d["slack"]))]
+    assert solve.highs(lp).status == "Optimal"

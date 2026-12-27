@@ -24,6 +24,17 @@ ROAD_KINDS = ("ground", "deck", "tunnel")
 RAIL_KINDS = ("rail", "rail_deck")
 
 
+PLACE_M = 2.0 ** -20        # m: what a place is given to (placed)
+
+
+def placed(x):
+    """Each arc length or coordinate x (m) to PLACE_M. The differences of such places are exact, so a stretch of road has the
+    same samples, to the last bit, however much of the map its path goes on over. Measured from the path's start in
+    round-off, a breakpoint half way between two samples an even step apart fell on the one or the other with how much of the
+    map was read: Perth's railway 779a461b, solved before or with its neighbour cell, 17 mm apart."""
+    return np.round(np.asarray(x, np.float64) / PLACE_M) * PLACE_M
+
+
 def family(kind):
     """"road" or "rail": what a member may be chained with."""
     return "rail" if kind in RAIL_KINDS else "road"
@@ -32,7 +43,7 @@ def family(kind):
 @dataclass
 class Path:
     """A chain of members end to end. parts: [(member, forward)] in order (forward: the member's own direction along
-    the path); start: the path's arc length where each part begins; length: the whole's (m); closed: the last part goes on
+    the path); start: the path's arc length where each part begins; length: the whole's (m), both placed; closed: the last part goes on
     into the first (a ring of roads with no other road on it: one road with no ends, its curve closing on itself)."""
     parts: list
     start: np.ndarray
@@ -60,12 +71,12 @@ class Network:
     cities: dict = None
 
     def path_s(self, i, s):
-        """(path, arc length along it) of member i's arc length s."""
+        """(path, arc length along it, placed) of member i's arc length s."""
         p, k = self.at[i]
         path = self.paths[p]
         _i, forward = path.parts[k]
         L = float(self.net.L[i])
-        return p, float(path.start[k] + (s if forward else L - s))
+        return p, float(path.start[k] + placed(s if forward else L - s))
 
 
 def area(planner, lo, hi):
@@ -103,6 +114,7 @@ def solved(members):
 
 
 OVERLAP_M = _gsh.JOIN_M     # m: a point this close to another copy of its way's line is on it
+END_TOL_M = 0.05            # m: a point this near a structure's end is at it
 DENSE_M = 2.0               # m: a copy's line is read every this many metres (a long straight segment has no points inside)
 
 
@@ -179,8 +191,26 @@ def _runs(cov):
 
 
 def _fuse(ms):
-    """One kind's copies of one way: the longest kept, each other copy's stretch along a kept one dropped, what goes on
-    past a kept one's end added to it, what is left a piece of its own."""
+    """One kind's copies of one way, each place of it once: _fused until no two of the lines left run along each other (two
+    kept lines, each added to at its end, may come to lie over one stretch: the M1's railway at Dundalk, 1.2 km of it twice)."""
+    size = np.inf
+    kept = [(np.asarray(m.line, np.float64), m) for m in ms]
+    while len(kept) > 1:
+        kept = _fused([m._replace(line=line) for line, m in kept])
+        now = sum(float(np.hypot(*np.diff(line, axis=0).T).sum()) for line, _m in kept)
+        if now > size - END_TOL_M:
+            break
+        size = now
+    out = []
+    for n, (line, m) in enumerate(kept):
+        key = m.key if n == 0 else (m.key if isinstance(m.key, tuple) else (m.key,)) + ("copy", n)
+        out.append(m._replace(key=key, line=line) if len(kept) > 1 or len(line) != len(m.line) else m)
+    return out
+
+
+def _fused(ms):
+    """[[line, template member]]: of the copies ms the longest kept, each other copy's stretch along a kept one dropped, what
+    goes on past a kept one's end added to it, what is left a piece of its own."""
     kept = []                   # ([line], template member)
     # (each piece of work with the kept lines it was cut from: a copy that leaves a kept line and comes back to it
     # mid-line leaves a stretch touching it at both ends, read against the others only. Read against its own again it
@@ -227,11 +257,7 @@ def _fuse(ms):
             break
         if not placed:
             kept.append([line, m])
-    out = []
-    for n, (line, m) in enumerate(kept):
-        key = m.key if n == 0 else (m.key if isinstance(m.key, tuple) else (m.key,)) + ("copy", n)
-        out.append(m._replace(key=key, line=line) if len(kept) > 1 or len(line) != len(m.line) else m)
-    return out
+    return kept
 
 
 def _tangents(line):
@@ -246,27 +272,32 @@ def _tangents(line):
 
 
 def _cut(base, structures):
-    """base (a road on the ground, a track) without its stretches along its own way's structures: [pieces], each with
-    the map nodes on its own stretch. Along a structure is along its middle and its way (within THROUGH_COS of its
-    direction): a road that only meets the structure's end (its approach) keeps all of its line, its end where the
-    structure's is (the structure's vertices within OVERLAP_M of its own ends are not read), and a road its own deck
-    crosses over keeps its stretch under it (Pregerson's HOV connector, its level-2 deck over its own ground part: 4 m of
-    the ground cut out under it, the deck no longer crossing what was left, #142)."""
+    """base (a road on the ground, a track) without its stretches along its own way's structures, each from one of the
+    structure's ends to the other, however short it is: [pieces], each with the map nodes on its own stretch. Along a
+    structure is beside it (within OVERLAP_M), between its ends and its way (within THROUGH_COS of its direction): a road
+    that only meets the structure's end (its approach) keeps all of its line, and a road its own deck crosses over keeps its
+    stretch under it (Pregerson's HOV connector, its level-2 deck over its own ground part: 4 m of the ground cut out under
+    it, the deck no longer crossing what was left, #142)."""
     line = _dense(base.line)
+    decks = [(sl, _gsh.arclen(sl), _tangents(sl)) for sl in (_dense(s.line) for s in structures) if len(sl) >= 2]
+    # (base has a point where each structure ends beside it)
+    L, at = _gsh.arclen(line), []
+    for sl, _S, _t in decks:
+        for end in (sl[0], sl[-1]) if len(line) > 1 else ():
+            s, d = _gsh.proj(line, L, end)[:2]
+            if d <= OVERLAP_M and np.abs(L - s).min() > END_TOL_M:
+                at.append(float(s))
+    if at:
+        s = np.unique(np.r_[L, at])
+        line = np.c_[np.interp(s, L, line[:, 0]), np.interp(s, L, line[:, 1])]
     tb = _tangents(line)
     cov = np.zeros(len(line), bool)
-    for s in structures:
-        sl = _dense(s.line)
-        ts = _tangents(sl)
-        if len(sl) >= 2:
-            far = (np.hypot(*(sl - sl[0]).T) > OVERLAP_M) & (np.hypot(*(sl - sl[-1]).T) > OVERLAP_M)
-            sl, ts = sl[far], ts[far]
-        if not len(sl):
-            continue
-        near = np.flatnonzero(near_line(line, sl))
-        for k in near.tolist():
-            n = int(np.argmin(np.hypot(*(sl - line[k]).T)))
-            if abs(float(tb[k] @ ts[n])) >= THROUGH_COS:
+    for sl, S, ts in decks:
+        for k in np.flatnonzero(near_line(line, sl)).tolist():
+            s, _d = _gsh.proj(sl, S, line[k])[:2]
+            n = int(np.argmin(np.abs(S - s)))
+            out = (sl[0] - line[k]) @ ts[0] if s <= 0.0 else (line[k] - sl[-1]) @ ts[-1] if s >= S[-1] else 0.0
+            if out <= END_TOL_M and abs(float(tb[k] @ ts[n])) >= THROUGH_COS:
                 cov[k] = True
     # (a stretch along a structure has a length: one point alone by it, its neighbours either side clear of it, is
     # where the road passes it, and nothing is cut there. Issy's car park, #199: its 9 m entrance off Rue Aristide
@@ -320,12 +351,34 @@ def one_way(members):
 
 def relations(net):
     """[(i, j, kind, s on i, s on j, q)] of every member with every other it joins or crosses, each pair's contact once
-    (i < j), in member order."""
+    (i < j), in member order. Two ends within JOIN_M of each other with a member of their family from the one to the other
+    are joined through it, not to each other (a track either side of its own 1.5 m bridge)."""
     out = []
     for i in range(len(net.m)):
         for j, kind, si, sj, q in _gsh._relations(net, i, i):
             out.append((i, j, kind, float(si), float(sj), q))
-    return out
+    short = {k: (set(), set()) for k in range(len(net.m)) if 0.0 < float(net.L[k]) <= _gsh.JOIN_M}
+    if not short:
+        return out
+
+    def ends(x):
+        """The two ends (chain's) that x is the contact of, None where it is no two ends' of one family."""
+        i, j, _kind, si, sj, _q = x
+        ei, ej = _end(net, i, si), _end(net, j, sj)
+        return None if ei is None or ej is None or family(net.m[i].kind) != family(net.m[j].kind) else (2 * i + ei, 2 * j + ej)
+
+    def apart(a, b):
+        """m between ends a and b."""
+        return float(np.hypot(*(np.asarray(net.lines[a // 2][-(a % 2)][:2]) - np.asarray(net.lines[b // 2][-(b % 2)][:2]))))
+    met = [ends(x) for x in out]
+    for x, e in zip(out, met):
+        for a, b in (e, e[::-1]) if e and x[2] == "join" else ():
+            if a // 2 in short and apart(a, b) <= apart(a ^ 1, b):      # (the short member's nearer end is the one joined)
+                short[a // 2][a % 2].add(b)
+    drop = {(a, b) for at0, at1 in short.values() for x, y in ((at0, at1), (at1, at0)) for a in x - y for b in y - x}
+    for k, at in short.items():
+        drop |= {p for n in (0, 1) for b in at[1 - n] - at[n] for p in ((2 * k + n, b), (b, 2 * k + n))}
+    return [x for x, e in zip(out, met) if e not in drop]
 
 
 def _end(net, i, s):
@@ -383,9 +436,10 @@ def through(net, ends):
 def chain(net, rel, no_chain=(), box=None):
     """[Path] of the members of net chained where exactly two ends of one family meet and nothing else touches, and
     through a fork or merge where two of its ends go on straight (through): rel is relations(net). A ring of such
-    meetings is one closed path, walked from its member of the least key. no_chain: the member pairs (i, j) whose join is
-    not chained (the two pieces of a cut at a cell's edge, cut_at_edges): each ends its path there. box (lo, hi): the
-    area the members were read over; an end outside it is chained to nothing. What meets there was read only where it
+    meetings is one closed path, walked from its member of the least key; any other runs the way most of its length is
+    drawn, whichever of its ends was read first. no_chain: the member pairs (i, j) whose join is
+    not chained (the two pieces of a cut at a cell's edge, cut_at_edges): each ends its path there. box (points (k, 2) ->
+    (k,) bool): the area the members were read over; an end outside it is chained to nothing. What meets there was read only where it
     reaches into the box, so the ends seen there are not the node's in the map (invariant 12: ways chain only through
     nodes where no other road joins): Birmingham's A38(M) and the A5127 fork at a node 110 m past block (2, -6)'s read,
     the A5127 coming into it not read, and the two diverging ways were one path turning back on itself, its two
@@ -400,13 +454,10 @@ def chain(net, rel, no_chain=(), box=None):
         return a
     busy = set()                        # (ends something touches on its middle, or another family meets, or past the box)
     if box is not None:
-        lo, hi = np.asarray(box[0], np.float64), np.asarray(box[1], np.float64)
-        for i in range(n):
-            line = np.asarray(net.lines[i], np.float64)[:, :2]
-            if len(line):
-                for e, xy in ((0, line[0]), (1, line[-1])):
-                    if not (np.all(xy >= lo) and np.all(xy <= hi)):
-                        busy.add(2 * i + e)
+        some = [i for i in range(n) if len(net.lines[i])]
+        if some:
+            at = box(np.array([np.asarray(net.lines[i][e][:2], np.float64) for i in some for e in (0, -1)]))
+            busy |= {2 * i + e for k, i in enumerate(some) for e in (0, 1) if not at[2 * k + e]}
     for i, j, kind, si, sj, _q in rel:
         if kind != "join":
             continue
@@ -473,7 +524,9 @@ def chain(net, rel, no_chain=(), box=None):
             paths.append([(i, True)])
     out = []
     for n_, parts in sorted(enumerate(paths), key=lambda t: min((key[i], i) for i, _f in t[1])):
-        lens = np.array([float(net.L[i]) if len(net.lines[i]) >= 2 else 0.0 for i, _f in parts])
+        lens = placed([float(net.L[i]) if len(net.lines[i]) >= 2 else 0.0 for i, _f in parts])
+        if n_ not in closed and sum(d if f else -d for d, (_i, f) in zip(lens, parts)) < 0:
+            parts, lens = [(i, not f) for i, f in reversed(parts)], lens[::-1]
         start = np.r_[0.0, np.cumsum(lens)[:-1]]
         out.append(Path(parts, start, float(lens.sum()), n_ in closed))
     return out
@@ -484,8 +537,8 @@ def open_ends(network, box=None):
     track) ends that the map joins to nothing of its family that is driven (a road's to no road but a footpath, a
     track's to no track), through its joins or its own path's chain: where the road ends in the map, a car park's ramp
     whose park is not mapped (La Defense's spiral, rising from a node only a footway touches, the two one path). box
-    (lo, hi): the area the members were read over (every member touching it read): an end outside it may go on to what
-    was not read, and is not one; None: every end is the map's."""
+    (points (k, 2) -> (k,) bool): the area the members were read over (every member touching it read): an end outside it
+    may go on to what was not read, and is not one; None: every end is the map's."""
     m, lines, L = network.members, network.net.lines, network.net.L
 
     def driven(i, j):
@@ -510,7 +563,7 @@ def open_ends(network, box=None):
             continue
         for e in (0, 1):
             xy = np.asarray(lines[i][-1 if e else 0][:2], np.float64)
-            if (i, e) in joined or (box is not None and not (np.all(xy >= box[0]) and np.all(xy <= box[1]))):
+            if (i, e) in joined or (box is not None and not box(xy[None])[0]):
                 continue
             p, s = network.path_s(i, float(L[i]) if e else 0.0)
             out.setdefault(p, []).append(s)
@@ -579,7 +632,7 @@ def census(network, box=None):
                 why = "family change"
             elif len(met) == 1:
                 why = "unexplained"
-            elif box is not None and not (np.all(xy >= box[0]) and np.all(xy <= box[1])):
+            elif box is not None and not box(np.asarray(xy, np.float64)[None, :2])[0]:
                 why = "block edge"
             else:
                 why = "dead end"

@@ -211,6 +211,15 @@ class SkewTest(unittest.TestCase):
         self.assertEqual(roads.level_ranges(f, 1)[0][0], 0.0)
         self.assertEqual(roads.level_ranges(f, 2), [])
 
+    def test_a_bridge_a_metre_short_of_its_road_s_end_goes_on_to_it(self):
+        """The road's last metre is too short to be a piece: the deck stopped there, short of the road it goes on into (a
+        motorway at the A61, #791)."""
+        f = features([[(-2000.0, 0.0), (2000.0, 0.0)], [(-26.0, -40.0), (54.0, 40.0)]], ["motorway", "track"],
+                     flags=[(0, "is_bridge", 0.503, 0.9998)])
+        a, b, kind = roads.level_ranges(f, 0)[-1]
+        self.assertEqual((b, kind), (1.0, "bridge"))
+        self.assertGreater(roads.part_floor(f, 0, [(a, b, kind)]), 1.0 - 0.9998)
+
     def test_a_tunnel_stays_the_map_s(self):
         """Bridges only: the tunnel beside the deck keeps its mapped range, and the deck stops at its portal."""
         f = features([[(-200.0, 0.0), (200.0, 0.0)], [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"],
@@ -249,21 +258,6 @@ class SkewTest(unittest.TestCase):
         self.assertEqual(roads.level_ranges(copy, 0), roads.level_ranges(owner, 0))
         r = roads.level_ranges(owner, 0)[0]
         self.assertLess((r[1] - 0.5) * 400.0, 24.0, "the owner's deck does not grow over the copy's other road")
-
-    def test_a_road_moved_by_the_solve_is_what_the_map_has_it(self):
-        """A layer whose roads the 3D solve moved (grading._planned_roads) reads what its roads are on the map's layer it
-        was made from (roads.map_layer, #914): here the track no longer crosses under the moved motorway."""
-        track = [(-25.0, -25.0), (25.0, 25.0)]
-        flags = [(0, "is_bridge", 0.49, 0.51)]
-        cls, ids = ["motorway", "track"], ["m", "t"]
-        on_map = features([[(-200.0, 0.0), (200.0, 0.0)], track], cls, ids=ids, flags=flags)
-        moved = features([[(-200.0, 60.0), (200.0, 60.0)], track], cls, ids=ids, flags=flags)
-        self.assertEqual(roads._skewed_ranges(moved), {}, "(read on its own lines it finds no crossing)")
-        moved = features([[(-200.0, 60.0), (200.0, 60.0)], track], cls, ids=ids, flags=flags)
-        moved.__dict__["_bnge_map"] = on_map
-        self.assertTrue(roads._skewed_ranges(on_map))
-        self.assertEqual(roads.level_ranges(moved, 0), roads.level_ranges(on_map, 0))
-        self.assertIs(roads._road_specs_kept(moved), roads._road_specs_kept(on_map))
 
     def test_the_cells_round_a_cell_are_read_as_the_map_has_them(self):
         """Whoever asks: no 3D block under a neighbour is solved to say what its roads are (#914)."""

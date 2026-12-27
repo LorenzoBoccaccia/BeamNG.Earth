@@ -73,6 +73,17 @@ def failure(run, name):
     return out
 
 
+def past(run, name):
+    """The lines of a junction's after side's view.log that say which laws gave way in a 3D block (grade3d.region: each by
+    its road, its g past the limit and its place), each once."""
+    try:
+        with open(os.path.join(run, name, "after", "view.log"), encoding="utf-8", errors="replace") as f:
+            got = [ln[ln.index("3D block"):].strip() for ln in f if "3D block" in ln and "laws past their limit" in ln]
+    except OSError:
+        return []
+    return list(dict.fromkeys(got))
+
+
 CONFLICT_LINES = 24         # lines of a stopped side's conflict.log shown (earth_eval.name_conflict: what contradicts)
 
 
@@ -190,6 +201,10 @@ def build(run, out):
                 if os.path.isfile(os.path.join(img, f"{n}_diff.png")) else "")
         fail = "".join(f'<p><b>{e(side)} side failed:</b></p><pre>{e(chr(10).join(lines))}</pre>'
                        for side, lines in (failure(run, n) if r.get("error") else []))
+        gave = past(run, n)
+        if gave:
+            fail += (f'<details><summary>laws past their limit in {len(gave)} 3D block(s)</summary>'
+                     f'<pre>{e(chr(10).join(gave))}</pre></details>')
         secs.append(f'<section id="{e(n)}"><h2>{e(n)}</h2><div class="mute">{e(r.get("what", ""))}'
                     f'{"<br>" + line if line else ""}</div>{fail}{pic}{diff}</section>')
     stopped = ("<ul>" + "".join(

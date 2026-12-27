@@ -233,7 +233,7 @@ def test_a_crossing_near_an_end_the_map_joins_to_nothing_driven_is_open():
     assert x.why == "kinds" and str(net.members[x.over()[0]].key) == "ramp"
     # (its end outside the area read: it may go on to what was not read, the clearance kept)
     linenet.reset()
-    net = network.build([ramp, walk, tube, street], box=(np.array([0.0, -150.0]), np.array([300.0, 150.0])))
+    net = network.build([ramp, walk, tube, street], box=lambda q: ((q >= [0.0, -150.0]) & (q <= [300.0, 150.0])).all(1))
     (x,) = [y for y in layers.order(net) if {str(net.members[y.a].key), str(net.members[y.b].key)} == {"ramp", "tube"}]
     assert x.why == "kinds"
 
@@ -425,3 +425,19 @@ def test_a_route_turning_back_where_a_road_goes_on_into_another_carries_no_grade
         30.0 * laws.law_of(net.members[keys.index("road")], False)[0]
     assert reach.apart(p, s, r, t, free - 0.05)
     assert not reach.apart(p, s, r, t, free + 0.05)
+
+
+def test_a_track_tied_to_the_one_beside_it_is_not_level_again_at_each_tie():
+    # (Zurich's Duttweilerbruecke, #958: the yard's tracks, tied to each other every few metres, read as level at each tie: no climb over
+    # any length of them, and each question went over the whole yard)
+    net = network.build([_noded("a", _line(0, 0, 1200, 0, 121), "rail", 0.0, [("a0", 0.0, 0.0), ("a1", 1200.0, 0.0)], cls="rail"),
+                         _noded("b", _line(0, 4, 1200, 4, 121), "rail", 0.0, [("b0", 0.0, 4.0), ("b1", 1200.0, 4.0)], cls="rail")])
+    a, b = (net.at[[str(m.key) for m in net.members].index(k)][0] for k in ("a", "b"))
+    reach = layers.Reach(net, [(a, float(x), b, float(x), 0.05) for x in range(0, 1201, 4)])
+    for p in (a, b):
+        for at in ([s for s, _n in reach.at[p]], [s for s, _n in reach.at[p]][::-1]):
+            least = sum(reach.least(p, s0, s1) for s0, s1 in zip(at, at[1:]))
+            assert 0.9 * reach.climb(p, at[0], at[-1]) < least <= reach.climb(p, at[0], at[-1]) + 1e-6
+    near, far = reach.at[a][150][1], reach.at[b][290][1]
+    least = reach._bound(near)[0]
+    assert least.at(far, 3.0) == np.inf and len(least.found) < 300         # (of 602 nodes)

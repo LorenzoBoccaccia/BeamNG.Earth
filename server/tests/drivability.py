@@ -22,7 +22,8 @@ Metrics (1 m samples z):
   step_m  |z(s - 1) - 2 z(s) + z(s + 1)| on every wheel track: a ledge or a kink, not a hill (a steady 30 % grade has
           none, a 1 m ledge is a 1 m step)
   grade   |z(s + 4) - z(s)| / 4 on a major road's centre line: a ramp no car climbs
-  lift_g  v^2 |z(s - 5) - 2 z(s) + z(s + 5)| / 25 / g on a major road's centre line, v its class's speed (SPEED_MS):
+  lift_g  v^2 |z(s - 5) - 2 z(s) + z(s + 5)| / 25 / g on a major road's centre line, v its posted limit, or
+          its class's speed where the map has none (driven), or what the map's corner there lets a car go at, the lower (cornerspeed, the solve's own):
           the vertical acceleration of a car at that speed, a crest that throws it or a dip that bottoms it out
 Surfaces: a road on the ground on the graded physics ground (Grader.apply with ROAD_LIFT, as the terrain blocks) along
 three wheel tracks; a bridge deck or a tunnel floor on its profile (centre line) with LEAD_M of what joins it before
@@ -56,6 +57,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import heavylock  # noqa: E402
 import interchanges  # noqa: E402
+from grade3d import network  # noqa: E402
+import cornerspeed  # noqa: E402
 import dmath  # noqa: E402
 import dnp  # noqa: E402
 import mapgeom  # noqa: E402
@@ -121,20 +124,27 @@ JOIN_SAME_M = 10.0      # ... this near for the same road's next part (Casagrand
                         # parallel carriageway's twin structure is another feature, 10 m or more off)
 
 
-def _step(z, cls):
+def driven(cls, kmh=None):
+    """m/s a major road is driven at: its posted limit (the user, #791: the g is the posted speed's, or its class's typical
+    speed where none is posted)."""
+    return kmh / 3.6 if kmh else SPEED_MS[cls]
+
+
+def _step(z, v=None):
     return np.abs(z[:-2] - 2 * z[1:-1] + z[2:]), 1
 
 
-def _grade(z, cls):
+def _grade(z, v=None):
     return np.abs(z[GRADE_RUN:] - z[:-GRADE_RUN]) / GRADE_RUN, 0
 
 
-def _lift(z, cls):
+def _lift(z, v):
     h = LIFT_HALF
-    return (SPEED_MS[cls] * SPEED_MS[cls]) * np.abs(z[:-2 * h] - 2 * z[h:-h] + z[2 * h:]) / (h * h) / G, h
+    v = np.broadcast_to(v, len(z))[h:len(z) - h]
+    return v * v * np.abs(z[:-2 * h] - 2 * z[h:-h] + z[2 * h:]) / (h * h) / G, h
 
 
-# name: (limit, tolerance, f(z, class) -> (values, index of the first value's sample), on wheel tracks / centre only)
+# name: (limit, tolerance, f(z, m/s driven at each sample) -> (values, index of the first value's sample), on wheel tracks / centre only)
 METRICS = {
     "step_m": (0.10, 0.02, _step, "tracks"),    # m: a smooth road's vertical curve bends a few mm per metre
     "grade": (0.15, 0.005, _grade, "centre"),   # steeper than any but the rarest real major road
@@ -167,7 +177,6 @@ def measure(name, threads=1, approach=None, plans_format=None):
             mock.patch.object(plancache, "PLANS_FORMAT", plancache.PLANS_FORMAT if plans_format is None else plans_format):
         site = interchanges.load(name, prefix, keep_m=KEEP_M_SITE.get(name, KEEP_M))
         md = site.md
-        md.plan_store_fn = lambda: store    # (the build's roads where the 3D solve put them in plan: site.built, #319)
         _hook_cells(site, md, name)
         # (the sea as the game reads it, from the capture's water cells: earthd's and the block workers' SeaCarver,
         # with no lakes (they need the DEM's tiles); the Grader, the decks and the tunnels read it as the game's do)
@@ -198,31 +207,16 @@ def measure(name, threads=1, approach=None, plans_format=None):
                                                                grading.ROAD_LIFT, roads_only=True)
         report = Report()
         with _conflict_named(store):
-            _measure_ground(report, cells, site.frame, ground, roads)
+            nodes = map_nodes(cells, site.frame)
+            corner = _corner_speeds(cells, site.frame, nodes, roads)
+            _measure_ground(report, cells, site.frame, ground, roads, corner)
             structures = [s for fid, spec, xy, z, _lon in _drawn_decks(bridges, cells, box, site.frame, roads)
                           for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
                           if s is not None] + _tunnel_chains(tunnels, cells, box, ground)
-            nodes = map_nodes(cells, site.frame)
             lines = road_lines(cells, site.frame, roads)
             for st in structures:
-                _measure_structure(report, st, structures, ground, nodes, lines)
+                _measure_structure(report, st, structures, ground, nodes, corner, lines)
     return {"site": name, **report.result()}
-
-
-@contextlib.contextmanager
-def _conflict_named(store):
-    """A site stopped at a 3D block with no answer: its NotSolved raised again with what contradicts there, searched here
-    (grade3d.region.conflict). Earth's own names only where the block is, no player waiting for the search (#210)."""
-    from grade3d import region, solve
-    try:
-        yield
-    except solve.NotSolved as e:
-        named = []
-        for rg, (bx, by), _at in region.where_of(str(e)):
-            named += region.conflict(store.planner(rg), bx, by)
-        if not named:
-            raise
-        raise solve.NotSolved("%s\n  %s" % (e, "\n  ".join(named))) from e
 
 
 def _hook_cells(site, md, name):
@@ -339,9 +333,12 @@ class Report:
         self.steps, self.parts = 0, {}
         self.tracks = []
 
-    def add(self, where, xy, z, inside, centre):
+    def add(self, where, xy, z, inside, centre, cap=np.inf):
         """A profile: z at xy (1 m apart) along a wheel track (centre: the centre line), inside: which samples lie
-        within RADIUS_M."""
+        within RADIUS_M; cap: the m/s the map's corners allow at each. where: its "surface", "part", "class" and "kmh",
+        its posted limit (absent or None: none)."""
+        major = where["class"] in SPEED_MS
+        v = np.minimum(driven(where["class"], where.get("kmh")), cap) if major else None
         if np.any(inside):
             if not np.isfinite(z[inside]).all():
                 raise ValueError(f"non-finite wheel track on {where}")
@@ -349,9 +346,9 @@ class Report:
             self.tracks.append((where["surface"], where["part"], where["class"], bool(centre),
                                 hashlib.sha256(samples.tobytes()).hexdigest()))
         for name, (limit, _tol, fn, on) in METRICS.items():
-            if (on == "centre" and not centre) or (fn is not _step and where["class"] not in SPEED_MS):
+            if (on == "centre" and not centre) or (fn is not _step and not major):
                 continue
-            values, first = fn(z, where["class"])       # (empty when the profile is shorter than the metric's window)
+            values, first = fn(z, v)       # (empty when the profile is shorter than the metric's window)
             sampled = inside[first:first + len(values)]
             if not np.isfinite(values[sampled]).all():
                 raise ValueError(f"non-finite {name} on {where}")
@@ -390,6 +387,27 @@ def _inside(xy):
     return dnp.hypot(xy[:, 0], xy[:, 1]) <= RADIUS_M
 
 
+def _corner_speeds(cells, frame, nodes, roads):
+    """(feature id, xy (k, 2)) -> m/s the map's corners let its road be driven at there (cornerspeed.caps, the solve's):
+    each driven road's whole line, one that is all bridge or tunnel too, joined where the map has a node of both."""
+    at, lines, half = {}, [], []
+    for f in cells:
+        for i, specs in enumerate(zip(roads.road_specs(f), roads.bridge_specs(f), roads.tunnel_specs(f))):
+            fid, spec = str(f.ids[i]), next((sp for sp in specs if sp is not None), None)
+            rings = [r for part in f.parts(i) for r in part if len(r) >= 2]
+            if spec is None or fid in at or not rings or network.is_foot(spec.cls):
+                continue
+            at[fid] = len(lines)
+            lines.append(np.c_[mapgeom.enu_xy(f, frame, rings[0])].astype(np.float64))
+            half.append(spec.width / 2)
+    held = {}
+    for fid, k in at.items():
+        for c, x, y in nodes.get(fid, ()):
+            held.setdefault(c, []).append((k, float(_arcs(lines[k], np.array([[x, y]]))[0])))
+    cap = cornerspeed.caps(lines, half, [a + b for on in held.values() for n, a in enumerate(on) for b in on[n + 1:]])
+    return lambda fid, xy: cap(at[fid], _arcs(cap.xy[at[fid]], xy)) if fid in at else np.full(len(xy), np.inf)
+
+
 def _arcs(line, xy):
     """(k,) the arc length of the polyline's point nearest each xy."""
     a, d = line[:-1], np.diff(line, axis=0)
@@ -424,7 +442,7 @@ def road_lines(cells, frame, roads):
     return out
 
 
-def _measure_ground(report, cells, frame, ground, roads):
+def _measure_ground(report, cells, frame, ground, roads, corner):
     """Every road on the ground near the place along three wheel tracks."""
     seen = set()
     placement = roads.placement_context(cells)      # (the line the road is solved, graded and drawn on, where
@@ -448,16 +466,17 @@ def _measure_ground(report, cells, frame, ground, roads):
             d = np.gradient(centre, axis=0)
             normal = np.c_[-d[:, 1], d[:, 0]] / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
             side = max(spec.width / 2 - TRACK_IN_M, 0.0)
-            where = {"part": fid, "class": spec.cls, "surface": "ground"}
+            where = {"part": fid, "class": spec.cls, "kmh": spec.kmh, "surface": "ground"}
             # (each side's track TRACK_IN_M inside its carriageway's edge as drawn: narrowed where its shoulder
             # does not fit after the solve, roads.cut_fn: the user, #161, "Paint first, then merge")
             cut = roads.cut_fn(frame, False)(fid, spec, centre, (-RADIUS_M - side, -RADIUS_M - side,
                                                                  RADIUS_M + side, RADIUS_M + side)) if side else None
             right, left = (side, side) if cut is None else (np.maximum(side - cut[1], 0.0),
                                                              np.maximum(side - cut[0], 0.0))
+            cap = corner(fid, centre)
             for off, mid in ((-right, False), (0.0, True), (left, False)) if side else ((0.0, True),):
                 p = centre + np.reshape(off, (-1, 1)) * normal
-                report.add(where, p, ground(p), inside, centre=mid)
+                report.add(where, p, ground(p), inside, centre=mid, cap=cap)
 
 
 def _structure(surface, fid, spec, xy, z, ground):
@@ -695,11 +714,12 @@ def structure_path(st, structures, ground, nodes, lines):
     return np.concatenate([bxy[::-1], st.xy, axy]), np.concatenate([bz[::-1], st.z, az])
 
 
-def _measure_structure(report, st, structures, ground, nodes, lines):
+def _measure_structure(report, st, structures, ground, nodes, corner, lines):
     """A bridge deck or a tunnel floor on its profile, with LEAD_M of what joins it before and after (nodes: map_nodes, lines:
     road_lines)."""
     path, profile = structure_path(st, structures, ground, nodes, lines)
-    report.add({"part": st.fid, "class": st.spec.cls, "surface": st.surface}, path, profile, _inside(path), centre=True)
+    report.add({"part": st.fid, "class": st.spec.cls, "kmh": st.spec.kmh, "surface": st.surface}, path, profile, _inside(path),
+               centre=True, cap=corner(_feature(st.fid), path))
 
 
 def score(entry):

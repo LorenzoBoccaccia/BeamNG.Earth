@@ -137,7 +137,8 @@ def start_run(cache_dir, run_id=None):
 # The plans' output format: their key in the revisit cache (kept across updates) and in baked packs (bakepack.py), in
 # place of the code hash. Bump it whenever a change makes other plans (grading, its inputs' rules), or players keep the
 # old ones; tests/test_bake_formats.py fails until it is bumped (its fixture's digest is stored with the number).
-PLANS_FORMAT = 173    # 173: road widths from the map (#951: no median stretching, mapped parking and width:carriageway, a lane count only along its own road), 2026-12-25; 172: a road's lanes, pairing, bridge reach, width and surface are decided on the map's roads, for the cell that owns it and the cells round it alike (roads.map_layer, #819), 2026-12-23; 171: #865's rule removed (inferred ties and stackings give way to a map clearance, grade3d.problem.gives_way; #926, measuring #907); 170: a height limit out of the range a road honours is no limit: a car park's road signed under 2 m has a storey's headroom, not a truck's (roads.road_sign_at, height_limit_lines, #803); 169: a tunnel's open section or trench at another level below a road does not cut the road's carriageway/shoulder core (grading.LANE_UNDER_M, gradebins LANE_UNDER_M, lane_surface reads PLAN_OPEN_TUNNEL as a trench; Porte Maillot's f222a, A); 168: the fork main's 167 merged with upstream dev a025bbd (dev's 114; one number above both); 167: a grade coefficient's span takes the loosest segment law it mixes while each stricter segment is held once more at its midpoint at its own limit (grade3d.solve._grade_span; #867); 166: a crossing's clearance pairs only where one road stands in the other's footprint, those beside it keep their ground and are no pavement with it (grade3d.problem.over, #723); 165: Reach reads the grade a route carries through joins going on into each other and its vertical curve, as the solve poses them: a pair the laws cannot part is joined (grade3d.layers.Reach.ramp, #806); 164: the fork main's 163 merged with upstream dev 9b1c27b (dev's 114; one number above both; the first merge's 162 is folded in); 163: a car park's ramp also where a road ends on the car park's own road at its outline, only as long as its storey needs from the entrance, and from an aisle tunnelling in (roads.car_park_ramps, #818, #817; 162 is the upstream-dev merge's, #816); 161: an order by OSM's layer alone (no bridge or tunnel tag) holds no clearance over a road it shares a node with or runs beside (grade3d.layers, gradeshapes.Member's layered, #803); 160: a car park's entrance ramp is a car park road with a ramp's grades and a landing (roads.car_park_ramps, Member.ramp, #723); 159: the curve solve (#589) and its one-pavement law (#690): the plans carry the heights of the whole-path curves; 158: the fork main's 157 (plan_pack's lk, #546: Porte Maillot) merged with the upstream-dev merge's 157 (the fork's 156 + dev's 114); 157 (main): a plan's end carried on past only into a piece of its own road (the pack's lk: a trench's end at a covered tube section is an end, planset::plan_pack, #546: Porte Maillot bb5e4cb6), 2026-12-14; 157 (merge): the fork's 156 merged with dev's 114; 156: a 3D block read back from the cache keeps its pushes in plan, Block.moves (block_store / block_load, #552), 2026-12-05; 155: a deck the 3D solve answered stands at its solved heights, no tie to the deck beside it after the solve (roads._solved_parts, #546: Bowker 3cd5f587's 7.2 m cliff), 2026-12-05; 154: a road leading into a structure within its clearance's reach is no one pavement with the road it crosses (grade3d.problem.shared, #527)
+PLANS_FORMAT = 206    # 206: a connector beside another's end is no piece with it (grade3d.junctions._connect, #992), 2026-12-27; 203: a building's passage going on into a covered way at a layer below 0 is no tunnel under the ground (roads.tunnel_under, #973), 2026-12-26; 188: the solver's costs are 1e4 at most (grade3d.solve.COST_MAX), and a bridge short of its road's end by less than a piece goes on to it (roads._skewed_ranges_local; #791), 2026-12-26; 187: a road that ends along another meets it there: a fork is an intersection of its own (grade3d.junctions; #956), 2026-12-26; 186: the ground over a tube is covered over the joins of its sections; a loop the map calls no roundabout is banked (#791), 2026-12-26; 185: a road is solved the same to the last bit however much of the map was read for it: its arc lengths and points are given to 2^-20 m (grade3d.network.placed), a program's roads are in the order of their places (grade3d.junctions; #791), 2026-12-26; 184: a road's legs from a fork are read each along its own line (grading._mitres; #955), 2026-12-26; 183: a road is solved the same whichever cell is solved first: its ground's curve is fitted the same whatever roads are fitted with it (grade3d.problem.shape), it is solved in an order of solves only where it holds something first itself (grade3d.junctions), and its solved heights and cross slopes are read back as they are (grade3d.region; #791), 2026-12-26; 182: a road on its terrain is past its class's grade and curve the way its terrain goes alone, no steeper than its ground (grade3d.solve; #791), 2026-12-26; 181: the two legs of a corner tighter than its lanes meet at its inside edge (grade3d.surfaces.corners; #791), 2026-12-26; 180: roads along each other are one connecting road (grade3d.junctions; #791), and a road is read off the piece nearest it (grade3d.region), 2026-12-26; 179: a road that goes on from another's last point has its cross slope (grade3d.surfaces; #791), 2026-12-25; 178: a road that splits into a tunnel and a ramp is one surface while their lanes overlap (grade3d.samples.shared_ground), and a junction is solved with its connectors whole, to the height and the grade they go on to (grade3d.junctions; #791), 2026-12-25; 177: a place where a junction leaves no connector is kept at no height of its own (a tunnel began at its road's far end's, grade3d.junctions.ends; #791), 2026-12-25; 176: a wall between two roads only where the ground between them is steeper than 45 degrees (grading.level_boundary), and two roads climbing side by side are one surface where their grades reach it (grade3d.samples.grounded; #953), 2026-12-25; 175: no road moved aside in plan, nor held to another's height, for a wall's room between them (#953), 2026-12-25
+                      # 174: road widths from the map (#951: no median stretching, mapped parking and width:carriageway, a lane count only along its own road), 2026-12-25; 173: a structure's height that costs no earthwork is measured from its landings' line (grade3d.landings), a tunnel joined to nothing held at its two mouths (#941); 172: a road's lanes, pairing, bridge reach, width and surface are decided on the map's roads, for the cell that owns it and the cells round it alike (roads.map_layer, #819), 2026-12-23; 171: #865's rule removed (inferred ties and stackings give way to a map clearance, grade3d.problem.gives_way; #926, measuring #907); 170: a height limit out of the range a road honours is no limit: a car park's road signed under 2 m has a storey's headroom, not a truck's (roads.road_sign_at, height_limit_lines, #803); 169: a tunnel's open section or trench at another level below a road does not cut the road's carriageway/shoulder core (grading.LANE_UNDER_M, gradebins LANE_UNDER_M, lane_surface reads PLAN_OPEN_TUNNEL as a trench; Porte Maillot's f222a, A); 168: the fork main's 167 merged with upstream dev a025bbd (dev's 114; one number above both); 167: a grade coefficient's span takes the loosest segment law it mixes while each stricter segment is held once more at its midpoint at its own limit (grade3d.solve._grade_span; #867); 166: a crossing's clearance pairs only where one road stands in the other's footprint, those beside it keep their ground and are no pavement with it (grade3d.problem.over, #723); 165: Reach reads the grade a route carries through joins going on into each other and its vertical curve, as the solve poses them: a pair the laws cannot part is joined (grade3d.layers.Reach.ramp, #806); 164: the fork main's 163 merged with upstream dev 9b1c27b (dev's 114; one number above both; the first merge's 162 is folded in); 163: a car park's ramp also where a road ends on the car park's own road at its outline, only as long as its storey needs from the entrance, and from an aisle tunnelling in (roads.car_park_ramps, #818, #817; 162 is the upstream-dev merge's, #816); 161: an order by OSM's layer alone (no bridge or tunnel tag) holds no clearance over a road it shares a node with or runs beside (grade3d.layers, gradeshapes.Member's layered, #803); 160: a car park's entrance ramp is a car park road with a ramp's grades and a landing (roads.car_park_ramps, Member.ramp, #723); 159: the curve solve (#589) and its one-pavement law (#690): the plans carry the heights of the whole-path curves; 158: the fork main's 157 (plan_pack's lk, #546: Porte Maillot) merged with the upstream-dev merge's 157 (the fork's 156 + dev's 114); 157 (main): a plan's end carried on past only into a piece of its own road (the pack's lk: a trench's end at a covered tube section is an end, planset::plan_pack, #546: Porte Maillot bb5e4cb6), 2026-12-14; 157 (merge): the fork's 156 merged with dev's 114; 156: a 3D block read back from the cache keeps its pushes in plan, Block.moves (block_store / block_load, #552), 2026-12-05; 155: a deck the 3D solve answered stands at its solved heights, no tie to the deck beside it after the solve (roads._solved_parts, #546: Bowker 3cd5f587's 7.2 m cliff), 2026-12-05; 154: a road leading into a structure within its clearance's reach is no one pavement with the road it crosses (grade3d.problem.shared, #527)
                       # 153: the least-cost face holds its answer (grade3d.solve._face: a price held only where the answer is at it); 152: a tube under a road on the ground, its portals past decks.MOUTH_M, keeps decks.SOIL_M under the road: the tube's line yields, no deck is laid (grade3d.problem._soil, #526: Fuji), 2026-12-05; 151: the 3D solve reads a road's ground under a deck beside the deck, as the plan does (grade3d.ground.under_decks); 150: the carriageway's width (roads FACTS_FORMAT 40: a link of 2+ lanes at its class's lane width, a twinless one-way at its lanes' width, #485, #496) and the wall between two roads at other levels running as the cutting wall does (grading.level_runs, #496), 2026-12-04
                       # 152: a tube under a road on the ground, its portals past decks.MOUTH_M, keeps decks.SOIL_M under the road: the tube's line yields, no deck is laid (grade3d.problem._soil, #526: Fuji), 2026-12-05; 151: the 3D solve reads a road's ground under a deck beside the deck, as the plan does (grade3d.ground.under_decks); 150: the carriageway's width (roads FACTS_FORMAT 40: a link of 2+ lanes at its class's lane width, a twinless one-way at its lanes' width, #485, #496) and the wall between two roads at other levels running as the cutting wall does (grading.level_runs, #496), 2026-12-04
                       # 149: a deck the 3D solve makes of a road on the ground over a tube held from its own ends, as the build draws it, not from its road's points on it (region.deck_lines, grading._deck_unders: Porte Maillot's lid deck 3f87a954 began 3.8 m late, #439), 2026-12-04
@@ -842,106 +843,71 @@ class PlanCache:
         return plans, keeps, (tuple(bool(v) for v in marks) if marks else bool(meta.get("short"))), meta.get("decks")
 
 
-    # ---- the 3D solve's blocks (grade3d.region.block): solved once a run, read by every process ----
-    # A block is a pure function of its planning frame's grid square, the map data and the elevation: every process
-    # that plans a cell, builds a road tile's meshes or reads a road's ranges (its solved decks) needs the same blocks,
-    # and each solved them itself: Popoli's blocks 20 times each, a road tile 12 min in one block's solve and no road
-    # in the game (2026-11-27).
+    # ---- the 3D solve's parts (grade3d.region.Part): solved once a run, read by every process ----
+    # Every process that plans a cell, builds a road tile's meshes or reads a road's ranges (its solved decks) needs the same
+    # roads solved. The parts of a planning frame are numbered as they were solved; one process solves at a time, over what
+    # the ones before it hold.
 
-    def _block_path(self, tag, bx, by):
-        return os.path.join(self.dir, "g3d", tag, f"{int(bx)}_{int(by)}.npz")
+    def _part_path(self, tag, n):
+        return os.path.join(self.dir, "g3d", tag, f"{int(n)}.npz")
 
-    def _block_none_path(self, tag, bx, by):
-        return self._block_path(tag, bx, by)[:-4] + ".none.json"
-
-    def block_load(self, tag, bx, by):
-        """The grade3d.region.Block (bx, by) of planning frame tag; the grade3d.solve.NotSolved it has (block_none);
-        or None."""
-        from grade3d.region import Block
-        p = self._block_path(tag, bx, by)
+    def part_load(self, tag, n):
+        """The grade3d.region.Part n of planning frame tag; None where it is not there."""
+        from grade3d.region import Part
+        p = self._part_path(tag, n)
         if not os.path.exists(p):
-            q = self._block_none_path(tag, bx, by)
-            if not os.path.exists(q):
-                return None
-            try:
-                with open(q, encoding="utf-8") as fh:
-                    msg = json.load(fh)["message"]
-            except (OSError, ValueError, KeyError, TypeError) as e:
-                log.warning("3D block (%s, %s) of %s: its shared file %s is damaged (%s: %s): solved again", bx, by,
-                            tag, q, type(e).__name__, e)
-                return None
-            from grade3d.solve import NotSolved
-            return NotSolved(msg)
+            return None
         try:
             with np.load(p, allow_pickle=False) as f:
                 meta = json.loads(bytes(f["meta"]).decode("utf-8"))
                 cols = [_split(f, g) for g in ("a", "b", "za", "zb")]
-                mcols = [_split(f, "m" + g) for g in ("a", "b", "va", "vb")]
-                core = (np.asarray(f["core"][0], np.float64), np.asarray(f["core"][1], np.float64))
+                lcols = [_split(f, "l" + g) for g in ("a", "b", "va", "vb")]
+                ends = {tuple(k): v for k, v in zip(meta["ends"], _split(f, "e"))}
         except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as e:
-            log.warning("3D block (%s, %s) of %s: its shared file %s is damaged (%s: %s): solved again", bx, by, tag,
-                        p, type(e).__name__, e)
+            log.warning("3D part %s of %s: its shared file %s is damaged (%s: %s): solved again", n, tag, p,
+                        type(e).__name__, e)
             return None
         prof = {(k[0], k[1]): tuple(c[j] for c in cols) for j, k in enumerate(meta["prof"])}
         dk = [(d[0], np.array(d[1:3], np.float64), np.array(d[3:5], np.float64)) for d in meta["decks"]]
-        # (its pushes in plan, Block.moves: the build reads them, grading.planned_roads; a block read back without
-        # them built its roads where the map has them, unlike the same block solved, #552)
-        moves = {(k[0], k[1]): tuple(c[j] for c in mcols) for j, k in enumerate(meta.get("moves", ()))}
-        return Block(core, prof, float(meta["seconds"]), meta["diagnostics"], dk, moves)
+        leans = {(k[0], k[1]): tuple(c[j] for c in lcols) for j, k in enumerate(meta["leans"])}
+        return Part(meta["asked"], prof, float(meta["seconds"]), meta["diagnostics"], dk, leans, ends)
 
-    def block_store(self, tag, bx, by, blk):
-        keys = sorted(blk.prof, key=str)
-        mkeys = sorted(blk.moves, key=str)
-        meta = {"prof": [list(k) for k in keys], "seconds": float(blk.seconds), "diagnostics": dict(blk.diagnostics),
-                "decks": [[f] + [float(v) for v in a] + [float(v) for v in b] for f, a, b in blk.decks],
-                "moves": [list(k) for k in mkeys]}
-        arrays = {"meta": np.frombuffer(json.dumps(meta).encode("utf-8"), np.uint8),
-                  "core": np.stack([np.asarray(blk.core[0], np.float64), np.asarray(blk.core[1], np.float64)])}
+    def part_store(self, tag, n, part):
+        """Whether part is written as the frame's part n (part_claim held)."""
+        keys, lkeys, ekeys = (sorted(v, key=str) for v in (part.prof, part.leans, part.ends))
+        meta = {"asked": part.asked, "prof": [list(k) for k in keys], "seconds": float(part.seconds),
+                "diagnostics": part.diagnostics, "leans": [list(k) for k in lkeys], "ends": [list(k) for k in ekeys],
+                "decks": [[f] + [float(v) for v in a] + [float(v) for v in b] for f, a, b in part.decks]}
         try:
+            arrays = {"meta": np.frombuffer(json.dumps(meta, default=float).encode("utf-8"), np.uint8)}
             for j, g in enumerate(("a", "b", "za", "zb")):
-                _pack(arrays, g, [np.asarray(blk.prof[k][j], np.float64) for k in keys])
+                _pack(arrays, g, [np.asarray(part.prof[k][j], np.float64) for k in keys])
             for j, g in enumerate(("a", "b", "va", "vb")):
-                _pack(arrays, "m" + g, [np.asarray(blk.moves[k][j], np.float64) for k in mkeys])
-            p = self._block_path(tag, bx, by)
+                _pack(arrays, "l" + g, [np.asarray(part.leans[k][j], np.float64) for k in lkeys])
+            _pack(arrays, "e", [np.asarray(part.ends[k], np.float64) for k in ekeys])
+            p = self._part_path(tag, n)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:
                 np.savez(fh, **arrays)
             os.replace(tmp, p)
         except (OSError, ValueError, TypeError) as e:
-            log.warning("3D block (%s, %s) of %s: not written (%s: %s)", bx, by, tag, type(e).__name__, e)
+            log.warning("3D part %s of %s: not written (%s: %s)", n, tag, type(e).__name__, e)
             return False
         return True
 
-    def block_none(self, tag, bx, by, e):
-        """Keeps block (bx, by)'s grade3d.solve.NotSolved e: its answer, that it has none, read as a solved block is
-        (block_load) and never solved again in the run. Pregerson's block, 6-10 min a solve, was solved again by each
-        cell asking for it: 6 times in one eval's junction, 1.5 h of its 3 h (#135)."""
-        try:
-            p = self._block_none_path(tag, bx, by)
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"message": str(e)}, fh)
-            os.replace(tmp, p)
-        except (OSError, ValueError, TypeError) as ex:
-            log.warning("3D block (%s, %s) of %s: its having no answer not written (%s: %s)", bx, by, tag,
-                        type(ex).__name__, ex)
-            return False
-        return True
+    def _part_lock(self, tag):
+        return os.path.join(self.dir, "g3d", tag, "parts.lock")
 
-    def block_claim(self, tag, bx, by):
-        """As claim, for a 3D block, which has one owner: the first process to claim it solves it, every other waits
-        for its answer as long as the owner lives (xproc.once: never a budget, whatever the owner's urgency, as an
-        interchange's solution). A dead owner's lock is taken over (break_dead), a hung one's when it goes stale
-        (STALE_S). The owner waits for nothing a block's waiter holds (a block's solve reads map cells and elevation),
-        so no circle of waits closes. A waiter that gave up after WAIT_S, or would not wait for a less urgent holder,
-        solved the block again beside it: 14 of 233 solves at Compiègne, 17 % of the solving (#206, #210)."""
-        return xproc.once(self._block_path(tag, bx, by) + ".lock", lambda: self.block_load(tag, bx, by), math.inf,
-                          patient=True, live_note=f"3D block ({bx}, {by}) of {tag}")
+    def part_claim(self, tag, ready):
+        """(True, False): ready() found what is asked in another process's part; (None, True): this process solves it
+        (part_release after). Waited for as long as the owner lives (xproc.once: never a budget, whatever the owner's
+        urgency); a dead owner's lock is taken over (break_dead), a hung one's when it goes stale (STALE_S). The owner waits
+        for nothing a waiter holds (a solve reads map cells and elevation), so no circle of waits closes."""
+        return xproc.once(self._part_lock(tag), ready, math.inf, patient=True, live_note=f"3D solve in {tag}")
 
-    def block_release(self, tag, bx, by):
-        xproc.release(self._block_path(tag, bx, by) + ".lock")
+    def part_release(self, tag):
+        xproc.release(self._part_lock(tag))
 
     # ---- interchanges (grading._Planner._interchange): solved once a run by the process that takes the interchange's
     # lock, read by every other process, which waits for it ----

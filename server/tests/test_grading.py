@@ -468,6 +468,30 @@ class GradePointsTest(unittest.TestCase):
             surf, _share = grading.lane_surface(at[:, 0], at[:, 1], grading.PlanPack(out))
             self.assertLess(np.abs(surf - (p.z[0] + t * (p.z[1] - p.z[0]))).max(), 0.02)
 
+    def test_a_roads_two_legs_from_a_fork_keep_their_own_lines(self):
+        # A road falling 5 % that forks into two legs 38 degrees apart, all three one road (one id): each leg's lanes
+        # climb as its line does, up to the fork, whatever order the plans are listed in (#955).
+        rank = grading.grade_rank(roads.Spec(7.0, "paved", True, "secondary"))
+        def plan(at, end, z, to_node=False):
+            xy, zz = np.linspace([0.0, 0.0] if at is None else at, end, 11), np.linspace(100.0, z, 11)
+            p = grading.Plan(xy[::-1] if to_node else xy, zz[::-1] if to_node else zz, 7.4, road_half=3.5)
+            p.rid, p.rank = 7, rank
+            return p
+        ways = {k: 40.0 * np.array([np.cos(np.radians(k)), np.sin(np.radians(k))]) for k in (19.0, -19.0)}
+        for turned in ((True, False), (False, True), (False, False), (True, True)):
+            legs = [plan(None, w, 102.0, t) for w, t in zip(ways.values(), turned)]
+            stem = plan(None, [-40.0, 0.0], 98.0, True)
+            for order in ((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)):
+                pack = grading.PlanPack([[stem, *legs][k] for k in order])
+                for k, w in ways.items():
+                    d = w / 40.0
+                    along = np.arange(0.5, 30.0, 0.5)
+                    # (its line, and its outer wheel track, on the side away from the other leg)
+                    for off in (0.0, 2.7 * np.sign(k)):
+                        at = along[:, None] * d + off * np.array([-d[1], d[0]])
+                        surf, _share = grading.lane_surface(at[:, 0], at[:, 1], pack)
+                        self.assertLess(np.abs(surf - (100.0 + 0.05 * along)).max(), 0.03, (turned, order, k, off))
+
     def test_two_side_roads_over_a_crossroads_are_not_one_road(self):
         rank = grading.grade_rank(roads.Spec(8.0, "paved", False, "tertiary"))
         def plan(rid, xy, z):
@@ -1418,6 +1442,25 @@ class RoadOverTunnelTest(unittest.TestCase):
         d = self.change(self.tunnel(crossing=False), pts)
         self.assertGreater(float(d.min()), -grading.OVER_TUNNEL_SMALL_M, "the ground over the tube not cut down")
 
+    def test_one_cover_over_a_tubes_covered_sections(self):
+        # (a low arch 8 m long goes on as the full tube: no mouth at their join, so the ground over it is covered too, and
+        # 3 m in from the tube's own ends alone. An open section parts the tube: two covers, each with its mouths)
+        import threading
+        sp = types.SimpleNamespace(width=8.0)
+
+        def sec(n, a, b, kind):
+            return ("t.0#%d" % n, sp, np.array([(a, 0.0), (b, 0.0)]), np.zeros(2), kind)
+
+        def over(secs):
+            g = types.SimpleNamespace(lock=threading.Lock(), covers={"c": grading._tunnel_covers(secs)})
+            xs = np.arange(0.5, 100.0, 1.0)
+            m = grading._Planner._over_tunnels(g, xs, np.zeros(len(xs)))
+            return xs[m]
+        whole = over([sec(0, 0.0, 8.0, 1), sec(1, 8.0, 90.0, 2), sec(2, 90.0, 100.0, 1)])
+        self.assertEqual(whole.tolist(), np.arange(3.5, 97.0, 1.0).tolist())
+        parted = over([sec(0, 0.0, 40.0, 2), sec(1, 40.0, 50.0, 0), sec(2, 50.0, 100.0, 2)])
+        self.assertEqual(parted.tolist(), np.r_[np.arange(3.5, 37.0, 1.0), np.arange(53.5, 97.0, 1.0)].tolist())
+
     def test_own_roads_per_cell(self):
         # (each cell's verdict from its own plans: a road ending at an end of a tunnel's plans (a portal, or a join
         # between its sections: the Peripherique's trunk reaches its tube at one) is its approach; one ending 3.5 m off
@@ -2018,9 +2061,9 @@ class LevelWallsTest(unittest.TestCase):
         self.assertAlmostEqual(13.0 - (6.0 + share) - band, fitted[1][1])     # (the link's edge as built)
 
     def test_one_level_and_far_apart_unchanged(self):
-        """The link 1.5 m over the ramp (one level: WALL_CUT_M), or 30 m from it (their grounds clear of each other): no
-        line between them, the plans as they were."""
-        for gap, dz in ((9.3, 1.5), (30.0, 7.2)):
+        """The link 0.9 m over the ramp (a square of the terrain rises no more than its width), or 30 m from it (their
+        grounds clear of each other): no line between them, the plans as they were."""
+        for gap, dz in ((9.3, 0.9), (30.0, 7.2)):
             plans = self._pair(gap, dz)
             self.assertEqual(grading.level_walls(plans, [None, None]), 0)
             self.assertIsNone(plans[0][1].cut)
@@ -2037,22 +2080,20 @@ class LevelWallsTest(unittest.TestCase):
         face, fall = grading.level_boundary(9.3, 4.15, 5.15, 7.0, 8.0, -7.2)
         self.assertTrue(np.isnan(face))
         self.assertAlmostEqual(float(fall), 9.3 - line - band)
-        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 1.5)).all())
+        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 0.9)).all())
         self.assertTrue(np.isnan(grading.level_boundary(30.0, 7.0, 8.0, 4.15, 5.15, 7.2)).all())
 
-    def test_the_wall_runs_as_the_cutting_wall_does(self):
-        """level_runs: the wall between two roads at other levels starts where they stand more than WALL_CUT_M apart
-        and goes on while they stay more than roads.WALL_KEEP_M apart (#496: Bowker's ramp and its link, 2.10 to 1.91 m
-        apart along the road, had the wall on and off at 2 m, a 1.1 m step into the ramp's lanes where it went)."""
-        keep, cut = grading.roadsmod.WALL_KEEP_M, grading.WALL_CUT_M
-        dz = np.array([np.nan, 1.0, cut + 0.1, cut - 0.1, keep + 0.1, keep - 0.1, cut - 0.1, np.nan])
-        self.assertEqual(grading.level_runs(dz).tolist(), [False, False, True, True, True, False, False, False])
-        self.assertEqual(grading.level_runs(-dz).tolist(), grading.level_runs(dz).tolist())     # (either road the lower)
-        self.assertFalse(grading.level_runs(np.full(5, cut - 0.1)).any())       # (never over WALL_CUT_M: a slope)
-        # (the run's wall where it went on under WALL_CUT_M, as where it started; none without a run)
-        face, _fall = grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, cut - 0.1, wall=True)
-        self.assertTrue(np.isfinite(face))
-        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, cut + 0.1, wall=False)).all())
+    def test_a_wall_only_where_the_ground_between_is_steeper_than_45_degrees(self):
+        """The user, #953: "45 deg is ok". 1.5 m of ground between two roads' edges: a slope to 1.5 m apart, a wall over
+        that, whichever of them is the lower; and no road's own ground ends inside its edge where the wall has its room."""
+        edge, edge_o, room = 5.0, 4.0, 1.5
+        o = edge + edge_o + room
+        for sign in (1.0, -1.0):
+            self.assertTrue(np.isnan(grading.level_boundary(o, edge, 6.0, edge_o, 5.0, sign * 1.5)).all())
+            self.assertTrue(np.isfinite(grading.level_boundary(o, edge, 6.0, edge_o, 5.0, sign * 1.7)).any())
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        self.assertGreaterEqual(float(grading.level_boundary(edge + edge_o + band, edge, 6.0, edge_o, 5.0, 3.0)[0]), edge - 1e-9)
+        self.assertGreaterEqual(float(grading.level_boundary(edge + edge_o + band, edge, 6.0, edge_o, 5.0, -3.0)[1]), edge - 1e-9)
 
 
 class AbutmentWallsTest(unittest.TestCase):

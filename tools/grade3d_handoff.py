@@ -92,19 +92,20 @@ def _others(pl, xy, zs, near=3.0):
     return zs
 
 
-def _metrics(dv, z, cls, inside):
-    """{metric: (worst value over its limit's ratio, index of the sample)} of profile z (nan where unknown: skipped)."""
+def _metrics(dv, z, v, inside):
+    """{metric: (worst value over its limit's ratio, index of the sample)} of profile z (nan where unknown: skipped), driven at v
+    m/s (None: no major road, its steps alone)."""
     out = {}
     for name, (limit, _tol, fn, on) in dv.METRICS.items():
-        if fn is not dv._step and cls not in dv.SPEED_MS:
+        if fn is not dv._step and v is None:
             continue
-        v, first = fn(z, cls)
-        if not len(v):
+        got, first = fn(z, v)
+        if not len(got):
             continue
-        ok = inside[first:first + len(v)] & np.isfinite(v)
-        v = np.where(ok, v, 0.0)
-        k = int(np.argmax(v))
-        out[name] = (float(v[k]) / limit, first + k)
+        ok = inside[first:first + len(got)] & np.isfinite(got)
+        got = np.where(ok, got, 0.0)
+        k = int(np.argmax(got))
+        out[name] = (float(got[k]) / limit, first + k)
     return out
 
 
@@ -116,11 +117,12 @@ def check(name):
     add0 = dv.Report.add
     init0 = grading.PlanStore.__init__
 
-    def add(self, where, xy, z, inside, centre):
+    def add(self, where, xy, z, inside, centre, cap=np.inf):
         if centre:
             records.append((dict(where), np.asarray(xy, np.float64)[:, :2].copy(), np.asarray(z, np.float64).copy(),
-                            np.asarray(inside, bool).copy()))
-        return add0(self, where, xy, z, inside, centre)
+                            np.asarray(inside, bool).copy(),
+                            np.minimum(dv.driven(where["class"], where.get("kmh")), cap) if where["class"] in dv.SPEED_MS else None))
+        return add0(self, where, xy, z, inside, centre, cap)
 
     def init(self, *a, **k):
         init0(self, *a, **k)
@@ -131,10 +133,10 @@ def check(name):
     store = stores[-1]
     frame = None
     parts = []
-    for where, xy, zb, inside in records:
+    for where, xy, zb, inside, v in records:
         cls = where["class"]
-        built = _metrics(dv, zb, cls, inside)
-        bad = {m: v for m, v in built.items() if v[0] > 1.0}
+        built = _metrics(dv, zb, v, inside)
+        bad = {m: got for m, got in built.items() if got[0] > 1.0}
         if not bad:
             continue
         if frame is None:
@@ -151,7 +153,7 @@ def check(name):
             kind = "missing"
             solve_ratio = None
         else:
-            sol = _metrics(dv, zs, cls, inside)
+            sol = _metrics(dv, zs, v, inside)
             solve_ratio = sol.get(worst, (0.0, 0))[0]
             kind = "solve" if solve_ratio > 1.0 and solve_ratio >= 0.5 * ratio else "handoff"
         d = np.abs(zb - zs)

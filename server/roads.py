@@ -405,15 +405,6 @@ def in_map_only():
     return getattr(_MAP_ONLY, "on", False)
 
 
-def map_layer(feats):
-    """The map's own layer of a roads layer: the one a layer with roads moved by the 3D solve was made from
-    (grading.planned_roads keeps it), feature for feature the same; a layer nothing moved is its own. What a road IS
-    (its lanes, the carriageway it is paired with, its bridges' reach, its width and surface) is decided there, once,
-    for the cell that owns it and for the cells round it alike (#819): read from the moved lines it took the blocks of
-    every cell round to be solved first."""
-    return feats.__dict__.get("_bnge_map", feats)
-
-
 def _mode():
     """"" where level_ranges carries the solve's decks, "@map" where it is the map's alone (map_only, no hook)."""
     return "@map" if SOLVED_DECKS_HOOK is None or getattr(_MAP_ONLY, "on", False) else ""
@@ -841,7 +832,6 @@ def _skewed_ranges(feats):
     (2026-11-30). Each road's ranges are decided once on its owner copy (the copy in the cell holding its first point,
     _home_cells), from that cell and the eight round it (mapdata's _bnge_neighbours), a road being one whole line in
     every cell; a copy elsewhere reads the owner's answer. Kept on feats."""
-    feats = map_layer(feats)
     got = feats.__dict__.get("_skewed_ranges")
     if got is not None:
         return got
@@ -913,6 +903,10 @@ def _skewed_ranges_local(feats):
         out = [r for r in raw[i] if r[2] == "tunnel"]
         out += [(a, b, "bridge") for a, b in _merged(sp + [(a, b) for a, b, k in raw[i] if k == "bridge"])]
         out.sort()
+        floor = part_floor(feats, i, out)       # (what is too short to be built past the end of one is the bridge's: a
+        for n, (a, b, k) in enumerate(out):     # motorway's deck at the A61 stopped 1 m short of the road it goes on into)
+            if k == "bridge":
+                out[n] = (0.0 if n == 0 and a <= floor else a, 1.0 if n == len(out) - 1 and 1.0 - b <= floor else b, k)
         if out != list(raw[i]):
             got[i] = out
     return feats.__dict__.setdefault("_skewed_local", got)
@@ -1968,6 +1962,19 @@ def bridge_levels(feats, i):
     return lv * rings
 
 
+def _tag_ranges_of(feats, i, want):
+    """(starts, ends, starts, ends): feature i's stretches with OSM's bridge / tunnel tag (Overture's is_bridge / is_tunnel), by
+    want ("bridge" | "tunnel"), and those with a layer of its sign (above or below 0)."""
+    memo = feats.__dict__.get("_layer_rule_rows")
+    if memo is None:
+        memo = feats.__dict__["_layer_rule_rows"] = (_tag_rule_rows(feats.rules.get("flags"), "flags"),
+                                                     _tag_rule_rows(feats.rules.get("level"), "level"))
+    k = 1 if want == "bridge" else 2
+    (ff, fa, fb, fk), (lf, la, lb, lk) = memo
+    fs, ls = (ff == i) & (fk == k), (lf == i) & (lk == k)
+    return fa[fs], fb[fs], la[ls], lb[ls]
+
+
 def _layered(feats, i, want, spans):
     """Whether each (start, end) span of feature i's off-ground range of kind want ("bridge" | "tunnel") is OSM's layer
     alone: a level rule of its sign (layer above or below 0) overlaps it and no flag of that kind (OSM's bridge / tunnel
@@ -1976,15 +1983,8 @@ def _layered(feats, i, want, spans):
     Maillot's westbound Avenue du General de Gaulle, layer 1 with no bridge tag over the tunnels under it, was held
     6.35 m over its own eastbound carriageway beside it, the two at one node 20 m away, and its block had no answer). A
     range of neither (the lidar's elevated stretch) is a structure."""
-    memo = feats.__dict__.get("_layer_rule_rows")
-    if memo is None:
-        memo = feats.__dict__["_layer_rule_rows"] = (_tag_rule_rows(feats.rules.get("flags"), "flags"),
-                                                     _tag_rule_rows(feats.rules.get("level"), "level"))
-    k = 1 if want == "bridge" else 2
-    (ff, fa, fb, fk), (lf, la, lb, lk) = memo
-    fs, ls = (ff == i) & (fk == k), (lf == i) & (lk == k)
-    fa, fb, la, lb = fa[fs], fb[fs], la[ls], lb[ls]
-    return [bool(np.any((la < e) & (lb > s))) and not bool(np.any((fa < e) & (fb > s))) for s, e in spans]
+    fa, fb, la, lb = _tag_ranges_of(feats, i, want)
+    return [bool(((la < e) & (lb > s)).any() and not ((fa < e) & (fb > s)).any()) for s, e in spans]
 
 
 def bridge_layered(feats, i):
@@ -1993,11 +1993,27 @@ def bridge_layered(feats, i):
     return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
 
 
-def tunnel_layered(feats, i):
-    """Whether each tunnel_parts(feats, i) is OSM's layer alone (_layered), in the same ring/part order."""
+def _tunnel_spans(feats, i):
     rngs = level_ranges(feats, i)
     floor = part_floor(feats, i, rngs)
-    got = _layered(feats, i, "tunnel", [(a, b) for a, b, k in rngs if k == "tunnel" and b - a > floor])
+    return [(a, b) for a, b, k in rngs if k == "tunnel" and b - a > floor]
+
+
+def tunnel_layered(feats, i):
+    """Whether each tunnel_parts(feats, i) is OSM's layer alone (_layered), in the same ring/part order."""
+    got = _layered(feats, i, "tunnel", _tunnel_spans(feats, i))
+    return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
+
+
+def tunnel_under(feats, i):
+    """Whether the map has each tunnel_parts(feats, i) under the ground, in the same ring/part order: some of it is both
+    tagged a tunnel and at a layer below 0 (a part joins ways that touch: a building's passage at no layer and the covered
+    way after it at layer -1 are neither under the ground, #973). Overture's is_tunnel is any tunnel=*, a building's passage (tunnel=building_passage) too, which is on the
+    ground: OSM gives it no layer (of the 205 tunnel ways of the drivability sites on 2026-12-24, 149 of 154 with tunnel=yes
+    have a layer below 0, 45 of 50 passages none)."""
+    fa, fb, la, lb = _tag_ranges_of(feats, i, "tunnel")
+    start, end = np.maximum.outer(fa, la), np.minimum.outer(fb, lb)
+    got = [bool((np.maximum(start, s) < np.minimum(end, e)).any()) for s, e in _tunnel_spans(feats, i)]
     return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
 
 
@@ -2179,7 +2195,6 @@ def regional_unpaved(feats):
     roads, else (or when its unpaved ones are fewer roads than that) by the minor classes' together; the unpaved ones
     REGIONAL_MIN_ROADS roads or more either way. Each feature once. Kept on feats (_layer_memo: one made on a short
     layer's rows kept on the short side)."""
-    feats = map_layer(feats)
     return _layer_memo(feats, "_regional_unpaved", lambda: _regional_unpaved_made(feats))
 
 
@@ -2264,7 +2279,6 @@ RAMP_LANE_RULE = os.environ.get("BNE_RAMP_LANE_RULE", "on") != "off"
 def _lane_overrides(feats):
     """{feature: lanes} of the ramp lane rule (RAMP_LANE_RULE): its home cell's copy's (as lane_flow), once per
     Features; {} where no road of the layer is one the rule checks (no neighbour read). _layer_memo."""
-    feats = map_layer(feats)
 
     def make():
         if not RAMP_LANE_RULE:
@@ -2459,7 +2473,6 @@ def road_specs(feats, urban_fn=None, widths=None):
 
 def _road_specs_kept(feats, urban_fn=None, widths=None):
     """road_specs' list itself, the one remembered on feats when it was (callers must not change it)."""
-    feats = map_layer(feats)
     memo = feats.__dict__.setdefault("_road_specs", {})
     import europewalks
     import franceroads
@@ -2524,7 +2537,6 @@ def road_towns(feats, urban_fn=None):
     failed: designs.in_town then reads spec.urban, and revisit.fault keeps no build made then)."""
     if urban_fn is None:
         return [False] * len(feats)
-    feats = map_layer(feats)
     tk = ("towns", urban_fn)
     got = feats.__dict__.get("_road_specs", {}).get(tk)
     if got is None:
@@ -3172,7 +3184,6 @@ def lane_flow(feats):
     cell (I-95 by the Middle Branch: 4 lanes, 20.4 m, in one and the default 11.8 m in the other, a 4.3 m step where
     their tiles met; then 24.0 m against 20.4 m where the 3 x 3 round each saw another stretch of the chain). Pure
     given the cells; remembered on feats."""
-    feats = map_layer(feats)
     return _cell_memo(feats, "_lane_flow_home", lambda: _lane_flow_home(feats, 0))
 
 
@@ -4411,7 +4422,6 @@ def _lane_evidence(feats):
     of objects that are None, bool, int, float, str or numpy scalars; generated_counts a list of such; the lane parts
     None, scalars, exact dicts or exact lists / tuples of parts, a part a list / tuple of scalars and exact dicts of
     str keys and scalar values. Anything else (subclasses, proxies, other objects) raises TypeError."""
-    feats = map_layer(feats)
     got = feats.__dict__.get("_lane_evidence")
     if got is not None:
         return got
@@ -4496,7 +4506,6 @@ def width_rejected(feats):
     that are None, bool, int, float, str or numpy scalars; the width rule a mapgeom.RuleTable. Anything else raises
     TypeError. Made on a short input (a stand-in home copy, short lane evidence) it is kept on the short side
     (_layer_memo)."""
-    feats = map_layer(feats)
     return _layer_memo(feats, "_width_rejected", lambda: _width_rejected_made(feats))
 
 
@@ -4531,7 +4540,6 @@ def width_twin(feats):
     """(n,) bool: the one-way roads whose mapped width their lanes would reject (width_rejected's test), kept only
     for a twin carriageway to cap through the pairing: RoadRules.road_specs gives one that pairs with no twin its
     lanes' width (#496)."""
-    feats = map_layer(feats)
     got = feats.__dict__.get("_width_twin")
     if got is None:
         width_rejected(feats)
@@ -15130,8 +15138,7 @@ def _level_faces(info, roads, ground, narrow_fn=None):
             mine, theirs = np.full(len(xy), np.nan), np.full(len(xy), np.nan)
             mine[ok] = edge_at(fid, xy[ok], xy[ok] + out_n[ok])
             theirs[ok] = edge_at(f2, q[ok], xy[ok])
-            fc, _fall = grading.level_boundary(o, mine, halves[fid][1], theirs, halves[f2][1], zq - z,
-                                               grading.level_runs(np.where(np.isfinite(off), zq - z, np.nan)))
+            fc, _fall = grading.level_boundary(o, mine, halves[fid][1], theirs, halves[f2][1], zq - z)
             take = np.isfinite(fc) & ~(face <= fc)
             face[take] = fc[take]
             lfid[take] = f2

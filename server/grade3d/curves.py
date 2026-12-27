@@ -229,7 +229,8 @@ def _fit_many(knots, s, t, smooth):
 
 
 def fit_all(curves, s, t, smooth=0.0):
-    """[fit(curve, s, t, smooth) for each curve with its stations s and heights t], in one sparse solve."""
+    """[fit(curve, s, t, smooth) for each curve with its stations s and heights t], in one sparse solve: a
+    curve's last bits hang on the others solved with it."""
     out = [np.array([float(np.mean(x)) if len(x) else 0.0]) for x in t]    # (a path of no length: its one height)
     some = [p for p, c in enumerate(curves) if c.length > 0]
     if some:
@@ -250,12 +251,15 @@ def fit(curve, s, t, smooth=0.0):
 
 
 def _by_path(sm):
-    """({path: its samples at the joins and crossings}, {path: the volumes it is in}), made once for the samples: each
+    """({path: its samples at the joins and crossings}, {path: the volumes it is in}, {path: its samples at the joins}), made once for the samples: each
     path's events were found by running through every join, crossing and volume of the block."""
     lists = (sm.joins, sm.crossings, sm.volumes)
     got = sm.__dict__.get("_curves_by_path")
     if got is None or any(a is not b for a, b in zip(got[0], lists)) or got[1] != tuple(len(x) for x in lists):
-        ends, vols = {}, {}
+        ends, vols, joins = {}, {}, {}
+        for pa, ia, pb, ib in sm.joins:
+            joins.setdefault(pa, []).append(ia)
+            joins.setdefault(pb, []).append(ib)
         for pa, ia, pb, ib, *_ in sm.joins + sm.crossings:
             ends.setdefault(pa, []).append(ia)
             ends.setdefault(pb, []).append(ib)
@@ -263,35 +267,48 @@ def _by_path(sm):
             vols.setdefault(v[0], []).append(v)
             if v[2] != v[0]:
                 vols.setdefault(v[2], []).append(v)
-        got = sm.__dict__["_curves_by_path"] = (lists, tuple(len(x) for x in lists), ends, vols)
-    return got[2], got[3]
+        got = sm.__dict__["_curves_by_path"] = (lists, tuple(len(x) for x in lists), ends, vols, joins)
+    return got[2:]
 
 
 def _events(network, sm, p):
     """The stations of path p's events: each join and crossing, each part's start (a portal, a bridge end, a level change),
-    each end of a stretch where its volume meets another path's (a pair of volumes: the first and last of its run of
-    samples)."""
+    each end of a stretch where its volume meets another path's or one of the two clears the other (the first and last of
+    the pairs' run of samples), and on a structure the end of the vertical curve on which it leaves a join (its grade over its curvature: with
+    no breakpoint there a tunnel went 27 m and its street 9 m down to clear 5 m)."""
+    from .laws import law_of
+    from .network import placed
     sl = sm.of(p)
     s = sm.s[sl]
     ev = [float(x) for x in network.paths[p].start[1:]]
-    ends, vols = _by_path(sm)
+    ends, vols, joins = _by_path(sm)
     ev += [float(s[k]) for k in ends.get(p, ())]
     runs = {}
-    for pa, ia, pb, ib, _lay in vols.get(p, ()):
+    for pa, ia, pb, ib, lay in vols.get(p, ()):
         # (a path's own pairs at two levels are its neighbours at a change of level, its part boundaries above, unless the
         # two places are a turn apart: a helix over itself)
         if pa == pb == p and abs(float(s[ia]) - float(s[ib])) < 2.0 * MIN_KNOT_M:
             continue
         for q, k, o in ((pa, ia, pb), (pb, ib, pa)):
             if q == p:
-                runs.setdefault(o, set()).add(int(k))
+                runs.setdefault((o, lay.upper is not None), set()).add(int(k))
     for ks in runs.values():
         ks = np.array(sorted(ks))
         cut = np.flatnonzero(np.diff(ks) > 1)
         first = np.r_[ks[0], ks[cut + 1]]
         last = np.r_[ks[cut], ks[-1]]
         ev += [float(s[k]) for k in np.r_[first, last]]
-    return np.asarray(sorted(ev), np.float64)
+    n = sl.stop - sl.start
+    for i in {int(k) % n for k in joins.get(p, ())}:
+        for step in (-1, 1):
+            if 0 <= i + step < n:
+                m = network.members[int(sm.member[sl.start + i + step])]
+                if m.kind not in ("ground", "rail"):
+                    grade, radius, _kmh, drive = law_of(m, False)
+                    x = float(s[i]) + step * grade * max(radius, drive)
+                    if 0.0 < x < float(s[-1]):
+                        ev.append(x)
+    return placed(sorted(ev))
 
 
 def _fill(knots):
@@ -312,22 +329,28 @@ def _on(st, x):
 def knots_all(network, sm, paths, ground_t):
     """[knots_of(network, sm, p, ground_t[k]) for k, p in enumerate(paths)]: the paths of a solve unit refined together, each
     round's fits of the paths still off their ground one banded solve."""
-    out = [None] * len(paths)
+    kinds = np.array([m.kind in ("ground", "rail") for m in network.members], bool)
+    return knots_many([_events(network, sm, p) for p in paths], [np.asarray(sm.s[sm.of(p)], np.float64) for p in paths],
+                      [kinds[sm.member[sm.of(p)]] for p in paths], ground_t)
+
+
+def _within(must, k, length):
+    return np.zeros(0) if must is None else np.clip(np.asarray(must[k], np.float64), 0.0, length)
+
+
+def knots_many(events, stations, on_ground, ground_t, must=None):
+    """knots_all by the lines alone: each one's events (their stations), its samples' stations (ascending from 0 to its
+    length), which of them are on the ground, and their ground; must: the stations each has a breakpoint at whatever else."""
+    out = [None] * len(stations)
     live = []                                                   # (index, knots, stations of the ground, their ground)
-    stations = []
-    for k, p in enumerate(paths):
-        sl = sm.of(p)
-        st = np.asarray(sm.s[sl], np.float64)
-        stations.append(st)
+    for k, (ev, st, on) in enumerate(zip(events, stations, on_ground)):
         length = float(st[-1])
         if length < MIN_KNOT_M:
-            out[k] = np.array([0.0, length])
+            out[k] = np.unique(np.r_[0.0, length, _within(must, k, length)])
             continue
-        out[k] = np.unique(_on(st, _fill(_merge(_events(network, sm, p), length))))
-        mem, inv = np.unique(sm.member[sl], return_inverse=True)
-        kinds = np.array([network.members[int(i)].kind in ("ground", "rail") for i in mem])[inv.ravel()]
-        if kinds.any():
-            live.append((k, sm.s[sl][kinds], np.asarray(ground_t[k], np.float64)[kinds]))
+        out[k] = np.unique(np.r_[_on(st, _fill(_merge(np.asarray(ev, np.float64), length))), _within(must, k, length)])
+        if on.any():
+            live.append((k, st[on], np.asarray(ground_t[k], np.float64)[on]))
     while live:
         _c, at = _fit_many([out[k] for k, _s, _t in live], [s for _k, s, _t in live], [t for _k, _s, t in live], 0.0)
         again = []

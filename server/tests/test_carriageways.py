@@ -98,39 +98,3 @@ class SoftLawTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class BlockCacheTest(unittest.TestCase):
-    def test_a_3d_block_reads_back_as_written(self):
-        import tempfile
-        import plancache
-        from grade3d.region import Block
-        a = np.array([[0.0, 0.0], [4.0, 0.0]])
-        b = np.array([[4.0, 0.0], [8.0, 0.0]])
-        blk = Block((np.array([0.0, 0.0]), np.array([1500.0, 1500.0])),
-                    {("w1", "set"): (a, b, np.array([1.0, 1.5]), np.array([1.5, 2.0])),
-                     ("w2", "deck"): (a[:1], b[:1], np.array([7.0]), np.array([7.5]))},
-                    3.5, {"status": "Solved", "rows": 12}, [("w1", np.array([1.0, 2.0]), np.array([3.0, 4.0]))],
-                    {("w3", "set"): (a, b, np.array([[0.0, 0.5], [0.0, 0.8]]), np.array([[0.0, 0.8], [0.0, 0.2]]))})
-        with tempfile.TemporaryDirectory() as d:
-            pc = plancache.PlanCache(d, "t")
-            self.assertTrue(pc.block_store("3_4", -1, 2, blk))
-            back = pc.block_load("3_4", -1, 2)
-            self.assertIsNone(pc.block_load("3_4", 0, 2))
-        self.assertEqual(set(back.prof), set(blk.prof))
-        for k in blk.prof:
-            for x, y in zip(back.prof[k], blk.prof[k]):
-                np.testing.assert_array_equal(x, y)
-        np.testing.assert_array_equal(back.core[1], blk.core[1])
-        self.assertEqual(back.diagnostics, blk.diagnostics)
-        self.assertEqual(back.seconds, 3.5)
-        (f, p, q), = back.decks
-        self.assertEqual(f, "w1")
-        np.testing.assert_array_equal(np.r_[p, q], [1.0, 2.0, 3.0, 4.0])
-        # (its pushes in plan, which the build reads: a block read back built its roads unpushed, #552)
-        self.assertEqual(set(back.moves), set(blk.moves))
-        for k in blk.moves:
-            for x, y in zip(back.moves[k], blk.moves[k]):
-                np.testing.assert_array_equal(x, y)
-
-

@@ -165,3 +165,13 @@ def test_the_paths_of_a_call_are_fitted_as_each_alone():
     np.testing.assert_allclose(got[0], curves.fit(a, sa, ta, 1e-3), atol=1e-9)
     np.testing.assert_allclose(got[1], curves.fit(b, sb, tb, 1e-3), atol=1e-9)
     np.testing.assert_allclose(curves.fit_all([curves.Curve([0.0, 0.0])], [[0.0]], [[6.0]]), [[6.0]])
+
+
+def test_the_line_a_road_is_weighed_against_is_the_same_whatever_roads_are_fitted_with_it():
+    # (to the last bit: the A20's roads came out apart by which of its cells was solved first)
+    from grade3d import problem
+    roads = [(curves.Curve(np.arange(0.0, 8.0 * n + 1.0, 8.0)), np.linspace(0.0, 8.0 * n, 5 * n)) for n in range(3, 40)]
+    t = [250.0 + 6.0 * np.sin(s / 31.0 + k) for k, (_c, s) in enumerate(roads)]
+    got = problem._fitted([c for c, _s in roads], [s for _c, s in roads], t)
+    for (c, s), z, g in zip(roads, t, got):
+        np.testing.assert_array_equal(g, problem._fitted([c], [s], [z])[0])

@@ -5,6 +5,8 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -47,6 +49,11 @@ UPDATE = "python server/tests/drivability.py --update {}"
 
 
 compare = dv.compare
+
+
+def no_corner(_fid, xy):
+    """A corner speed (dv._corner_speeds') no bend lowers."""
+    return np.full(len(xy), np.inf)
 
 
 def drivability_failures(measured, baseline, sites=dv.SITES):
@@ -214,7 +221,37 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(dv.score({"parts": {}}), 0)
 
 
+class CornerSpeedTest(unittest.TestCase):
+    def test_a_road_all_bridge_is_slowed_by_the_bends_it_lies_between(self):
+        # (M1 Ireland's roundabout bridge, 87 m between two bends taken at 13 m/s: read at its posted 80 km/h)
+        lines = {"west": [(-60.0, 60.0), (-60.0, 10.0), (-55.0, 0.0), (-40.0, 0.0)], "deck": [(-40.0, 0.0), (40.0, 0.0)],
+                 "east": [(40.0, 0.0), (55.0, 0.0), (60.0, 10.0), (60.0, 60.0)]}
+        spec = SimpleNamespace(cls="primary", width=8.0)
+        cell = SimpleNamespace(ids=list(lines), parts=lambda i: [[np.array(list(lines.values())[i])]])
+        only = lambda *ids: lambda f: [spec if k in ids else None for k in f.ids]
+        roads = SimpleNamespace(road_specs=only("west", "east"), bridge_specs=only("deck"), tunnel_specs=only())
+        nodes = {"west": [("a", -40.0, 0.0)], "deck": [("a", -40.0, 0.0), ("b", 40.0, 0.0)], "east": [("b", 40.0, 0.0)]}
+        with mock.patch.object(dv.mapgeom, "enu_xy", lambda f, frame, ring: (ring[:, 0], ring[:, 1])):
+            speed = dv._corner_speeds([cell], None, nodes, roads)
+        cap = speed("deck", np.array([[-40.0, 0.0], [0.0, 0.0], [40.0, 0.0]]))
+        self.assertTrue(np.isfinite(cap).all() and cap[1] > cap[0] and cap[1] > cap[2], cap)
+
+
 class TrackTest(unittest.TestCase):
+    def test_a_bump_is_read_at_the_road_s_posted_limit_and_at_its_class_s_speed_where_none_is_posted(self):
+        x = np.arange(41.0)
+        xy, z, inside = np.column_stack((x, 0 * x)), 0.02 * np.maximum(0.0, 20.0 - np.abs(x - 20.0)), np.ones(41, dtype=bool)
+        def lift(cap=np.inf, **posted):
+            report = dv.Report()
+            report.add({"surface": "ground", "part": "r", "class": "primary", **posted}, xy, z, inside, centre=True, cap=cap)
+            return report.parts["ground:r"]["lift_g"]
+        at = lambda v: v * v * 2 * 5 * 0.02 / 25 / dv.G
+        self.assertAlmostEqual(lift(), at(25.0))
+        self.assertAlmostEqual(lift(kmh=None), at(25.0))
+        self.assertAlmostEqual(lift(kmh=50.0), at(50 / 3.6))
+        self.assertAlmostEqual(lift(kmh=108.0), at(30.0))
+        self.assertAlmostEqual(lift(cap=10.0, kmh=50.0), at(10.0))       # (what a corner allows, the lower)
+
     def test_empty_invalid_and_subthreshold_tracks(self):
         xy = np.column_stack((np.arange(4), np.zeros(4)))
         inside = np.ones(4, dtype=bool)
@@ -487,14 +524,14 @@ class JoinTest(unittest.TestCase):
 
         def deck(fid, a, b, y, dz):
             x = np.arange(a, b + 0.5, 1.0)
-            return SimpleNamespace(surface="bridge", fid=fid, spec=SimpleNamespace(cls="motorway"),
+            return SimpleNamespace(surface="bridge", fid=fid, spec=SimpleNamespace(cls="motorway", kmh=None),
                                    xy=np.c_[x, np.full(len(x), y)], z=10.0 + 0.04 * x + dz)
         a, b = deck("road1", 0.0, 40.0, 0.0, 0.0), deck("road2", x0, x0 + 40.0, aside, up)
         nodes = {"road1": [(1, 0.0, 0.0), (7, 40.0, 0.0)], "road2": [(7, 40.0, 0.0)]}
         got = {}
-        report = SimpleNamespace(add=lambda where, xy, z, inside, centre: got.update(
-            {m: float(fn(z, "motorway")[0].max()) for m, (_l, _t, fn, _on) in dv.METRICS.items()}))
-        dv._measure_structure(report, a, [a, b], lambda q: np.full(len(q), -50.0), nodes,
+        report = SimpleNamespace(add=lambda where, xy, z, inside, centre, cap: got.update(
+            {m: float(fn(z, np.minimum(dv.driven("motorway", None), cap))[0].max()) for m, (_l, _t, fn, _on) in dv.METRICS.items()}))
+        dv._measure_structure(report, a, [a, b], lambda q: np.full(len(q), -50.0), nodes, no_corner,
                               {"road1": a.xy, "road2": b.xy})
         return got
 
@@ -547,8 +584,8 @@ class DrawnLineTest(unittest.TestCase):
         np.testing.assert_array_equal(deck[3], part[3])
 
         tracks = {}
-        report = SimpleNamespace(add=lambda where, xy, z, inside, centre: tracks.update({where["part"]: xy} if centre else {}))
-        dv._measure_ground(report, [f], FRAME, flat, roads)
+        report = SimpleNamespace(add=lambda where, xy, z, inside, centre, cap: tracks.update({where["part"]: xy} if centre else {}))
+        dv._measure_ground(report, [f], FRAME, flat, roads, no_corner)
         np.testing.assert_allclose(tracks["eB"][tracks["eB"][:, 0] > 100.0][:, 1], -8.7, atol=0.05)
 
         st = dv._structure("bridge", *deck[:4], flat)

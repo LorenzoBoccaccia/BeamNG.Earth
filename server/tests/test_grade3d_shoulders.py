@@ -66,12 +66,25 @@ def test_a_deck_beside_a_road_it_does_not_clear_shares_the_room():
 
 
 def test_two_roads_on_the_ground_within_a_walls_height_share_the_room():
-    # (a road 1 m under one beside it, less than grading.WALL_CUT_M: no wall, their bands share the room alike; the
-    # higher one's ground cannot hang over the lower one's lanes)
+    # (a road 1 m under one beside it: no wall, the ground climbs 1 m between them at 45 degrees, their bands share the
+    # rest of the 2 m between their lanes alike; the higher one's ground cannot hang over the lower one's lanes)
     ms = [_m("top", _line(-100, 0, 100, 0)), _m("trench", _line(-100, 10, 100, 10))]
     got = _edges(ms, {"top": 10.0, "trench": 9.0})
-    assert np.isclose(got["top"][0], 5.0, atol=0.05) and np.isclose(got["top"][1], 6.0), got
-    assert np.isclose(got["trench"][1], 5.0, atol=0.05) and np.isclose(got["trench"][0], 6.0), got
+    assert np.isclose(got["top"][0], 4.5, atol=0.05) and np.isclose(got["top"][1], 6.0), got
+    assert np.isclose(got["trench"][1], 4.5, atol=0.05) and np.isclose(got["trench"][0], 6.0), got
+
+
+def test_no_edge_jumps_as_two_roads_part_in_height():
+    # (the user, #953: "we shouldn't have step if we build things with my process, by construction": a wall's room, on at
+    # one height apart and off at another, moved a road's edge 1.3 m in one metre at Bologna; now it moves no more than
+    # the height does)
+    got = []
+    for dz in np.arange(0.0, 4.0, 0.1):
+        ms = [_m("top", _line(-100, 0, 100, 0)), _m("trench", _line(-100, 11, 100, 11))]
+        e = _edges(ms, {"top": 10.0, "trench": 10.0 - dz})
+        got.append((e["top"][0], e["trench"][1]))
+    assert np.abs(np.diff(np.array(got), axis=0)).max() <= 0.1 + 1e-6, got
+    assert got[-1][0] < got[0][0] - 0.5, got
 
 
 def test_the_lower_roads_wall_keeps_its_band_and_the_two_bands_share_the_rest():

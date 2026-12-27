@@ -73,8 +73,7 @@ def _neighbour_keys(key):
 
 def _neighbours(md, key, keys=None):
     """The roads layers of the eight cells round key (or of keys) as the map has them (roads.map_only), whoever asks: what
-    is read of them is what the roads are (roads.map_layer), never where the 3D solve moved them, so no block under
-    them is solved for it (#819). Asked at once (one after another, cold, they held a fresh place's first road tile
+    is read of them is what the roads are, so nothing under them is solved for it (#819). Asked at once (one after another, cold, they held a fresh place's first road tile
     ~7 s: 2026-10-27 A/B)."""
     import roads
     keys = _neighbour_keys(key) if keys is None else keys

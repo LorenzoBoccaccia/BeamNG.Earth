@@ -187,6 +187,7 @@ def measure_lines(ml, z, x0, y0, decks, floors, px, py, radius, crossers=None):
             continue
         fid = str(ml.get("road_id", [str(k)] * len(ml["road"]))[k])
         cls = ml.get("road_cls", [None] * len(ml["road"]))[k]
+        kmh = ml.get("road_kmh", [None] * len(ml["road"]))[k]
         d = np.gradient(centre, axis=0)
         normal = np.c_[-d[:, 1], d[:, 0]] / np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
         tangent = d / np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
@@ -257,7 +258,7 @@ def measure_lines(ml, z, x0, y0, decks, floors, px, py, radius, crossers=None):
                             m = seg_in & (kinds[m0:m1] == surface)
                             if not m.any():
                                 continue
-                            report.add({"part": fid, "class": cls, "surface": surface}, p[m0:m1], zz[m0:m1],
+                            report.add({"part": fid, "class": cls, "kmh": kmh, "surface": surface}, p[m0:m1], zz[m0:m1],
                                        m, centre=is_centre)
                             tracks += 1
                             added = True

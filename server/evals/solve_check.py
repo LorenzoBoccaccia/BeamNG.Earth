@@ -7,7 +7,7 @@
 
 Per junction, in its own process (Earth's state is per process; a time limit per junction, --timeout): every 3D block
 the build asks for under the map cells of the square AREA_M each side of its point (each cell's blocks and CELL_PAD_M
-round it, as region.cell_profiles and grading._planned_roads read them), each solved once (grade3d.region.block: its
+round it, as region.cell_profiles reads them), each solved once (grade3d.region.block: its
 laws, its least-cost answer, its rule's one answer, its room between roads beside each other). A block whose solve
 raises is a failure, named by its message (grade3d.solve.NotSolved: the block and its region). The map data comes from
 Earth's cache, what it lacks fetched, as the eval does.

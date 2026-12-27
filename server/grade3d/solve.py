@@ -12,8 +12,13 @@ them as z = B c). Rows are written only where something happens:
 - a clearance: the upper over the lower by its need, at the stations of its pairs CLEAR_STEP_M apart at most (the curves
   are cubic between: the measure reads them every metre);
 - one pavement (problem "lean", samples.shared_ground): two roads on the ground that overlap or run side by side into a join
-  stand at one height: |z_a - z_b at the foot of a on b's line| at most its lean;
-- a grade law: every control coefficient of the grade (curves.grade_rows: the grade lies between them) at most the
+  stand at one height: |z_a - z_b at the foot of a on b's line| at most its lean. We infer it, the map does not make it: it gives way
+  as little as the map's clearances and joins need (_tie_rows, #555), and what gave way is named (parted);
+- the laws a road is driven by, which give way where nothing else can (the user, 2026-12-23, #555): |row| at most its limit
+  plus an excess, in g, that costs LAW_W times the earthwork's weight a metre, LAW_RISE times that past LAW_KNEE_G, so an
+  excess spreads along the road. Up to the limit nothing is charged, and past it so much that a block whose laws can
+  all hold keeps them. A fast road's change of grade is more g, so it gives way last. What gave way is named (past).
+  A clearance, a join of the map and what is below are never eased. The laws: a grade law: every control coefficient of the grade (curves.grade_rows: the grade lies between them) at most the
   loosest segment limit of its span, and each segment stricter than that held once more at its midpoint at its own limit
   (a span of one law is that law; #867); a vertical curve law and a major road's drive law: |z''| at every breakpoint
   (z'' is linear between them) at most 1 / R, 1 / the drive radius;
@@ -23,15 +28,18 @@ them as z = B c). Rows are written only where something happens:
 The earthwork is linear in depth, per control height: w_k |c_k - tau_k|, tau the control heights of the curve that fits
 the terrain, w_k the metres of path, times the carriageway's width, times (speed / REF)^2 that its basis function
 carries (laws' weight per sample, spread by the basis: a deck and a tunnel cost nothing). A tunnel's entrance (invariant
-1) holds unless a law cannot reach it, and then yields as little as the laws need: an order of solves, not a weight. A
+1) holds unless a law cannot reach it, or the tunnel has no room there under the ground over it or under a line on the
+ground (_lifts: that line stays near its ground), and then yields as little as they need: an order of solves, not a weight. A
 block with entrances is solved first for the least sum of |z - the approach road's line| at them under every row; then
 for the least cost with that sum held (to PORTAL_HOLD_M), from the first's basis (LP.first; the coordinator's ruling on
 #728: invariant 1 is lexicographic). As a weight (1000 times the approach's earthwork per m) it stood 10x over the
 earthwork's largest: lower, Popoli's portals moved 4.7 m; at it, HiGHS took 629 s to find no answer at Vienna's A23,
 proved in 2.6 s at a tenth (#709). What the earthwork leaves free is smoothed: LAMBDA times
 the earthwork's weight per m on |z''| at each breakpoint (a deck's or a tunnel's shape between its ends). A tunnel's
-controls are held to its profile between its ends (_profile, TUBE_W). A free piece (_free: paths the map's joins hold
-together, all decks and tunnels) sits nearest its ground's curve, by a millionth.
+controls are held to its profile between its ends (_profile, TUBE_W). A height that costs no
+earthwork (a deck's, a tunnel's, an approach's that may rise at no cost) pays a millionth of it, TIE_FREE, for each
+metre off its reference (problem.reference: a structure's the line between its landings, a ground road's its terrain):
+nothing else holds a viaduct down, and its decks stood 109 m over the ground at the Nanpu Bridge (#941).
 
 With no answer the problem contradicts itself and nothing is made of it (NotSolved, naming where it is: the block, its
 region and its place, #210). What contradicts is searched on the test and eval side, never where a player waits for
@@ -53,9 +61,35 @@ LAMBDA = 1.0e-3             # of the median earthwork weight per m: the smoothne
 PORTAL_HOLD_M = 0.01        # m: the entrances' least total offset (the first solve's) is held to within this after it
 PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
 TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
-TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a free piece's height off its ground's curve
+LAW_W = 1000.0              # of the median earthwork weight per m: a metre of road past a law by 1 g (_law_rows), and ...
+LAW_RISE = 10.0             # ... this many times it past LAW_KNEE_G, so an excess spreads along the road
+LAW_KNEE_G = 0.05           # g
+CURVE_SHARE = 0.1           # of LAW_W: a vertical curve's first LAW_KNEE_G past its limit, weighed against the earth it saves (past
+                            # that, a law's price). At 0.1 Prague moves 11 % less earth, 7 roads past their curve; at
+                            # 0.03 and 0.01 5 and 4 % less again, 26 and 47 roads past it (#791)
+LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first)
+LIFT_FIRST = 10.0           # ... and a m a line on the ground stands over its ground above a tunnel, or a tunnel over its most
+                            # under the ground (_lifts): dearer than the tunnel's
+                            # two entrances going down for it, cheaper than their approaches past a law
+LIFT_HOLD_M = 0.01          # m: their least total lift (the first solve's) is held to within this after it
+DRIVE_FIRST = 10.0          # ... and a g m of a major road's drive law's, this many times that (LAW_RISE times more past LAW_KNEE_G):
+                            # there a road gives up to 10 g m of grade or curve to save 1 g m of drive, no more. At 100
+                            # Yan'an's (-2, 1) and (-3, 1) halved an excess they cannot remove for 28 and 42 % more
+                            # earthwork, a primary 5.5 m further up and a grade 0.139 past; the other blocks measured
+                            # answer alike at 10 and 100 (the coordinator on #555)
+DRIVE_HOLD_GM = 1.0e-3      # g m: the drive law's least excess (the first solve's) is held to within this after it
+TIE_FIRST = 1.0             # m of a tunnel entrance's offset a m2 of an inferred tie's excess costs in the first solve (a m past
+                            # its limit over a m of road, _tie_rows): 100 m2 of it weigh as much as 1 g m of grade or curve
+TIE_HOLD_M2 = 1.0e-5        # m2: the ties' least excess (the first solve's) is held to within this after it
+TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a height that costs no earthwork, off its reference
+AIM_M = 100.0               # m of road: a metre an end that goes on past the program (a chain's "aim") is off where it aims costs what the
+                            # earth of so much road a metre up does
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
                             # dipped 11 cm short between two stations at Popoli's A25)
+COST_MAX = 1.0e4            # the largest cost HiGHS is given, the objective in units that make it so: at 6e6 (m2 of earth times a
+                            # law's price) its simplex stopped on Prague's trunk fork, its dual values too large, "Not Set";
+                            # at 1e5 on three streets at Bologna's 929, a reduced cost 2.5e-7 off by rounding alone where HiGHS
+                            # allows 1e-7 whatever the costs are (#791)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -86,6 +120,13 @@ class Result:
     first_s: float = None
 
 
+def _scaled(cost):
+    """(cost over k, k): its largest COST_MAX at most."""
+    cost = np.asarray(cost, np.float64)
+    k = max(1.0, float(np.abs(cost).max(initial=0.0)) / COST_MAX)
+    return cost / k, k
+
+
 def _run(lp, options):
     import highspy
     h = highspy.Highs()
@@ -96,7 +137,7 @@ def _run(lp, options):
     m = highspy.HighsLp()
     A = sp.csc_matrix(lp.A)
     m.num_col_, m.num_row_ = int(A.shape[1]), int(A.shape[0])
-    m.col_cost_ = np.asarray(lp.cost, np.float64)
+    m.col_cost_ = _scaled(lp.cost)[0]
     m.col_lower_, m.col_upper_, m.row_lower_, m.row_upper_ = (np.clip(np.asarray(v, np.float64), -inf, inf)
                                                               for v in (lp.col_lo, lp.col_hi, lp.lo, lp.hi))
     m.a_matrix_.format_ = highspy.MatrixFormat.kColwise
@@ -106,9 +147,9 @@ def _run(lp, options):
     m.a_matrix_.num_col_, m.a_matrix_.num_row_ = m.num_col_, m.num_row_
     first_s, nit0 = None, 0
     if lp.first is not None:
-        # (the first of an order of solves: its own costs; then the LP's, with what it reached held by one more row,
+        # (the first of an order of solves: its own costs; then the LP's, with what it reached held by a row more each,
         # from its basis)
-        m.col_cost_ = np.asarray(lp.first, np.float64)
+        m.col_cost_ = _scaled(lp.first)[0]
     h.passModel(m)
     t0 = time.perf_counter()
     h.run()
@@ -117,21 +158,22 @@ def _run(lp, options):
         first_s = time.perf_counter() - t0
         info = h.getInfo()
         nit0 = int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
-        idx = np.flatnonzero(lp.first).astype(np.int32)
-        h.addRow(-inf, float(info.objective_function_value) + lp.hold, len(idx), idx,
-                 np.asarray(lp.first, np.float64)[idx])
+        x = np.asarray(h.getSolution().col_value, np.float64)
+        for held, slack in lp.held:
+            idx = np.flatnonzero(held).astype(np.int32)
+            h.addRow(-inf, float(held @ x) + slack, len(idx), idx, np.asarray(held, np.float64)[idx])
         n = int(A.shape[1])
-        h.changeColsCost(n, np.arange(n, dtype=np.int32), np.asarray(lp.cost, np.float64))
+        h.changeColsCost(n, np.arange(n, dtype=np.int32), _scaled(lp.cost)[0])
         h.run()
         status = h.modelStatusToString(h.getModelStatus())
-    sol, info = h.getSolution(), h.getInfo()
+    sol, info, k = h.getSolution(), h.getInfo(), _scaled(lp.cost)[1]
     nit = nit0 + int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
     ray = None
     if status == "Infeasible":
         _st, has, vals = h.getDualRay()
         ray = np.asarray(vals, np.float64)[:A.shape[0]] if has else None
-    return Result(status, np.asarray(sol.col_value, np.float64), float(info.objective_function_value),
-                  np.asarray(sol.row_dual, np.float64)[:A.shape[0]], nit, ray=ray, first_s=first_s)
+    return Result(status, np.asarray(sol.col_value, np.float64), k * float(info.objective_function_value),
+                  k * np.asarray(sol.row_dual, np.float64)[:A.shape[0]], nit, ray=ray, first_s=first_s)
 
 
 def _highs_worker():
@@ -223,7 +265,8 @@ class LP:
     define the costs' parts, never relaxed); lay the layout (Z, off, coff, N, ...).
 
     first (costs, or None): an order of solves. The least of first x under the rows comes first; then the least of cost x
-    with first x held at that least plus hold (one more row, from the first solve's basis)."""
+    with each of held [(costs, slack)] kept at what it was there plus its slack (a row more each, from the first solve's
+    basis)."""
     cost: np.ndarray
     A: sp.csr_matrix
     lo: np.ndarray
@@ -233,7 +276,7 @@ class LP:
     groups: list
     lay: dict = field(default_factory=dict)
     first: np.ndarray = None
-    hold: float = 0.0
+    held: list = ()
 
 
 def lp_of(cost, A_ub=None, b_ub=None, A_eq=None, b_eq=None, bounds=None):
@@ -280,6 +323,10 @@ class _Rows:
         """|M x| <= lim: one ranged row each."""
         lim = np.asarray(lim, np.float64)
         self._put(M, -lim, lim, group)
+
+    def between(self, M, lo, hi, group):
+        """lo <= M x <= hi."""
+        self._put(M, lo, hi, group)
 
     def eq(self, M, v, group):
         """M x = v."""
@@ -341,24 +388,9 @@ def _implied(A, lo, hi):
     return out
 
 
-def _free(couplings, off, ab, n, w):
-    """[flat sample indices of each free piece]: the samples the paths and the map's joins (couplings "eq") hold
-    together, none of them costing earthwork (laws: a deck's, a tunnel's): nothing else puts the piece at a height."""
-    from scipy.sparse.csgraph import connected_components
-    if not n:
-        return []
-    along = np.setdiff1d(np.arange(n - 1), off[1:-1] - 1)          # (each sample and the next on its path)
-    eq = np.array([k for k, c in enumerate(couplings) if c[4] == "eq"], np.int64)
-    ea = np.r_[along, ab[eq, 0]] if len(eq) else along
-    eb = np.r_[along + 1, ab[eq, 1]] if len(eq) else along + 1
-    ncomp, comp = connected_components(sp.coo_matrix((np.ones(len(ea)), (ea, eb)), shape=(n, n)), directed=False)
-    held = np.zeros(ncomp, bool)
-    held[comp[w > 0]] = True
-    return [np.flatnonzero(comp == g) for g in np.flatnonzero(~held)]
-
-
-def _limit(c, u, key):
-    """(k,) the least positive c[key] (per sample) within a sample step of each station u of the path: inf where none."""
+def _limit(c, u, key, most=False):
+    """(k,) the least positive c[key] (per sample) within a sample step of each station u of the path: inf where none.
+    most: the greatest."""
     s, v = np.asarray(c["s"], np.float64), np.asarray(c[key], np.float64)
     h = float(c["step"]) + 1e-9
     lo = np.searchsorted(s, u - h, "left")
@@ -368,7 +400,7 @@ def _limit(c, u, key):
         seg = v[a:b]
         seg = seg[seg > 0]
         if len(seg):
-            out[j] = seg.min()
+            out[j] = seg.max() if most else seg.min()
     return out
 
 
@@ -492,12 +524,48 @@ def _under(chains, couplings):
     return {p: np.array(sorted(v), np.int64) for p, v in out.items()}
 
 
+def _tubes(c):
+    """[(first, end, height)] of a chain's tunnels, samples first .. end - 1; height: the higher of its entrances' ground."""
+    t, tube = np.asarray(c["t"], np.float64), np.asarray(c["tube"], bool)
+    edge = np.flatnonzero(np.diff(np.r_[False, tube, False].astype(np.int8)))
+    return [(a, b, max(t[max(a - 1, 0)], t[min(b, len(t) - 1)])) for a, b in zip(edge[::2].tolist(), edge[1::2].tolist())]
+
+
+def _lifts(chains, couplings, ab, at_tau, off):
+    """[(flat samples (k,), the most height of each (k,))], one group a price in the first solve, where a tunnel has no room at
+    its entrances' height:
+    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,)), or as
+      high as the tunnel at its own most needs them (the heightmap may read the tunnel's cutting under the line too);
+    - under the ground over it (the chain's "most", laws.under_ground): the tunnel's own stretch, at most that.
+    So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left."""
+    tubes = [_tubes(c) for c in chains]
+    over = {}
+    for k, c in enumerate(couplings):
+        j = c[3] % len(chains[c[2]]["t"])
+        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])] and chains[c[2]]["tube"][j]:
+            top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
+            most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
+            z = max(at_tau[u] + _curves.FIT_TOL_M, most + float(c[5]) if np.isfinite(most) else -np.inf)
+            if z - float(c[5]) < top:
+                lines = over.setdefault((c[0], c[2]), {})
+                lines[u] = max(z, lines.get(u, -np.inf))
+    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(over.items())]
+    for p, c in enumerate(chains):
+        most = np.asarray(c["most"], np.float64)
+        for a, b, top in tubes[p]:
+            low = np.flatnonzero(most[a:b] < top) + a
+            for run in np.split(low, np.flatnonzero(np.diff(low) > 1) + 1) if len(low) else ():
+                out.append((int(off[p]) + run, most[run]))
+    return out
+
+
 def _portals(chains, wm):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
     on the ground whose earthwork costs something: the station of the member boundary between the two samples, the
-    approach's terrain at its sample."""
+    approach's terrain at its sample; and each end of a tunnel joined to nothing (chain "mouths"), at the ground there."""
     out = []
     for p, c in enumerate(chains):
+        out += [(p, float(e), float(np.interp(e, c["s"], c["t"]))) for e in c["mouths"]]
         tube, on, s = np.asarray(c["tube"], bool), np.asarray(c["ground"], bool), np.asarray(c["s"], np.float64)
         for i in np.flatnonzero(tube[:-1] != tube[1:]).tolist():
             a, b = (i, i + 1) if not tube[i] else (i + 1, i)           # (the approach's sample, the tube's)
@@ -524,10 +592,11 @@ def _profile(chains, joined, off, coff, N, Z):
     height, the grade of the segment out of the tube there (linear in the controls); the curve's height off it at every
     PROFILE_EVERY-th sample of the tube, each costing the metres it stands for:
     - an end with a road outside it in its chain is a junction: its height and the grade there;
-    - an end the map joins to another road (joined: flat sample indices of the couplings "eq") its height, the grade free:
+    - an end the map joins to another road (joined: flat sample indices of the couplings "eq"), and the mouths of a
+      tunnel joined to nothing (chain "mouths"), its height, the grade free:
       the cubic straightens into it (zero curvature);
     - an end with neither is free: with a junction at the other end the tube runs level from it; with none the profile
-      is the free piece's (_free)."""
+      is its reference's (problem.reference)."""
     out = []
     for p, c in enumerate(chains):
         tube = np.asarray(c["tube"], bool)
@@ -539,8 +608,9 @@ def _profile(chains, joined, off, coff, N, Z):
         edges = np.flatnonzero(np.diff(np.r_[0, tube.astype(np.int8), 0]))
         for i0, i1 in zip(edges[::2].tolist(), (edges[1::2] - 1).tolist()):
             s0, s1 = float(s[i0]), float(s[i1])
-            k0 = "A" if i0 > 0 else "B" if off[p] + i0 in joined else None
-            k1 = "A" if i1 < n - 1 else "B" if off[p] + i1 in joined else None
+            mouth = len(c["mouths"]) > 0
+            k0 = "A" if i0 > 0 else "B" if mouth or off[p] + i0 in joined else None
+            k1 = "A" if i1 < n - 1 else "B" if mouth or off[p] + i1 in joined else None
             L = s1 - s0
             if L <= 0 or (k0 is None and k1 is None):
                 continue
@@ -574,16 +644,288 @@ def _profile(chains, joined, off, coff, N, Z):
     return out
 
 
+def _law_rows(chains, coff, N, bp_at, Dd, span):
+    """The rows of the laws that may give way (the user, 2026-12-23, #555), lo - excess <= row x controls <= hi + excess, the
+    excess in g: {M csr (k, N), lim (k,) the larger of |lo| and hi, lo (k,), hi (k,): the class's own limit either way, and its
+    terrain's the way its terrain goes alone (AGENTS.md 3), a grade no steeper than its ground is there: tau rings where its
+    pieces are short, and read off tau alone a busway at Vienna's Kennedybruecke climbed at 19 % over flat ground,
+    g (k,): the g a unit of the row is, m (k,): the metres of road it stands for, times how its speed weighs a grade,
+    group [("grade" | "curve" | "drive", path)], at (k,): its station on the path}.
+    - z'' at each breakpoint, by its vertical curve law and by its drive law, a row each: v^2 |z''| / g, v the speed the
+      law is read at. The curve law's is the road's own there (the chain's "v", laws.driven), so a fast road resists by
+      itself; the drive law's is the speed it is written at, its class's (laws.drive_radius);
+    - the grade's coefficients and the segments of _grade_span: the grade is the g along the road, times (v / REF)^2."""
+    from . import laws as _laws
+    M, lim, lows, highs, g, m, group, where = [], [], [], [], [], [], [], []
+
+    def sided(most, own, down, up):         # (most: with the terrain's, own: the class's; down, up: the terrain's least and most)
+        lim.append(most)
+        lows.append(-np.clip(-down, np.minimum(own, most), most))
+        highs.append(np.clip(up, np.minimum(own, most), most))
+    for p, c in enumerate(chains):
+        curve, off_land = c["curve"], {**c, "land": np.zeros(len(c["s"]), bool)}
+        D, den = _curves.grade_rows(curve)
+        if not D.shape[0]:
+            continue
+        glim, mid, glm = _grade_span(c)
+        on = np.flatnonzero(np.isfinite(glim))
+        u = curve.full
+        at = np.r_[(u[1:curve.n_control] + u[4:curve.n_control + 3])[on] / 2.0, mid]
+        R = sp.vstack([D[on], _curves.basis(curve, mid, 1)], format="csr") if len(mid) else D[on]
+        M.append(_shift(R, int(coff[p]), N))
+        own = _grade_span(off_land)
+        s = np.asarray(c["s"], np.float64)
+        rise = np.diff(np.asarray(c["t"], np.float64)) / np.maximum(np.diff(s), 1e-9)      # (its ground's grade, one a segment)
+        first = np.clip(np.searchsorted(s, np.r_[u[1:curve.n_control][on], mid] + 1e-9, "right") - 1, 0, len(rise) - 1)
+        last = np.clip(np.searchsorted(s, np.r_[u[4:curve.n_control + 3][on], mid] - 1e-9, "left") - 1, first, len(rise) - 1)
+        sided(np.r_[glim[on], glm], np.r_[own[0][on], own[2]], np.array([rise[a:b + 1].min() for a, b in zip(first, last)]),
+              np.array([rise[a:b + 1].max() for a, b in zip(first, last)]))
+        g.append(np.ones(len(at)))
+        ds = np.r_[np.diff(s), 0.0]
+        seg = ds[np.clip(np.searchsorted(s, mid, "right") - 1, 0, len(s) - 1)]
+        m.append(np.r_[den[on] / 3.0, seg] * (_speed(c, at) * 3.6 / _laws.REF_KMH) ** 2)
+        group += [("grade", p)] * len(at)
+        where.append(at)
+    k0 = 0
+    for p, u in bp_at:
+        c = chains[p]
+        rows = np.arange(k0, k0 + len(u))
+        k0 += len(u)
+        b, own = _bounds(c, u), _bounds({**c, "land": np.zeros(len(c["s"]), bool)}, u)["curve"]
+        bend = np.asarray(_curves.basis(c["curve"], u, 2) @ np.asarray(c["tau"], np.float64)).ravel()
+        cv, dr = np.where(b["curve"] > 0, b["curve"], np.inf), np.where(b["drive"] > 0, b["drive"], np.inf)
+        # (the drive law's radius is V^2 / (DRIVE_LIFT_G g), V its class's speed: V^2 / g is DRIVE_LIFT_G times it)
+        for law, least, per in (("curve", cv, _speed(c, u) ** 2 / _laws.DRIVE_G),
+                                ("drive", dr, _laws.DRIVE_LIFT_G * _limit(c, u, "drive"))):
+            on = np.flatnonzero(np.isfinite(least))
+            if len(on):
+                M.append(Dd[rows[on]])
+                sided(least[on], own[on] if law == "curve" else least[on], bend[on], bend[on])
+                g.append(per[on])
+                m.append(span[rows[on]])
+                where.append(np.asarray(u, np.float64)[on])
+                group += [(law, p)] * len(on)
+    if not M:
+        return dict(M=sp.csr_matrix((0, N)), lim=np.zeros(0), lo=np.zeros(0), hi=np.zeros(0), g=np.zeros(0),
+                    m=np.zeros(0), group=[], at=np.zeros(0))
+    return dict(M=sp.vstack(M, format="csr"), lim=np.concatenate(lim), lo=np.concatenate(lows), hi=np.concatenate(highs),
+                g=np.concatenate(g), m=np.concatenate(m), group=group, at=np.concatenate(where))
+
+
+def _tie_rows(couplings, off, ab, Z, chains, sl):
+    """The rows of the ties we infer (a pavement's "lean": two roads side by side at one level), each
+    |row x controls| <= lim + excess, the excess in m: {M csr (k, N), lim (k,), m (k,): the metres of road it stands for
+    (its sample's, shared by the sample's rows with the same road), k: its coupling}. The map does not make them, so they
+    give way to what it does make (the coordinator on #555): on Yan'an Road a ramp's ground part leaves the primary at
+    their join and is 6.35 m over it 160 m on, where its deck starts; held beside it all along, all of Yan'an had no
+    answer."""
+    ks = [k for k, c in enumerate(couplings) if c[4] == "lean"]
+    if not ks:
+        return dict(M=sp.csr_matrix((0, Z.shape[1])), lim=np.zeros(0), m=np.zeros(0), k=[])
+    a, j, t = ab[ks, 0], ab[ks, 1].copy(), np.zeros(len(ks))
+    j1 = j.copy()
+    for i, k in enumerate(ks):
+        # (the foot is between b's samples j and j + 1 at t of the way, on the line between them: its height is theirs
+        # interpolated, read off their rows, #755)
+        pb = couplings[k][2]
+        j1[i], t[i] = min(j[i] + 1, off[pb + 1] - 1), float(couplings[k][6])
+    M = _curves.exact(sp.csr_matrix(Z[a] - (sp.diags(1.0 - t) @ Z[j] + sp.diags(t) @ Z[j1])))
+    key = np.array([(x, couplings[k][2]) for x, k in zip(a.tolist(), ks)], np.int64)
+    _u, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    return dict(M=M, lim=np.array([float(couplings[k][5]) for k in ks]), m=sl[a] / cnt[np.ravel(inv)], k=ks)
+
+
+PAST_G = 1.0e-3             # g: an excess under it is round-off, not a law given way
+PAST_M = 0.01               # m: a tie's
+
+
+def past(problem, lp, x):
+    """[{law, road, g, total, at [x, y]}] of the laws the answer x gave way at, one per road and law, the most g first: the
+    most it is past its limit, the g the road is left with there (total: its grade, or v^2 |z''| / g at the law's speed)
+    and the place. Of a chain with "kept" (first station, last), whose heights are no answer past them (junctions), between
+    them alone."""
+    laws, base = lp.lay["laws"], lp.lay["base"]
+    k = len(laws["lim"])
+    e = np.asarray(x[base:base + 4 * k], np.float64).reshape(4, k).sum(axis=0)
+    total = np.abs(laws["M"] @ np.asarray(x[:lp.lay["N"]], np.float64)) * laws["g"]
+    most = {}
+    for i in np.flatnonzero(e > PAST_G).tolist():
+        g = laws["group"][i]
+        lo, hi = problem.chains[g[1]].get("kept", (-np.inf, np.inf))
+        if not lo - 1e-6 <= laws["at"][i] <= hi + 1e-6:
+            continue
+        if g not in most or e[i] > e[most[g]]:
+            most[g] = i
+    out = []
+    for (law, p), i in sorted(most.items(), key=lambda kv: -e[kv[1]]):
+        c = problem.chains[p]
+        s, xy = np.asarray(c["s"], np.float64), np.asarray(c["xy"], np.float64)
+        out.append({"law": law, "road": problem.names[p], "g": round(float(e[i]), 4), "total": round(float(total[i]), 4),
+                    "at": [round(float(np.interp(laws["at"][i], s, xy[:, q])), 1) for q in (0, 1)]})
+    return out
+
+
+def parted(problem, lp, x):
+    """[{tie, roads [a, b], m, total, at [x, y]}] of the inferred ties the answer x gave way at (_tie_rows), one per pair
+    of roads, the most m first: the most it is past its limit, how far apart the two stand there and the place."""
+    ties = lp.lay["ties"]
+    k = len(ties["lim"])
+    at = lp.lay["base"] + 4 * len(lp.lay["laws"]["lim"])
+    e = np.asarray(x[at:at + 2 * k], np.float64).reshape(2, k).sum(axis=0) if k else np.zeros(0)
+    most = {}
+    for i in np.flatnonzero((e > PAST_M) & (np.asarray(ties["k"], np.int64) >= 0)).tolist():
+        c = problem.couplings[ties["k"][i]]
+        g = tuple(sorted((c[0], c[2])))
+        if g not in most or e[i] > e[most[g]]:
+            most[g] = i
+    out = []
+    for i in sorted(most.values(), key=lambda i: -e[i]):
+        c = problem.couplings[ties["k"][i]]
+        xy = np.asarray(problem.chains[c[0]]["xy"], np.float64)
+        out.append({"tie": "pavement", "roads": [problem.names[c[0]], problem.names[c[2]]],
+                    "m": round(float(e[i]), 3), "total": round(float(e[i] + ties["lim"][i]), 3),
+                    "at": [round(float(v), 1) for v in xy[c[1] % len(xy)][:2]]})
+    return out
+
+
+def _speed(c, u):
+    """(k,) m/s: the fastest a road is driven (the chain's "v") within a sample step of each station u of its path."""
+    v = _limit(c, u, "v", most=True)
+    return np.where(np.isfinite(v), v, float(np.max(c["v"])))
+
+
+def width(c):
+    """The columns chain c has among the first N of the program: its control heights, then its cross slopes (surfaces)."""
+    return c["curve"].n_control + int(np.count_nonzero(c.get("tilt", ())))
+
+
+def _slope_map(chains, off, coff, N):
+    """(E csr (n, N), bank0 (n,)): each sample's cross slope is bank0 + E x."""
+    rows, cols = [], []
+    for p, c in enumerate(chains):
+        k = np.flatnonzero(c.get("tilt", ()))
+        rows.append(off[p] + k)
+        cols.append(coff[p] + c["curve"].n_control + np.arange(len(k)))
+    rows, cols = np.concatenate(rows).astype(np.int64), np.concatenate(cols).astype(np.int64)
+    return (sp.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(int(off[-1]), N)),
+            np.concatenate([np.asarray(c.get("bank0", np.zeros(len(c["s"]))), np.float64) for c in chains]))
+
+
+def _surface_rows(problem, off, coff, N, Z, E, bank0):
+    """(csr (k, N), rhs (k,), [coupling]) of the "on" couplings (surfaces): the heights, the tangents, the cross slopes."""
+    chains, M, rhs, who = problem.chains, [], [], []
+    for k, c in enumerate(problem.couplings):
+        if c[4] != "on":
+            continue
+        pa, ia, pb, jb, _kind, d, t, (cos, sin), height, tangent = c
+        a, j = int(off[pa]) + ia, int(off[pb]) + jb
+        j1 = min(j + 1, int(off[pb + 1]) - 1)
+        e, b = (1.0 - t) * E[j] + t * E[j1], (1.0 - t) * bank0[j] + t * bank0[j1]
+        sb = np.asarray(chains[pb]["s"], np.float64)
+        ds = float(sb[j1 - off[pb]] - sb[jb])
+        grade = _shift(_curves.basis(chains[pb]["curve"], [sb[jb] + t * ds], 1), int(coff[pb]), N)
+        if height:
+            M.append(Z[a] - (1.0 - t) * Z[j] - t * Z[j1] - d * e)
+            rhs.append(d * b)
+            who.append(k)
+        if tangent:
+            own = _shift(_curves.basis(chains[pa]["curve"], [float(chains[pa]["s"][ia])], 1), int(coff[pa]), N)
+            de, db = ((E[j1] - E[j]) / ds, (bank0[j1] - bank0[j]) / ds) if ds > 0 else (0.0 * E[j], 0.0)
+            M.append(own - cos * grade + sin * e - d * cos * de)
+            rhs.append(d * cos * db - sin * b)
+            who.append(k)
+        if E[a].nnz:
+            M.append(E[a] - sin * grade - cos * e)
+            rhs.append(cos * b - bank0[a])
+            who.append(k)
+    if not M:
+        return None
+    return _curves.exact(sp.vstack(M, format="csr")), np.asarray(rhs), who
+
+
+def _ease_rows(chains, off, E):
+    """{as _tie_rows'}, its "k" the chain p as -1 - p: the height of a carriageway's
+    edge over its line changes by what it may ease to the next sample (surfaces), to a road level across where the unknowns
+    stop. It gives way where two surfaces the road joins are nearer each other than that takes."""
+    M, lim, m, k = [], [], [], []
+    for p, c in enumerate(chains):
+        on = np.asarray(c.get("tilt", ()), bool)
+        if not on.any():
+            continue
+        s, given, o = np.asarray(c["s"], np.float64), on & ~np.isfinite(np.asarray(c["leans"], np.float64)), int(off[p])
+        for i in np.flatnonzero((on[:-1] | on[1:]) & ~(given[:-1] & given[1:])).tolist():      # (both on a surface: it decides)
+            edge, ds = float(c["lane"][i]), float(s[i + 1] - s[i])
+            M.append(edge * (E[o + i + 1] - E[o + i]))
+            lim.append(edge * float(c["ease"][i]) * ds)
+            m.append(ds)
+            k.append(-1 - p)
+    return dict(M=M, lim=lim, m=m, k=k)
+
+
+def _near_rows(chains, off, Z, E, bank0, sl, under):
+    """{as _ease_rows', "lo" and "hi" the least and the most}: a chain's height where its pavement goes on into a road that has its
+    heights already (its "near", junctions): at t of the way from its sample j to the next, d m to its left, the height v there
+    within most. And a connector's ground under a structure (under, _under's): its ends are its junctions', and held to it to the
+    last mm as a junction's roads are it had no answer (the M1's), so there it gives way as little as it must."""
+    M, lim, m, k = [], [], [], []
+    near = [[(j, t, d, v - most, v + most) for j, t, d, v, most in c.get("near", ())] for c in chains]
+    for p, idx in under.items():
+        if chains[p].get("held"):
+            floor = np.asarray(Z[off[p] + idx] @ _taus(chains)).ravel() - _curves.FIT_TOL_M
+            near[p] += [(int(i), 0.0, 0.0, float(v), np.inf) for i, v in zip(idx, floor)]
+    for p, c in enumerate(chains):
+        for j, t, d, lo, hi in near[p]:
+            a = int(off[p]) + j
+            b = min(a + 1, int(off[p + 1]) - 1)
+            row = (1.0 - t) * (Z[a] + d * E[a]) + t * (Z[b] + d * E[b])
+            M.append(row)
+            lim.append((lo - d * ((1.0 - t) * bank0[a] + t * bank0[b]), hi - d * ((1.0 - t) * bank0[a] + t * bank0[b])))
+            m.append(float(sl[a]))
+            k.append(-1 - p)
+    return dict(M=M, lo=[v for v, _w in lim], hi=[w for _v, w in lim], m=m, k=k)
+
+
+def _corner_rows(chains, off, coff, N, E, bank0, unit):
+    """{as _near_rows', "cost" what a m of its excess costs}: the two legs of a corner tighter than its lanes at one height at their inside edge
+    (surfaces.corners). A step there is a metre of road bent by so much, and is weighed against the earth as a vertical
+    curve is (CURVE_SHARE of LAW_W up to LAW_KNEE_G, all of it past that), not before it (m 0: _tie_rows' order): before it, 3 cm
+    at a kink of Compiegne's ring lifted a primary 0.9 m."""
+    M, lo, hi, cost, k = [], [], [], [], []
+    for p, c in enumerate(chains):
+        s = np.asarray(c["s"], np.float64)
+        for a, b, d in c.get("corners", ()):
+            row, bank = sp.csr_matrix((1, N)), 0.0
+            for at, sign in ((a, 1.0), (b, -1.0)):
+                j = int(np.clip(np.searchsorted(s, at, side="right") - 1, 0, len(s) - 2))
+                t, i = (at - s[j]) / (s[j + 1] - s[j]), int(off[p]) + j
+                row = row + sign * (_shift(_curves.basis(c["curve"], [at]), int(coff[p]), N) + d * ((1.0 - t) * E[i] + t * E[i + 1]))
+                bank += sign * d * ((1.0 - t) * bank0[i] + t * bank0[i + 1])
+            for free, share in ((0.0, CURVE_SHARE), (LAW_KNEE_G, 1.0 - CURVE_SHARE)):
+                M.append(row)
+                lo.append(-bank - free)
+                hi.append(-bank + free)
+                cost.append(share * LAW_W * unit[p])
+                k.append(-1 - p)
+    return dict(M=M, lo=lo, hi=hi, m=[0.0] * len(M), k=k, cost=cost)
+
+
+def _taus(chains):
+    """(N,) the chains' tau, 0 at their cross slopes' columns."""
+    return np.concatenate([np.r_[np.asarray(c["tau"], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
+
+
 def program(problem):
-    """The LP of the problem, x = [c (N control heights), P, Q (z's controls that cost: c - tau = P - Q, the earthwork's
+    """The LP of the problem, x = [c (N control heights), P, Q (z's controls that cost: c - ref = P - Q, the earthwork's
     P + Q), VP, VQ (z'' at each breakpoint VP - VQ, its |.| VP + VQ), PP, PQ (a tunnel entrance's height off its
     approach's), TP, TQ (a tube's control height off its profile, _profile)]."""
     chains, couplings, why = problem.chains, problem.couplings, problem.why
     off, ab = _flat(chains, couplings)
     n = int(off[-1])
-    coff = np.r_[0, np.cumsum([c["curve"].n_control for c in chains])].astype(np.int64)
+    coff = np.r_[0, np.cumsum([width(c) for c in chains])].astype(np.int64)
     N = int(coff[-1])
-    Z = sp.block_diag([_curves.basis(c["curve"], c["s"]) for c in chains], format="csr")
+    Z = sp.block_diag([sp.hstack([b, sp.csr_matrix((b.shape[0], width(c) - b.shape[1]))], format="csr")
+                       for c in chains for b in [_curves.basis(c["curve"], c["s"])]], format="csr")
+    E, bank0 = _slope_map(chains, off, coff, N)
     s_flat = np.concatenate([np.asarray(c["s"], np.float64) for c in chains])
     pid = np.repeat(np.arange(len(chains)), np.diff(off))
     t = np.concatenate([np.asarray(c["t"], np.float64) for c in chains])
@@ -595,12 +937,17 @@ def program(problem):
         sl[off[p] + 1:off[p + 1]] += ds / 2.0
     cost = w > 0
     per_m = np.where(sl > 0, w / np.maximum(sl, 1e-9), 0.0)
-    unit = float(np.median(per_m[cost])) if cost.any() else 1.0
-    tie = np.zeros(n, bool)
-    for idx in _free(couplings, off, ab, n, w):
-        tie[idx] = True
-    wc = np.asarray(Z.T @ w).ravel() + TIE_FREE * unit * np.asarray(Z.T @ (sl * tie)).ravel()
-    tau = np.concatenate([np.asarray(c["tau"], np.float64) for c in chains])
+    # (the median earthwork weight per m, of each piece solved on its own: chain "piece", intersections)
+    piece = np.array([c.get("piece", 0) for c in chains], np.int64)
+    of = piece[pid]
+    unit = np.array([float(np.median(per_m[cost & (of == g)])) if (cost & (of == g)).any() else 1.0
+                     for g in range(int(piece.max(initial=0)) + 1)])[piece]              # (per chain)
+    wc = np.asarray(Z.T @ w).ravel() + TIE_FREE * np.asarray(Z.T @ (sl * ~cost * unit[pid])).ravel()
+    # (leaning costs the earth it moves: half its half width, m of height a unit of cross slope)
+    lane = np.concatenate([np.asarray(c.get("lane", np.zeros(len(c["s"]))), np.float64) for c in chains])
+    wc += np.asarray(E.T @ (w * lane / 2.0)).ravel()
+    tau, ref = (np.concatenate([np.r_[np.asarray(c[k], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
+                for k in ("tau", "ref"))
     mw = np.flatnonzero(wc > 0)
     m = len(mw)
     # (the breakpoints: z'' at each, the curve and drive laws there)
@@ -618,7 +965,29 @@ def program(problem):
     tubes = _profile(chains, joined, off, coff, N, Z)
     Rt = _curves.exact(sp.vstack([r for _p, r, _w in tubes], format="csr")) if tubes else sp.csr_matrix((0, N))
     kt = Rt.shape[0]
-    ncol = N + 2 * m + 2 * K + 2 * kp + 2 * kt
+    laws = _law_rows(chains, coff, N, bp_at, Dd, span)
+    kl = len(laws["lim"])
+    lifts = _lifts(chains, couplings, ab, np.asarray(Z @ tau).ravel(), off)
+    ku = len(lifts)
+    base = N + 2 * m + 2 * K + 2 * kp + 2 * kt + ku
+    ties = _tie_rows(couplings, off, ab, Z, chains, sl)
+    under = _under(chains, couplings)
+    ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
+    corner = _corner_rows(chains, off, coff, N, E, bank0, unit)
+    price = corner.pop("cost")
+    for name, more in corner.items():
+        near[name] = near[name] + more
+    if ease["M"] or near["M"]:
+        ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"], np.zeros(len(near["M"]))],
+                    m=np.r_[ties["m"], ease["m"], near["m"]], k=ties["k"] + ease["k"] + near["k"])
+    kq = len(ties["lim"])
+    wq = np.r_[np.zeros(kq - len(price)), price]
+    own = ties["lim"][:kq - len(near["M"])]
+    ties["lo"], ties["hi"] = np.r_[-own, near["lo"]], np.r_[own, near["hi"]]
+    aims = [(p, *a) for p, c in enumerate(chains) for a in c.get("aim", ())]
+    ka = 2 * len(aims)
+    past_ = 4 * kl + 2 * kq + 2 * ka    # (the excesses' columns: the laws', the ties', then what an end is off its aim)
+    ncol = base + past_
     rows = _Rows(ncol)
     Zc = _shift(Z, 0, ncol)
 
@@ -637,72 +1006,94 @@ def program(problem):
             Ga = _shift(_curves.basis(chains[pa]["curve"], [sa], 1), int(coff[pa]), ncol)
             Gb = _shift(_curves.basis(chains[pb]["curve"], [sb], 1), int(coff[pb]), ncol)
             rows.eq(Ga - float(c[5]) * Gb, 0.0, why[k])
+    got = _surface_rows(problem, off, coff, N, Z, E, bank0)
+    if got:
+        rows.eq(_shift(got[0], 0, ncol), got[1], [("on", k) for k in got[2]])
     ge = _clears(couplings, why, ab, s_flat, pid)
     if ge:
         g = np.asarray(ge)
         rows.add(-sample_rows(ab[g, 0], ab[g, 1]), [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
-    for p, idx in _under(chains, couplings).items():
+    for p, idx in under.items():
+        if chains[p].get("held"):
+            continue                        # (_near_rows)
         rows.add(-Zc[off[p] + idx], -(Z[off[p] + idx] @ tau - _curves.FIT_TOL_M), ("under", p))
-    within = [k for k, c in enumerate(couplings) if c[4] == "within"]
-    if within:      # (the room's law: two roads beside each other plan cannot give a wall's room, at one level, plan.laws)
-        w_ = np.asarray(within)
-        rows.two(sample_rows(ab[w_, 0], ab[w_, 1]), np.array([float(couplings[k][5]) for k in within]),
-                 [why[k] for k in within])
-    lean = {}                   # (one pavement: |z_a - z_b at the foot of a on b's line| <= its lean, rows by the path b)
-    for k, c in enumerate(couplings):
-        if c[4] == "lean":
-            lean.setdefault(c[2], []).append(k)
-    for pb, ks in lean.items():
-        # (the foot is between b's samples j and j + 1 at t of the way, on the line between them: its height is theirs
-        # interpolated, read off their rows, #755)
-        nb = len(chains[pb]["s"])
-        jb = np.array([couplings[k][3] % nb for k in ks])
-        tb = sp.diags(np.array([float(couplings[k][6]) for k in ks]))
-        Bb = (sp.identity(len(ks)) - tb) @ Zc[off[pb] + jb] + tb @ Zc[off[pb] + np.minimum(jb + 1, nb - 1)]
-        rows.two(_curves.exact(Zc[ab[ks, 0]] - Bb), np.array([float(couplings[k][5]) for k in ks]), [why[k] for k in ks])
+    for p, c in enumerate(chains):      # (a road held where it goes on past the program: its height, its grade and its cross slope there)
+        for s, end, at in c.get("held", ()):
+            for d, what in enumerate(("height", "tangent")):
+                rows.eq(_shift(_curves.basis(c["curve"], [s], d), int(coff[p]), ncol), at[d], [("end", p, what, end)])
+            i = int(off[p + 1]) - 1 if end else int(off[p])
+            if E[i].nnz:
+                rows.eq(_shift(E[i], 0, ncol), at[2] - bank0[i], None)
+    if ku:      # (each group at most its lift over its most)
+        at_, of_ = np.concatenate([v for v, _z in lifts]), np.repeat(np.arange(ku), [len(v) for v, _z in lifts])
+        rows.add(Zc[at_] - sp.csr_matrix((np.ones(len(at_)), (np.arange(len(at_)), base - ku + of_)), shape=(len(at_), ncol)),
+                 np.concatenate([z for _v, z in lifts]), None)
     for p, c in enumerate(chains):
-        curve = c["curve"]
-        D, _den = _curves.grade_rows(curve)
-        if D.shape[0]:
-            lim, mid, glm = _grade_span(c)
-            on = np.isfinite(lim)
-            rows.two(_shift(D[np.flatnonzero(on)], int(coff[p]), ncol), lim[on], ("grade", p))
-            if len(mid):
-                rows.two(_shift(_curves.basis(curve, mid, 1), int(coff[p]), ncol), glm, ("grade", p))
         lo = np.asarray(c["lo"], np.float64)
         fin = np.flatnonzero(np.isfinite(lo))
         if len(fin):
             rows.add(-Zc[off[p] + fin], -lo[fin], ("floor", p))
-    at = 0
-    for p, u in bp_at:
-        c = chains[p]
-        Dp = Dd[at:at + len(u)]
-        at += len(u)
-        for group, lim in _bounds(c, u).items():
-            on = np.flatnonzero(lim > 0)
-            if len(on):
-                rows.two(_shift(Dp[on], 0, ncol), lim[on], (group, p))
+    if kl:      # (lo <= row <= hi, but for its excess: E1 + E2 above, F1 + F2 below, each in g)
+        inv = sp.diags(1.0 / laws["g"])
+        rows.between(sp.hstack([laws["M"], sp.csr_matrix((kl, base - N)), -inv, -inv, inv, inv, sp.csr_matrix((kl, 2 * kq + 2 * ka))],
+                           format="csr"), laws["lo"], laws["hi"], laws["group"])
+    if kq:      # (|z_a - z_b| <= the tie's limit + its excess: one above, one below, in m)
+        rows.between(sp.hstack([ties["M"], sp.csr_matrix((kq, base - N + 4 * kl)), -sp.identity(kq), sp.identity(kq), sp.csr_matrix((kq, 2 * ka))],
+                           format="csr"), ties["lo"], ties["hi"], [why[k] if k >= 0 else ("ease", -1 - k) for k in ties["k"]])
     # (the costs' parts, never relaxed)
-    if m:   # (c - P + Q = tau)
+    if m:   # (c - P + Q = ref: tau where it costs earthwork)
         rows.eq(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
-                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt))], format="csr"), tau[mw], None)
+                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt + ku + past_))], format="csr"), ref[mw], None)
     if K:   # (z'' = VP - VQ)
-        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt))],
+        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt + ku + past_))],
                           format="csr"), 0.0, None)
     if kp:  # (z at the entrance - PP + PQ = the approach's line)
         rows.eq(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp),
-                           sp.csr_matrix((kp, 2 * kt))], format="csr"), np.array([h for _p, _s, h in portals]), None)
+                           sp.csr_matrix((kp, 2 * kt + ku + past_))], format="csr"), np.array([h for _p, _s, h in portals]), None)
     if kt:  # (z at the tube's stations - its profile = TP - TQ)
-        rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt)],
+        rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt),
+                           sp.csr_matrix((kt, ku + past_))],
                           format="csr"), 0.0, None)
-    lam = LAMBDA * unit * span
-    wt = TUBE_W * unit * (np.concatenate([w_ for _p, _r, w_ in tubes]) if tubes else np.zeros(0))
-    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt]
-    lay = dict(Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, ncol=ncol, unit=unit)
-    lp = rows.lp(cvec, np.r_[np.full(N, -np.inf), np.zeros(ncol - N)], np.full(ncol, np.inf), lay)
-    if kp:  # (invariant 1, an order of solves: the entrances' least offset first, then the costs with it held)
-        lp.first = np.r_[np.zeros(N + 2 * m + 2 * K), np.ones(2 * kp), np.zeros(2 * kt)]
-        lp.hold = PORTAL_HOLD_M
+    wa = np.zeros(ka)
+    if ka:  # (an end that goes on past the program: its height, and its grade over the road beyond, off where it aims)
+        at_ = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [u], d), int(coff[p]), N) for p, u, _z, _q, _m in aims for d in (0, 1)], format="csr")
+        rows.eq(sp.hstack([at_, sp.csr_matrix((ka, ncol - N - 2 * ka)), -sp.identity(ka), sp.identity(ka)], format="csr"),
+                np.array([v for _p, _u, z, q, _m in aims for v in (z, q)]), None)
+        wa = AIM_M * np.array([unit[p] * v for p, _u, _z, _q, m_ in aims for v in (1.0, m_)])
+    lam = LAMBDA * span * (np.repeat(unit[[p for p, _u in bp_at]], [len(u) for _p, u in bp_at]) if bp_at else 1.0)
+    wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
+    wl = LAW_W * laws["m"] * (unit[[g[1] for g in laws["group"]]] if kl else 1.0)
+    first = np.where([g[0] == "curve" for g in laws["group"]], CURVE_SHARE, 1.0) if kl else 1.0
+    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), wq, wq, wa, wa]
+    lay = dict(lifts=lifts, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
+    hi = np.full(ncol, np.inf)
+    hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G
+    lo = np.r_[np.full(N, -np.inf), np.zeros(ncol - N)]
+    at = E.tocoo()
+    if at.nnz:
+        most = np.concatenate([np.asarray(c.get("leans", np.zeros(len(c["s"]))), np.float64) for c in chains])[at.row]
+        lo[at.col], hi[at.col] = np.minimum(-most - bank0[at.row], 0.0), np.maximum(most - bank0[at.row], 0.0)
+    lp = rows.lp(cvec, lo, hi, lay)
+    drive = np.array([g[0] == "drive" for g in laws["group"]], bool)
+    if kp or ku or drive.any() or kq:
+        # (an order of solves: invariant 3's 0.20 g for a major road, the only roads with a drive law, gives way only
+        # where no answer holds it, the coordinator on #555: at a price beside the earthwork Paris' trunk gave it up for
+        # 1500 m2; then a line on the ground over a tunnel, its least lift; then invariant 1's entrances' least offset. Then the costs, with both held. What the grade and curve
+        # laws gave way there is priced beside the earthwork again: held too, it was bought at any earthwork, Barcelona's
+        # street 20 m up to bring a car park's lane in 0.17 steep)
+        dw = np.where(drive, laws["m"], 0.0)
+        excess = np.tile(np.r_[dw, LAW_RISE * dw], 2)
+        zero = np.zeros(N + 2 * m + 2 * K)
+        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
+                         np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
+                         TIE_FIRST * np.tile(ties["m"], 2), np.zeros(2 * ka)]
+        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq + 2 * ka)], DRIVE_HOLD_GM)] if drive.any() else []
+        if kq:
+            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + ku + 4 * kl), np.tile(ties["m"], 2), np.zeros(2 * ka)], TIE_HOLD_M2))
+        if ku:
+            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt), np.ones(ku), np.zeros(past_)], LIFT_HOLD_M))
+        if kp:
+            lp.held.append((np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + ku + past_)], PORTAL_HOLD_M))
     return lp
 
 
@@ -711,15 +1102,12 @@ def _named(chains, couplings, why, names, core):
     and its path."""
     out = []
     for g in core:
-        if g[0] in ("clear", "join", "ground", "room"):
+        if g[0] in ("clear", "join", "ground"):
             k = next(j for j, w in enumerate(why) if w == g)
             pa, ia, pb, ib = couplings[k][:4]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
             r = np.asarray(chains[pb]["xy"])[ib % len(chains[pb]["t"])]
-            if g[0] == "room":
-                out.append("no room for a wall at (%.1f, %.1f): [%s] within %.2f m of [%s]" % (
-                    q[0], q[1], names[pa], couplings[k][5], names[pb]))
-            elif g[0] == "ground":
+            if g[0] == "ground":
                 out.append("one pavement at (%.1f, %.1f): [%s] with [%s]" % (q[0], q[1], names[pa], names[pb]))
             elif g[0] == "clear":
                 # (the upper's place and the lower's, and whether a crossing of the map's lines or two volumes overlapping
@@ -730,13 +1118,21 @@ def _named(chains, couplings, why, names, core):
             else:
                 out.append("join at (%.1f, %.1f): [%s] with [%s]" % (q[0], q[1], names[pa], names[pb]))
         else:
+            if g[0] == "on":
+                k = couplings[g[1]]
+                xy = np.asarray(chains[k[0]]["xy"], np.float64)[k[1]]
+                out.append("[%s] on the surface of [%s] at (%.1f, %.1f)" % (names[k[0]], names[k[2]], xy[0], xy[1]))
+                continue
             c = chains[g[1]]
             xy = np.asarray(c["xy"])
             from . import laws as _laws
             law = ("grade %.3f" % float(np.min(c["glim"]))) if g[0] == "grade" else \
                 ("vertical curve %.0f m" % float(np.max(c["R"]))) if g[0] == "curve" else \
                 ("sea floor") if g[0] == "floor" else \
+                ("its lean's easing") if g[0] == "ease" else \
                 ("its ground under another's clearance") if g[0] == "under" else \
+                ("its clearance over a road at its ground") if g[0] == "over" else \
+                ("the %s of its middle at its %s" % (g[2], "end" if g[3] else "start")) if g[0] == "middle" else \
                 ("drive %.2f g over a %.0f m chord (%.0f m)" % (_laws.DRIVE_LIFT_G, 2 * _laws.DRIVE_CHORD_M,
                                                                float(np.max(c["drive"]))))
             out.append("%s of [%s], (%.1f, %.1f) to (%.1f, %.1f)" % (law, names[g[1]], xy[0, 0], xy[0, 1], xy[-1, 0],
@@ -852,7 +1248,7 @@ def solve(problem, what="the area"):
     rows = int(lp.A.shape[0])
     res = highs(lp)
     if res.status != "Optimal":
-        head = "grade3d: %s has no answer: its laws and clearances cannot hold together with the map's joins (%d paths, " \
+        head = "grade3d: %s has no answer: its clearances cannot hold together with the map's joins (%d paths, " \
                "%d rows, HiGHS %s, LP %s" % (what, len(problem.chains), rows, res.status, _lp_time(res))
         gid = _gid(lp)
         if res.ray is not None:
@@ -871,7 +1267,8 @@ def solve(problem, what="the area"):
     x = np.asarray(res.x[:lay["N"]], np.float64)
     z = np.asarray(lay["Z"] @ x).ravel()
     diag = dict(status="Solved", rows=rows, unknowns=int(lay["ncol"]), controls=int(lay["N"]),
-                samples=int(lay["off"][-1]), objective=float(res.fun), lp=_lp_time(res))
+                samples=int(lay["off"][-1]), objective=float(res.fun), lp=_lp_time(res), past=past(problem, lp, res.x),
+                parted=parted(problem, lp, res.x))
     return Solution(z, time.perf_counter() - t0, diag, x)
 
 
@@ -895,7 +1292,7 @@ def measure(problem, sol):
     under_short_max (m a road on the ground under another's clearance is under its ground, past FIT_TOL_M: _under)}."""
     chains = problem.chains
     off = np.r_[0, np.cumsum([len(c["t"]) for c in chains])].astype(np.int64)
-    coff = np.r_[0, np.cumsum([c["curve"].n_control for c in chains])].astype(np.int64)
+    coff = np.r_[0, np.cumsum([width(c) for c in chains])].astype(np.int64)
     z = sol.z
     moved, gx, cx, dx, work, sunk = [], [0.0], [0.0], [0.0], 0.0, 0.0
     for p, c in enumerate(chains):
@@ -908,7 +1305,7 @@ def measure(problem, sol):
         curve = c["curve"]
         if curve.length <= 0:
             continue
-        cp = sol.c[coff[p]:coff[p + 1]]
+        cp = sol.c[coff[p]:coff[p] + chains[p]["curve"].n_control]
         s = np.unique(np.r_[np.arange(0.0, curve.length, 1.0), curve.knots])
         g = _curves.basis(curve, s, 1) @ cp
         lim_k, mid, glm = _grade_span(c)
@@ -928,7 +1325,7 @@ def measure(problem, sol):
             on = lim > 0
             out.append(float(max(0.0, np.max(zz[on] - lim[on], initial=0.0))))
     moved = np.concatenate(moved) if moved else np.zeros(1)
-    gap, ggap, short, n_short, lean_x, room_x = 0.0, 0.0, 0.0, 0, 0.0, 0.0
+    gap, ggap, short, n_short, lean_x = 0.0, 0.0, 0.0, 0, 0.0
     for c, (what, _k) in zip(problem.couplings, problem.why):
         pa, ia, pb, ib = c[:4]
         if c[4] == "lean":
@@ -939,15 +1336,13 @@ def measure(problem, sol):
             continue
         if c[4] == "grade":
             sa, sb = (float(chains[q]["s"][i % len(chains[q]["s"])]) for q, i in ((pa, ia), (pb, ib)))
-            ga = float((_curves.basis(chains[pa]["curve"], [sa], 1) @ sol.c[coff[pa]:coff[pa + 1]])[0])
-            gb = float((_curves.basis(chains[pb]["curve"], [sb], 1) @ sol.c[coff[pb]:coff[pb + 1]])[0])
+            ga = float((_curves.basis(chains[pa]["curve"], [sa], 1) @ sol.c[coff[pa]:coff[pa] + chains[pa]["curve"].n_control])[0])
+            gb = float((_curves.basis(chains[pb]["curve"], [sb], 1) @ sol.c[coff[pb]:coff[pb] + chains[pb]["curve"].n_control])[0])
             ggap = max(ggap, abs(ga - c[5] * gb))
             continue
         v = float(z[off[pa] + ia % (off[pa + 1] - off[pa])] - z[off[pb] + ib % (off[pb + 1] - off[pb])])
         if c[4] == "eq":
             gap = max(gap, abs(v - c[5]))
-        elif c[4] == "within":
-            room_x = max(room_x, abs(v) - float(c[5]))
         elif what == "clear":
             sh = max(0.0, c[5] - v)
             short = max(short, sh)
@@ -961,4 +1356,4 @@ def measure(problem, sol):
                 moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx),
                 drive_excess_max=max(dx), join_gap_max=gap, grade_gap_max=ggap, clear_short_max=short,
                 clear_short_count=n_short, floor_short_max=sunk, lean_excess_max=max(0.0, lean_x),
-                under_short_max=under, room_excess_max=max(0.0, room_x))
+                under_short_max=under)
