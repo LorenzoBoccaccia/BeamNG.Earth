@@ -218,8 +218,9 @@ def _fitted(curves, s, t):
 
 def shape(chains):
     """Each chain's "curve" (curves.Curve on curves.knots_many's breakpoints), "tau" and "ref", in place. tau: the terrain's
-    own curve, fitted to where the road costs earthwork, the ground it is on; a tunnel's or a deck's stretch between is the
-    line between, and a path with no such ground is fitted to its terrain whole. ref: tau where a control carries earthwork,
+    own curve, fitted to all the ground the road is on, whether its earthwork is priced there or not (#985); a tunnel's or a
+    deck's stretch between, and one where the heightmap may read the bridge over the road (bridged), is the line between, and
+    a path with no such ground is fitted to its terrain whole. ref: tau where a control carries earthwork,
     elsewhere the curve through the chain's "line" (reference): tau goes on over a deck at the slope of the road's last
     metres on the ground, 72 m up at the Nanpu Bridge. A road at its ground is one piece under a bridge
     (its "bridged" samples), whatever the heightmap reads there: often the bridge or its bank (Tamar)."""
@@ -236,7 +237,7 @@ def shape(chains):
                                [ch["must"] for ch in chains])
     for ch, k in zip(chains, knots):
         ch["curve"] = _curves.Curve(k)
-    on = [np.asarray(ch["w"]) > 0 for ch in chains]
+    on = [o | (np.asarray(ch["w"]) > 0) for ch, o in zip(chains, earth)]
     on = [o if o.any() else np.ones(len(o), bool) for o in on]
     taus = _fitted([ch["curve"] for ch in chains], [ch["s"][o] for ch, o in zip(chains, on)], [ch["t"][o] for ch, o in zip(chains, on)])
     for ch, tau in zip(chains, taus):
