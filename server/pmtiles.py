@@ -51,9 +51,9 @@ import staging
 
 log = logging.getLogger("earthd.mapdata")
 
-FORMAT = 2          # the cells' content from the tiles: bump on any change of what pmt_layer gives (the cells' folder
+FORMAT = 3          # the cells' content from the tiles: bump on any change of what pmt_layer gives (the cells' folder
                     # and MapData.versions() carry it: plans and cell facts keyed by it)
-NATIVE = 206
+NATIVE = 709
 MIRRORS = ("https://tiles.overturemaps.org/{release}/{theme}.pmtiles",
            "https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/tiles/{release}/{theme}.pmtiles",
            "https://overturemaps-extras-us-west-2.s3.amazonaws.com/tiles/{release}/{theme}.pmtiles")
