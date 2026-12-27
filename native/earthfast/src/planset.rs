@@ -366,7 +366,7 @@ pub fn plan_pack<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyRe
 
 /// A plan's cut row: a cutting's wall, top and top offset, left then right (grading.Plan.cut), then the fill walls' weights,
 /// left, right (gradebins).
-pub const NCUT: usize = 8;
+pub const NCUT: usize = 12;
 
 /// plan_pack's per-plan inputs read: the plans' banks (bank_off: plan j's bank_off[j]..bank_off[j + 1], has_bank[j]
 /// false: none), widens the same, cut rows the same, and their other arrays.
@@ -593,7 +593,7 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 let ln = d[0].dhypot(d[1]);
                 if ln > 1e-9 {
                     let zq = if e == 0 { row.z[0] } else { row.z[m - 1] };
-                    items.push((q, (r, [d[0] / ln, d[1] / ln], zq, rk)));
+                    items.push((q, (r, [d[0] / ln, d[1] / ln], zq, rk, e)));
                 }
             }
         }
@@ -607,8 +607,8 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
             i
         }
         for group in end_groups(items) {
-            for (i, &(nn, d, zq, rk)) in group.iter().enumerate() {
-                for &(m, d2, z2, rk2) in &group[i + 1..] {
+            for (i, &(nn, d, zq, rk, _)) in group.iter().enumerate() {
+                for &(m, d2, z2, rk2, _) in &group[i + 1..] {
                     if rk != rk2 || d[0] * d2[0] + d[1] * d2[1] > cont_cos_min || (zq - z2).abs() > cont_join {
                         continue;
                     }
@@ -634,14 +634,15 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
         }
         // ... but where the way forks a road goes on into one piece only, the straightest: each other branch is a road
         // of its own in the blend (ridf; ridr stays the pieces that run on into each other, whose lines are carried on past
-        // their ends, lk and nb below). Both branches one road, a point was the nearer one's: a slip road beside the trunk
+        // their ends, lk below). Both branches one road, a point was the nearer one's: a slip road beside the trunk
         // it leaves took the trunk's own lanes where its line came nearer, a 0.44 m step on the Tamar Bridge's trunk (#961)
         let mut single: Vec<usize> = (0..n).collect();
+        let mut branch = vec![[false; 2]; n];   // (such a branch's end at its fork: lk's bits 2 and 3)
         for group in end_groups(ends) {
             // (straightest first, a tie by the two directions themselves: the same in every tile, whatever the pieces' order)
             let mut pairs: Vec<([f64; 5], usize, usize)> = Vec::new();
-            for (i, &(_, d, zq, rk)) in group.iter().enumerate() {
-                for (j, &(_, d2, z2, rk2)) in group.iter().enumerate().skip(i + 1) {
+            for (i, &(_, d, zq, rk, _)) in group.iter().enumerate() {
+                for (j, &(_, d2, z2, rk2, _)) in group.iter().enumerate().skip(i + 1) {
                     let turn = d[0] * d2[0] + d[1] * d2[1];
                     if rk == rk2 && turn <= cont_cos_min && (zq - z2).abs() <= cont_join {
                         let (p, q) = if (d[0], d[1]) <= (d2[0], d2[1]) { (d, d2) } else { (d2, d) };
@@ -652,7 +653,7 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
             pairs.sort_by(|x, y| x.0.iter().zip(&y.0).map(|(a, b)| a.total_cmp(b)).find(|o| o.is_ne())
                 .unwrap_or(std::cmp::Ordering::Equal));
             let mut gone_on = vec![false; group.len()];
-            for (_, i, j) in pairs {
+            for &(_, i, j) in &pairs {
                 if gone_on[i] || gone_on[j] {
                     continue;
                 }
@@ -662,6 +663,9 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 if x != y {
                     single[y] = x;
                 }
+            }
+            for k in pairs.iter().flat_map(|&(_, i, j)| [i, j]).filter(|&k| !gone_on[k]) {
+                branch[group[k].0][group[k].4] = true;
             }
         }
         let mut pieces = vec![0usize; n];
@@ -851,7 +855,11 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 lastv[s0[r + 1] - 1] = false;
             }
         }
-        let lk: Vec<u8> = (0..ns).map(|s| (!first[s]) as u8 | (((!lastv[s]) as u8) << 1)).collect();
+        let mut lk: Vec<u8> = (0..ns).map(|s| (!first[s]) as u8 | (((!lastv[s]) as u8) << 1)).collect();
+        for r in (0..n).filter(|&r| nseg[r] > 0) {
+            lk[s0[r]] |= (branch[r][0] as u8) << 2;
+            lk[s0[r + 1] - 1] |= (branch[r][1] as u8) << 3;
+        }
         let rk: Vec<i64> = (0..n).flat_map(|r| std::iter::repeat_n(rank[rows[r].k], nseg[r])).collect();
         let boxv: Vec<f64> = rows.iter().flat_map(|r| r.bbox).collect();
         let of: Vec<i64> = (0..n).flat_map(|r| std::iter::repeat_n(r as i64, nseg[r])).collect();
@@ -878,11 +886,11 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 if let Some(into) = &goes_on[2 * r + e] {
                     // (the candidates first narrowed to this road's own pieces (its id, or the pieces CONT_* made one
                     // road) meeting at one height (CONT_JOIN_M) with segments of their own; then only where one is
-                    // left: another road's end there, straight on but at another level or simply another road, is no
-                    // continuation, nor hides the one that is (Codex reviews of revampfix2))
+                    // left: another road's end there, straight on but at another level or simply another road, a fork's
+                    // other branch too (ridf), is no continuation, nor hides the one that is (Codex reviews of revampfix2))
                     let ze = |q: usize, f: usize| if f == 0 { rows[q].z[0] } else { rows[q].z[rows[q].z.len() - 1] };
                     let ok: Vec<&(usize, usize)> = into.iter()
-                        .filter(|&&(m, e2)| nseg[m] > 0 && ridr[r] == ridr[m] && (ze(r, e) - ze(m, e2)).abs() <= cont_join)
+                        .filter(|&&(m, e2)| nseg[m] > 0 && ridf[r] == ridf[m] && (ze(r, e) - ze(m, e2)).abs() <= cont_join)
                         .collect();
                     if let [&(m, e2)] = ok.as_slice() {
                         let k = if e2 == 0 { s0[m] } else { s0[m + 1] - 1 };

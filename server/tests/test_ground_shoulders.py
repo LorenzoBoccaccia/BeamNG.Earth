@@ -206,6 +206,38 @@ class ForkTest(unittest.TestCase):
         np.testing.assert_allclose(surf, 0.93, atol=1e-9)
         np.testing.assert_allclose(share, 1.0)
 
+    def test_behind_the_fork_the_lanes_are_the_road_the_branch_leaves(self):
+        # (Bowker's ramp b8e954b0: the branch's end, level and 14 m wide, raised them 0.13 m; here the way climbs to the fork)
+        x = np.arange(0.0, 121.0, 4.0)
+        plans = [self._plan(np.c_[x - 120.0, 0.0 * x], 0.05 * (x - 120.0), 8.0, 7.0, 1),
+                 self._plan(np.c_[x, 0.0 * x], 0.0 * x, 8.0, 7.0, 2),
+                 self._plan(np.c_[x, -np.tan(np.radians(25.0)) * x], 0.0 * x, 8.0, 7.0, 3)]
+        px = np.array([-3.0, -4.0, -5.0, -6.0])     # (5.5 m to the side, behind the branch's end by 0.4 m and more)
+        for order in itertools.permutations(plans):
+            surf, _share = grading.lane_surface(px, np.full(4, -5.5), grading.PlanPack(list(order)))
+            np.testing.assert_allclose(surf, 0.05 * px, atol=1e-6)
+
+    def test_a_road_ended_by_its_wall_has_no_ground_past_it_from_its_next_piece(self):
+        # (two of Bowker's ramps, 1.4 m apart in height, their lanes overlapping: the lower one's wall line stops 4 m on)
+        x = np.arange(0.0, 41.0, 4.0)
+        low, high = self._plan(np.c_[x, 0.0 * x], 0.0 * x, 8.0, 7.0, 1), self._plan(np.c_[x, 0.0 * x + 10.0], 0.0 * x + 1.4, 8.0, 7.0, 2)
+        low.cut = np.full((len(x) - 1, grading.CUT_COLS), np.nan)
+        low.cut[:5, 0] = 3.5
+        surf, _share = grading.lane_surface(np.array([17.0, 19.0, 19.9]), np.full(3, 6.5), grading.PlanPack([low, high]))
+        np.testing.assert_allclose(surf, 1.4, atol=1e-9)
+
+    def test_a_road_built_narrower_than_painted_has_no_lanes_past_its_edge(self):
+        # (the same two, no wall line between them: narrowed to 4 and 5 m where they face each other, 1 m of ground between)
+        x = np.arange(0.0, 41.0, 4.0)
+        low, high = self._plan(np.c_[x, 0.0 * x], 0.0 * x, 8.0, 7.0, 1), self._plan(np.c_[x, 0.0 * x + 10.0], 0.0 * x + 0.4, 8.0, 7.0, 2)
+        edges = {"low": (4.0, 7.5), "high": (8.0, 5.0)}      # (of their cores, 8 m: the verge goes before the lanes)
+        pair = [("low", low), ("high", high)]
+        self.assertEqual(grading.built_widths(pair, lambda fid, p: np.tile(edges[fid], (len(p.xy), 1))), 2)
+        y = np.array([-6.5, 3.0, 3.9, 5.1, 6.0, 16.5])
+        surf, share = grading.lane_surface(np.full(len(y), 20.0), y, grading.PlanPack([low, high]))
+        np.testing.assert_allclose(surf, [0.0, 0.0, 0.0, 0.4, 0.4, 0.4], atol=1e-9)
+        np.testing.assert_allclose(share, 1.0)
+
 
 class GroundPaintTest(unittest.TestCase):
     def test_the_asphalt_ends_at_the_side_that_fits(self):
