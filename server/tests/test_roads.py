@@ -2140,6 +2140,68 @@ class RetainingWallTest(unittest.TestCase):
             self.assertTrue(w.get("carries"))
         self.assertAlmostEqual(line, (6.3 + lane + band - lane_o) / 2 - band, delta=1e-9)
 
+    def test_a_road_in_several_pieces_keeps_them_all(self):
+        """A road's pieces on the ground (a bridge between them) have one fid: each is a carriageway, and a fid skipped
+        skips them all (GitHub fork #994: by fid, the last piece alone was left)."""
+        spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
+        one = np.array([[0.0, 0.0, 5.0], [50.0, 0.0, 5.0]])
+        two = np.array([[80.0, 0.0, 5.0], [150.0, 0.0, 5.0]])
+        for pieces in ((one, two), (two, one)):
+            segs = roads._carriageways([("r", spec, p, LON) for p in pieces])
+            at = np.array([[25.0, 1.0], [65.0, 1.0], [100.0, 1.0]])
+            self.assertEqual(segs.near(at, 0.0).tolist(), [True, False, True])
+            self.assertFalse(segs.near(at, 0.0, "r").any())
+
+    def test_a_bridge_carries_a_road_on_past_its_end(self):
+        """Only a deck at the road's own level at its end and past it: no deck over or under it, none that ends there with
+        it, none that starts where the road has already gone on, none across its end."""
+        road = np.array([[0.0, 0.0, 5.0], [50.0, 0.0, 5.0]])
+        deck = lambda *n: {"n": np.array(n, np.float64), "w": 9.0}  # noqa: E731
+        ends = lambda *decks: roads._carried_ends(road, decks)  # noqa: E731
+        self.assertEqual(ends(deck((48.7, 0.0, 5.0), (80.0, 0.0, 5.2))), (False, True))
+        self.assertEqual(ends(deck((80.0, 0.0, 5.2), (48.7, 0.0, 5.0))), (False, True))
+        self.assertEqual(ends(deck((1.0, 0.0, 5.0), (-30.0, 0.0, 5.0))), (True, False))
+        self.assertEqual(ends(deck((48.7, 0.0, 5.0), (51.0, 0.0, 5.0)), deck((51.0, 0.0, 5.0), (80.0, 0.0, 5.0))),
+                         (False, True), "a deck in two chunks")
+        for other in (deck((48.7, 0.0, 9.8), (80.0, 0.0, 9.8)), deck((20.0, 0.0, 5.0), (50.0, 0.0, 5.0)),
+                      deck((60.0, 0.0, 5.0), (90.0, 0.0, 5.0)), deck((50.0, 5.0, 5.0), (50.0, 40.0, 5.0))):
+            self.assertEqual(ends(other), (False, False))
+        self.assertEqual(ends(), (False, False))
+        # (the square end: past it nothing, before it all its width; its other end still round)
+        spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
+        segs = roads._carriageways([("r", spec, road, LON)], [deck((48.7, 0.0, 5.0), (80.0, 0.0, 5.0))])
+        at = np.array([[-1.0, 0.0], [49.9, 1.0], [50.1, 0.0], [51.0, 1.0]])
+        self.assertEqual(segs.near(at, 0.0).tolist(), [True, True, False, False])
+
+    def test_a_wall_stands_under_a_bridges_end(self):
+        """A road in a cutting 8 m deep, a road across it on the bank to both sides, its pieces' ends 0.6 m behind the
+        cutting's step (the K 62 under the A61, GitHub fork #994). A bridge between them: a wall holds the bank up under
+        each end. The road going on on the ground there instead (it turns back up the bank): no wall across its end."""
+        import grading
+        rh = roads.carriageway("primary", "paved", True, None, False) / 2
+        edge = rh + grading.shoulder(roads.Spec(2 * rh, "paved", False, "primary")) + grading.WALL_FLAT_M
+        spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
+        low = np.c_[np.arange(0.0, 201.0, 5.0), np.zeros(41), np.full(41, 10.0)]
+        y = edge + 0.6
+
+        def elev(la, lo):
+            _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
+            return 10.0 + np.clip((np.abs(n) - edge) / 0.8, 0.0, 1.0) * 8.0
+        north = np.array([[100.0, 90.0, 18.0], [100.0, y, 18.0]])
+        south = np.array([[100.0, -y, 18.0], [100.0, -90.0, 18.0]])
+        deck = {"n": np.array([[100.0, y + 1.3, 18.0], [100.0, -y - 1.3, 18.0]]), "w": 9.0}
+
+        def sides(pieces, decks):       # (which sides of the cutting have a wall under the other road's middle)
+            ws = [w for w in roads.retaining_walls(FRAME, [("r", spec, low, LON)] + [("u", spec, p, LON) for p in pieces],
+                                                   elev, (0.0, -128.0, 256.0, 128.0), decks=decks)
+                  if not w.get("parapet") and (np.asarray(w["road_z"]) < 12.0).all()]
+            return {float(np.sign(b[1])) for w in ws for b in np.asarray(w["base"]) if abs(b[0] - 100.0) < 1.5}
+        for pieces in ((north, south), (south, north)):
+            self.assertEqual(sides(pieces, [deck]), {1.0, -1.0})
+        on = np.array([[100.0, y, 18.0], [125.0, 90.0, 18.0]])
+        self.assertEqual(sides((north, on), ()), {-1.0}, "the road goes on on the ground: its end is its carriageway")
+        self.assertEqual(sides((north,), ()), {-1.0}, "the road's own end")
+
     def test_a_cutting_under_a_deck_is_walled_up_to_its_underside(self):
         """A road in a cutting 8 m deep with a deck across it 8 m over the road (Assaku: Tartu mnt over Jarve tee, whose
         cutting had bare earth slopes under the deck): the walls stand under the deck too, rising to its underside

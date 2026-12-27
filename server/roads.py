@@ -14646,22 +14646,89 @@ def wall_top_over(top, back_top, face, thick, steps, gs):
     return np.maximum(top, np.where(under, need, -np.inf).max(axis=1))
 
 
+DECK_CARRY_M = 2.0      # m past a road's end a deck still lies at its level where a bridge carries the road on (it laps the
+                        # end by about 1.3 m) ...
+DECK_CARRY_DZ_M = 0.5   # ... within this of the road's height
+
+
+def _carried_ends(pts, decks):
+    """Does a bridge carry a road's piece pts (m, 3) on past its (first, last) point: a deck chunk ("n" points
+    [x, y, z], "w" m) at the road's own level at that end and DECK_CARRY_M past it. False where the road goes on on the
+    ground, ends, or runs into a tunnel (its vault among the decks stands over the road). Pure."""
+    pts = np.asarray(pts, np.float64)[:, :3]
+    out = []
+    for end, back in ((pts[0], pts[1:]), (pts[-1], pts[-2::-1])):
+        far = dnp.hypot(*(back[:, :2] - end[:2]).T) > 1e-6
+        if not far.any():
+            out.append(False)
+            continue
+        d = end[:2] - back[np.argmax(far), :2]
+        at = np.stack([end[:2], end[:2] + d / dnp.hypot(*d) * DECK_CARRY_M])
+        on = np.zeros(2, bool)
+        for ch in decks:
+            n = np.asarray(ch["n"], np.float64)[:, :3]
+            if len(n) < 2 or on.all():
+                continue
+            a, ab = n[:-1], np.diff(n, axis=0)
+            t = ((at[:, None] - a[None, :, :2]) * ab[None, :, :2]).sum(2) / np.maximum((ab[:, :2] ** 2).sum(1), 1e-12)
+            q = a[None] + np.clip(t, 0.0, 1.0)[:, :, None] * ab[None]
+            hit = (dnp.hypot(q[:, :, 0] - at[:, None, 0], q[:, :, 1] - at[:, None, 1]) <= float(ch.get("w") or 0) / 2) & \
+                (np.abs(q[:, :, 2] - end[2]) <= DECK_CARRY_DZ_M)
+            hit[:, 0] &= t[:, 0] >= 0.0         # (beside the deck, not before its start or past its end)
+            hit[:, -1] &= t[:, -1] <= 1.0
+            on |= hit.any(axis=1)
+        out.append(bool(on.all()))
+    return tuple(out)
+
+
+def _carriageways(roads, decks=(), half=None):
+    """The carriageways of build_tile's roads as the walls ask for them (retaining_walls, fill_walls, wall_skirts): a
+    _Segs of every piece of every road, whatever its fid (a road with a bridge or a tunnel in it is two pieces on the
+    ground of one fid: kept by fid, the last one alone was left, and a wall stood on the A61's carriageway where it
+    meets its bridge, GitHub fork #994). A piece's round end counts but where a bridge carries the road on
+    (_carried_ends): the ground past it lies under the deck, where the wall that holds the bank up stands. half(spec):
+    m each side of the centre line, its carriageway's by default. Pure."""
+    return _Segs([(fid, np.asarray(pts, np.float64)[:, :2], spec.width / 2 if half is None else half(spec),
+                   _carried_ends(pts, decks) if len(decks) else (False, False))
+                  for fid, spec, pts, _ in roads if len(pts) >= 2])
+
+
 class _Segs:
-    """others {fid: (centreline (m, 2), half width)} as one table of segments (a, b, half width, its road's fid), with
-    each segment's box: the carriageway tests below in one Rust call each (one per road cost retaining_walls ~2 s of
-    a Canton tile set, 2026-10-25)."""
+    """others {key: (centreline (m, 2), half width)}, or pieces [(fid, centreline, half width, (its first, last end
+    square, not round))] of which several may have one fid, as one table of segments (a, b, half width, its road's
+    fid), with each segment's box: the carriageway tests below in one Rust call each (one per road cost retaining_walls
+    ~2 s of a Canton tile set, 2026-10-25)."""
 
     def __init__(self, others):
-        rows = [(f, np.asarray(ln, np.float64), h) for f, (ln, h) in others.items() if len(ln) >= 2]
+        if isinstance(others, dict):
+            others = [(f, ln, h, (False, False)) for f, (ln, h) in others.items()]
+        pieces = [(f, np.asarray(ln, np.float64), h, sq) for f, ln, h, sq in others if len(ln) >= 2]
+        rows = [(f, ln, h) for f, ln, h, _sq in pieces]
         f64 = np.float64
         self.a = np.concatenate([ln[:-1, :2] for _f, ln, _h in rows]) if rows else np.zeros((0, 2), f64)
         self.b = np.concatenate([ln[1:, :2] for _f, ln, _h in rows]) if rows else np.zeros((0, 2), f64)
         self.h = np.concatenate([np.full(len(ln) - 1, h, f64) for _f, ln, h in rows]) if rows else np.zeros(0, f64)
-        self.road = np.concatenate([np.full(len(ln) - 1, n) for n, (_f, ln, _h) in enumerate(rows)]) if rows else \
+        self.fids = list(dict.fromkeys(f for f, _ln, _h in rows))
+        num = {f: n for n, f in enumerate(self.fids)}
+        self.road = np.concatenate([np.full(len(ln) - 1, num[f]) for f, ln, _h in rows]) if rows else \
             np.zeros(0, np.int64)
-        self.fids = [f for f, _ln, _h in rows]
         self.lo = np.minimum(self.a, self.b)
         self.hi = np.maximum(self.a, self.b)
+        # (a square end: (its point, the unit vector out past it), for each segment whose round end or bend reaches past)
+        self.square = np.full((len(self.h), 2, 4), np.nan)
+        k = 0
+        for _f, ln, h, sq in pieces:
+            ln = ln[:, :2]
+            n = len(ln) - 1
+            step = dnp.hypot(*np.diff(ln, axis=0).T)
+            for e in (0, 1):
+                if not sq[e] or not step.sum() > 0.0:
+                    continue
+                along = np.r_[0.0, np.cumsum(step)][:-1] if e == 0 else np.r_[0.0, np.cumsum(step[::-1])][:-1][::-1]
+                i = int(np.flatnonzero(step > 0.0)[-e])
+                d = (ln[i] - ln[i + 1]) / step[i] * (1.0 if e == 0 else -1.0)
+                self.square[k:k + n][along < h + PARAPET_ROAD_GAP_M, e] = np.r_[ln[-e], d]
+            k += n
 
     def near(self, pts, gap, skip=None, bounds=None):
         """Which points (k, 2) lie within a segment's half width + gap (its road's fid not skip: one, or several).
@@ -14678,12 +14745,23 @@ class _Segs:
         for f in (() if skip is None else (skip,) if isinstance(skip, str) else skip):
             if f in self.fids:
                 keep &= self.road != self.fids.index(f)
-        if not keep.any():
-            return np.zeros(len(pts), bool)
+        out = np.zeros(len(pts), bool)
+        square = np.isfinite(self.square[:, :, 0]).any(axis=1)
         fast.require(0, "points_near_segments")
-        return np.asarray(fast._ef.points_near_segments(pts, np.ascontiguousarray(self.a[keep]),
-                                                        np.ascontiguousarray(self.b[keep]),
-                                                        np.ascontiguousarray(r[keep])), bool)
+
+        def on(p, m):
+            return np.asarray(fast._ef.points_near_segments(np.ascontiguousarray(p), np.ascontiguousarray(self.a[m]),
+                                                            np.ascontiguousarray(self.b[m]),
+                                                            np.ascontiguousarray(r[m])), bool)
+        if (keep & ~square).any():
+            out = on(pts, keep & ~square)
+        for j in np.flatnonzero(keep & square):         # (the few by a bridge's end: not past it)
+            e = self.square[j]
+            past = ((pts[:, None] - e[None, :, :2]) * e[None, :, 2:]).sum(2) > 0.0      # (NaN: no such end, False)
+            i = np.flatnonzero(~out & ~past.any(axis=1))
+            if len(i):
+                out[i] = on(pts[i], np.arange(len(r)) == j)
+        return out
 
 
 def _on_carriageways(pts, others, gap, bounds=None):
@@ -14876,10 +14954,10 @@ SKIRT_ROWS = ((0.02, 0.0, 0.30), (0.0, 0.4, 0.12), (0.0, 1.0, 0.05))   # (m off 
                                                                         # the drawn ground): up the face, out flat
 
 
-def wall_skirts(walls, ground, roads=()):
+def wall_skirts(walls, ground, roads=(), decks=()):
     """With the vanilla slopes (SLOPE_ROCKS_ON): a skirt of soil along each retaining wall's foot, from its face toward
     the road (stopping SKIRT_ROAD_GAP_M short of the carriageway; none where its outer edge would lie within
-    SKIRT_ROAD_GAP_M of another road's core: roads, build_tile's), draped SKIRT_ROWS over ground(x, y) -> z (the drawn
+    SKIRT_ROAD_GAP_M of another road's core: roads, build_tile's, decks as retaining_walls'), draped SKIRT_ROWS over ground(x, y) -> z (the drawn
     ground), hiding the seam where the terrain's lattice meets the face. Sets w["skirt"]: [(k, rows, 3) runs] (roadmesh
     draws them in the wall tops' soil). Only on a rural road's wall whose shoulder is no sidewalk (retaining_walls'
     "verge"); none on a parapet or a rock wall (cliff_rows). Pure given ground."""
@@ -14899,8 +14977,7 @@ def wall_skirts(walls, ground, roads=()):
         ok = W >= SKIRT_MIN_W_M
         if ok.any() and roads:          # (its outer edge off every other road's core: carriageway, shoulder, sidewalk)
             if cores is None:
-                cores = _Segs({fid: (np.asarray(pts, np.float64)[:, :2], spec.width / 2 + grading.shoulder(spec))
-                               for fid, spec, pts, _ in roads if len(pts) >= 2})
+                cores = _carriageways(roads, decks, lambda spec: spec.width / 2 + grading.shoulder(spec))
             ok &= ~cores.near(b + tw * W[:, None], SKIRT_ROAD_GAP_M, skip=w.get("fid"))
         runs, i = [], 0
         while i < len(ok):
@@ -15227,8 +15304,7 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
             sp.extend(xy + out_n * o for o in steps)
     gsteps = ground(np.concatenate(sp)) if sp else np.zeros(0)
     out, k = [], 0
-    others = {fid: (np.asarray(pts, np.float64)[:, :2], spec.width / 2) for fid, spec, pts, _ in roads if len(pts) >= 2}
-    others = _Segs(others)          # (one table for all the carriageway tests below)
+    others = _carriageways(roads, decks)        # (one table for all the carriageway tests below)
     bend_of = {}
     for (xy, z, out_n, core, inside, rh, steps, concrete, fid, rural, parapets, max_h, mountain, hx, verge), (gg, need), \
             (lvl, lfid) in zip(info, probes, level):
@@ -15442,8 +15518,7 @@ def fill_walls(frame, roads, elev, exact, decks=()):
         for side in (1.0, -1.0):
             pts_all.extend(xy + nl * side * o[k] for k in range(5))
     g_all = ground(np.concatenate(pts_all))
-    others = _Segs({fid: (np.asarray(pts, np.float64)[:, :2], spec.width / 2) for fid, spec, pts, _ in roads
-                    if len(pts) >= 2})
+    others = _carriageways(roads, decks)
     out, k = [], 0
     for fid, spec, xy, inside, nl, rh, core in rows:
         n = len(xy)
@@ -18295,7 +18370,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             def _elev_xy(x, y):
                 la, lo, _ = frame.enu_to_geodetic(x, y, np.zeros(len(x)))
                 return frame.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2]
-            wall_skirts(tile_walls, ground if ground is not None else _elev_xy, roads)
+            wall_skirts(tile_walls, ground if ground is not None else _elev_xy, roads, decks_near)
     if SLOPE_ROCKS_ON and props is not None:    # (the vanilla slopes: rocks on the steep graded ground, slope_rocks)
         props.extend(slope_rocks(frame, roads, elev, exact, decks_near, own_box))
     de_ctx = de_ctl = None                      # Germany's junctions (de_on): the tile's roads read once
