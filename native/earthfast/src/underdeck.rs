@@ -123,16 +123,17 @@ pub fn deck_capped<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, z: PyR
                         box_: PyReadonlyArray2<'py, f64>, test_box: bool, off: PyReadonlyArray1<'py, i64>,
                         q: PyReadonlyArray2<'py, f64>, sv: PyReadonlyArray2<'py, f64>,
                         lb: PyReadonlyArray1<'py, f64>, half: PyReadonlyArray1<'py, f64>,
-                        max_m: f64, side_m: f64, min_cross: f64)
+                        max_m: f64, side_m: f64, min_cross: f64, own: PyReadonlyArray2<'py, i64>)
                         -> PyResult<(i32, Option<Bound<'py, PyArray1<f64>>>)> {
     let (p, z, la) = (pts.as_array(), z.as_array(), la.as_array());
     let (bx, off, q, sv, lb, half) = (box_.as_array(), off.as_array(), q.as_array(), sv.as_array(), lb.as_array(),
                                       half.as_array());
+    let own = own.as_array();
     let n = p.nrows();
     let nd = half.len();
     let m = lb.len();
     if n < 2 || z.len() != n || la.len() + 1 != n || off.len() != nd + 1
-        || (test_box && bx.nrows() != nd) || q.nrows() != m || sv.nrows() != m
+        || (test_box && bx.nrows() != nd) || own.nrows() != nd || own.ncols() != 2 || q.nrows() != m || sv.nrows() != m
         || off.iter().any(|&o| o < 0 || o as usize > m) {
         return Err(pyo3::exceptions::PyValueError::new_err("deck_capped: inconsistent arrays"));
     }
@@ -166,7 +167,12 @@ pub fn deck_capped<'py>(py: Python<'py>, pts: PyReadonlyArray2<'py, f64>, z: PyR
             acc += lb[g];
         }
         let length = acc;
+        // (the road's segments that are this deck: it goes over it there, not under it)
+        let mine = own[[k, 0]]..own[[k, 1]];
         for i in 0..n - 1 {
+            if mine.contains(&(i as i64)) {
+                continue;
+            }
             let (p0, p1) = (p[[i, 0]], p[[i, 1]]);
             let (r0, r1) = (p[[i + 1, 0]] - p0, p[[i + 1, 1]] - p1);
             for g in g0..g1 {

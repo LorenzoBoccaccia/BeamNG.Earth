@@ -57,15 +57,19 @@ def under_decks(network, samples, raw):
     short deck as ground (Assaku's Tartu mnt over Jarve tee, a 6 m hump in the road under it, #685): a road under a
     deck keeps its ground (AGENTS.md 3) and the deck yields to clear it (laws.yields), so the ground it keeps is the
     one beside the deck, not the deck. Read from the elevation, the street under a 20 m deck on its embankment kept the
-    embankment's top and the deck rose 3.7 m to clear it (test_under_deck)."""
+    embankment's top and the deck rose 3.7 m to clear it (test_under_deck). A deck a path goes over is not over that
+    path there: the path's own chain of members says where it is on it, whatever the ids of the road's ways (Kawazu's
+    trunk 42cc8157 lost 9.5 m of ground beside its own deck, whose line lies on its own and crossed it by rounding,
+    #1002). Where another part of the path runs under that deck, a loop, it is over it as over any road."""
     from . import laws as _laws
     if not _grading.UNDER_DECK_ON or not len(samples):
         return raw
-    decks = [(np.asarray(m.line, np.float64)[:, :2], float(m.half)) for m in network.members
-             if m.kind in ("deck", "rail_deck") and len(m.line) >= 2]
-    if not decks:
+    ids = [i for i, m in enumerate(network.members) if m.kind in ("deck", "rail_deck") and len(m.line) >= 2]
+    if not ids:
         return raw
-    decks = _grading._Decks(decks)      # (their boxes and segments made once; deck_capped tests each road's boxes natively)
+    row = {i: k for k, i in enumerate(ids)}
+    decks = _grading._Decks([(np.asarray(network.members[i].line, np.float64)[:, :2], float(network.members[i].half))
+                             for i in ids])      # (their boxes and segments made once; deck_capped tests each road's boxes natively)
     earth = np.isin(np.array([m.kind for m in network.members], dtype=object), _laws.EARTH_KINDS)
     out = np.asarray(raw, np.float64).copy()
     for p in range(len(samples.h)):
@@ -74,7 +78,11 @@ def under_decks(network, samples, raw):
         if sl.stop - sl.start < 2 or not on.any():
             continue
         z = out[sl].copy()
-        capped = np.asarray(_grading.deck_capped(samples.xy[sl], z, decks), np.float64)
+        own, on_deck = np.zeros((len(ids), 2), np.int64), samples.member[sl]
+        for i in set(on_deck.tolist()) & row.keys():
+            at = np.flatnonzero(on_deck == i)
+            own[row[i]] = at[0] - 1, at[-1] + 1         # (the segments from the sample before it to the one after it)
+        capped = np.asarray(_grading.deck_capped(samples.xy[sl], z, decks, own), np.float64)
         out[sl] = np.where(on, np.minimum(capped, z), z)
     return out
 
