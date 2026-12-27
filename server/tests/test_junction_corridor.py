@@ -112,6 +112,20 @@ class WholeSideRoadTest(unittest.TestCase):
             np.testing.assert_array_equal(got.widen, widen)
             np.testing.assert_allclose(pack.ba[pack.rid == 3], 0.5)      # (the plan after it reads its own bank)
 
+    def test_a_pack_reads_each_plans_own_wall_edge(self):
+        """The merged pack and the plain one alike, past plans the pack leaves out for want of a line (#950)."""
+        def plans():
+            dot = grading.Plan(np.zeros((3, 2)), np.full(3, 10.0), 2, abut=(False, False), road_half=1.75)
+            one = grading.Plan(np.zeros((1, 2)), np.full(1, 10.0), 2, abut=(False, False), road_half=1.75)
+            ps = [dot, main_road(), one, side_road(np.arange(0.0, 30.0, 5.0) + 100.0, 12.0, x=150.0)]
+            for i, p in enumerate(ps):
+                p.rid, p.wall_edge = i, 5.0 + i
+            return ps
+        for make in (grading.PlanPack, grading.merge_plan_set):
+            pack = make(plans())
+            self.assertEqual(pack.n, 2)
+            np.testing.assert_array_equal(pack.wall_edge[pack.of], 5.0 + pack.rid)
+
 
 if __name__ == "__main__":
     unittest.main()

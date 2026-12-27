@@ -8161,7 +8161,7 @@ def merge_plan_set(plans):
     for i in np.flatnonzero(got["welded"]).tolist():
         plans[i] = _replan(plans[i], plans[i].xy, wz[off[i]:off[i + 1]].copy(), cut=True)
     pack = PlanPack.__new__(PlanPack)
-    pack.__dict__.update(got["pack"])
+    pack._take(got["pack"], plans, xy, off)
     return pack
 
 
@@ -8254,8 +8254,19 @@ class PlanPack:
             -dmath.cos(math.radians(CONT_TURN_DEG)), float(CONT_JOIN_M), -dmath.cos(math.radians(LINK_TURN_DEG)),
             float(ABUT_NEAR_M), float(T_MAX), int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M),
             float(roadsmod.MOUNTAIN_TURN_DEG))
+        self._take(got, plans, xy, off)
+
+    def _take(self, got, plans, xy, off):
+        """The arrays Rust packed (planset::pack_dict) and, for each plan it kept (the rows of), wall_edge (plans,): the
+        lane edge its walls keep clear of (Plan.wall_edge). Rust leaves out a plan with no segment longer than
+        DUPE_XY_M. xy, off: _plan_lines(plans)."""
         self.__dict__.update(got)
-        self.wall_edge = np.array([p.wall_edge for p in plans], f64)       # (plans,)
+        d = np.diff(xy, axis=0)
+        long = np.r_[0, np.cumsum(dnp.hypot(d[:, 0], d[:, 1]) > DUPE_XY_M)]    # (long segments before each vertex)
+        kept = [p for p, i, j in zip(plans, off[:-1].tolist(), off[1:].tolist()) if j - i >= 2 and long[j - 1] > long[i]]
+        if len(kept) != self.n:
+            raise ValueError(f"PlanPack: {self.n} plans packed, {len(kept)} with a line")
+        self.wall_edge = np.array([p.wall_edge for p in kept], np.float64)
 
     def seg_keep(self, x0, y0, x1, y1):
         """(segments,) uint8: 1 for the segments of the plans whose boxes meet (x0, y0, x1, y1) (near's, without
