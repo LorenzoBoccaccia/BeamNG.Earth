@@ -178,5 +178,12 @@
   "scope": "content",
   "zstd": 17
  },
- "bump": null
+ "bump": {
+  "sha": "9eaf239",
+  "why": "#991: pmtiles.FORMAT 3, a long line cut short has its tags where they are (earthfast 709); a build made before holds a long tunnel's end as a road on the ground",
+  "code": {
+   "mapsrc": "pmtiles3",
+   "pmtiles": 3
+  }
+ }
 }

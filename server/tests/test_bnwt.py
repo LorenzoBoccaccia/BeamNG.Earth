@@ -445,8 +445,10 @@ class ContentGuard(unittest.TestCase):
     # rows: 6 base units of 2026-11-18.0 (10_306_390, 10_288_384, 10_295_387, 10_298_397, 10_301_399, 10_305_397) built
     # with the bundle and with it off are byte for byte the old code's bundled parts (test_bnwt_stac RealBundleOffTest,
     # run on real data); base stays at 1)
-    FINGERPRINT = {("base", 1): "c03bdad4f5d28814", ("transportation", 1): "3d94e4d2261a7dd0",
-                   ("buildings", 1): "628fa00065e3eecd", ("places", 1): "21b3b00b2b99c951"}
+    # (2026-12-27, #991: pmtiles.FORMAT 3, a long line cut short has its tags where they are. An archive's index names its
+    # source, "pmtiles3" now, so those of buildings and places are not read either, though their cells are the same: all at 2)
+    FINGERPRINT = {("base", 1): "c03bdad4f5d28814", ("transportation", 2): "6a2aedcf8de3cde0",
+                   ("buildings", 2): "bb2817107cab3987", ("places", 2): "9d6eb6016247d7a8"}
 
     @staticmethod
     def fingerprint(name):
