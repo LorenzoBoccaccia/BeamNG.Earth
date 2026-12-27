@@ -1,6 +1,7 @@
 """grade3d.region: the solve in the build. A cell's roads solved with their whole junctions, once a run; the same height at a
 point whichever cell asks; every member's line reads its height through the grader's _shape_at."""
 import threading
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -189,7 +190,7 @@ def test_a_cells_tracks_carry_their_map_nodes():
     # (a track meets a road where the map joins them, as a road meets a road: without its nodes it was read as joined
     # wherever a point of each lay within 5 cm, Yokohama's rail deck to the street under it)
     # (each piece the nodes on its own stretch: the ground 0..100 m, the deck 100..200 m, both the one they meet at)
-    ms = {m.kind: m for m in grading._Planner._shape_members(_Cell(), "k")}
+    ms = {m.kind: m for m in grading._Planner._cell_members(_Cell(), "k")}
     assert sorted(ms) == ["rail", "rail_deck"]
     assert ms["rail"].nodes == frozenset({"n0", "n1"}) and len(ms["rail"].node_xy) == 2
     assert ms["rail_deck"].nodes == frozenset({"n1", "n2"}) and len(ms["rail_deck"].node_xy) == 2
@@ -211,8 +212,52 @@ class _LinkCell(_Cell):
 def test_a_links_ground_part_is_a_link():
     # (Pregerson's HOV connector: its ground part read as a motorway, held to a motorway's 934 m curves and 6.5 %
     # where its deck had a link's; its block had no answer)
-    ms = {str(m.key[0]): m for m in grading._Planner._shape_members(_LinkCell(), "k")}
+    ms = {str(m.key[0]): m for m in grading._Planner._cell_members(_LinkCell(), "k")}
     assert ms["m"].cls == "motorway" and ms["l"].cls == "motorway_link"
+
+
+class _Copies:
+    """A planner whose two map cells each have a copy of the road r, from the one into the other, of its own width, and the
+    second one, its owner (its middle is there), a road of its own."""
+
+    def __init__(self, homes, lonlat):
+        self.lock, self.md, self.homes = threading.RLock(), self, homes
+        middle = 0.5 * (lonlat[0] + lonlat[-1])
+
+        class Roads:
+            ids = np.array(["r"])
+            coord_off, ring_off, part_off = np.array([0, len(lonlat)]), np.array([0, 1]), np.array([0, 1])
+
+            def __len__(self):
+                return 1
+        Roads.lonlat, Roads.attrs = lonlat, dict(cx=middle[:1], cy=middle[1:])
+        self.roads = Roads
+
+    def cell(self, k, layers, kind):
+        f = self.roads()
+        f.own = np.array([mapcells.cell_of(f.attrs["cy"][0], f.attrs["cx"][0]) == k])
+        return SimpleNamespace(layers={"roads": f})
+
+    def _cell_members(self, k):
+        i = self.homes.index(k)
+        got = self.__dict__.setdefault("_made", {})
+        if i not in got:
+            got[i] = [Member(("r", "ground", "0"), _line(0, 0, 100, 0), "ground", "motorway", None, 0.0, (9.0, 7.0)[i], None, None)]
+            got[i] += [Member(("own", "ground", "0"), _line(0, 50, 100, 50), "ground", "tertiary", None, 0.0, 3.0, None, None)] * i
+        return got[i]
+
+    _home_members = grading._Planner._home_members
+
+
+def test_every_cell_has_a_road_as_the_cell_that_builds_it_has_it():
+    # (the A61's motorway ceb36d5a, 14 m wide in one cell and 18 m in another: the solve took the one or the other with the
+    # cells it read, #791)
+    home = mapcells.cell_of(45.0, 7.0)
+    east = mapcells.CellKey(home.z, home.x + 1, home.y)
+    _w, s, e, n = home.bounds()
+    pl = _Copies([home, east], np.array([(e - 1e-3, 0.5 * (s + n)), (e + 2e-3, 0.5 * (s + n))]))
+    a, b = ({m.key[0]: m for m in grading._Planner._shape_members(pl, k)} for k in (home, east))
+    assert a["r"].half == b["r"].half == 7.0 and sorted(b) == ["own", "r"] and sorted(a) == ["r"]
 
 
 def test_a_lines_points_on_its_deck():
