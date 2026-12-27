@@ -8207,8 +8207,8 @@ class PlanPack:
       two of its pieces whose ends meet and which carry straight on through that point (outward directions within
       CONT_TURN_DEG of opposite, the heights they meet at within CONT_JOIN_M) share one id, so an equal-ranked
       continuation never turns the higher road's own hard hold off (a primary's short piece between two junctions let
-      the side roads pull its painted edge down 0.4-0.8 m). A true equal-ranked junction (a crossing, a T's stem, a
-      fork whose branches meet at another level) keeps its pieces apart;
+      the side roads pull its painted edge down 0.4-0.8 m). Where the way forks it goes on into the straightest piece
+      only. A true equal-ranked junction (a crossing, a T's stem, the other branches of a fork) keeps its pieces apart;
     - a pass road's legs between its hairpins' apexes (roads.hairpin_apex_rows) count as roads of their own (rid + leg
       << LEG_RID_SHIFT): the one leg's ground gives way over the other's carriageway at another level as another
       road's does, not the same road's own (a 30 cm step across a hairpin's narrow middle, the Stelvio, 2026-11-01);
