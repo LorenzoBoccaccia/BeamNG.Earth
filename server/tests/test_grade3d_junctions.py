@@ -629,10 +629,12 @@ def _bend(radius, step):
 def test_a_corner_is_where_the_lanes_fold_however_the_line_is_drawn_and_wherever_its_samples_are():
     # (Popoli's SR17: 3.3 m to a side on a curve of 13 m, tied as 15 corners off samples 4 m apart and lifted 7.7 m, #1029)
     kink = np.concatenate([_line(-100, 0, 0, 0)[:-1], _line(0, 0, 0, 100)])
+    # (Prague's Jizni spojka, where a slip road joins: its wider half's lanes are laid 1.7 m aside, the road goes straight on)
+    aside = np.concatenate([_line(-100, 0, 0, 0), _line(0.3, 1.7, 100, 1.7)])
     # (a curve the lanes fit round; one they don't, no vertex of which turns more than 5 degrees or more than 30; a corner)
     for name, line, edge in [("13 m, a point every %g m" % step, _bend(13.0, step), None) for step in (0.5, 1.0, 4.0)] \
             + [("10 m, a point every %g m" % step, _bend(10.0, step), None) for step in (1.0, 4.0)] \
-            + [("2 m, a point every %g m" % step, _bend(2.0, step), 2.0 - 4.0) for step in (0.17, 1.0)] + [("a corner", kink, -4.0)]:
+            + [("2 m, a point every %g m" % step, _bend(2.0, step), 2.0 - 4.0) for step in (0.17, 1.0)] + [("a corner", kink, -4.0), ("lanes that go on 1.7 m aside", aside, None)]:
         linenet.reset()
         net, _sm, pr, _js = _posed([_m("bend", line, cls="residential")])
         p = _path(net, "bend")
