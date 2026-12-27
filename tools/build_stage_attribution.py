@@ -68,7 +68,8 @@ def _measure_structure(report, st, structures, ground, nodes, corner, lines):
     mouth."""
     path, profile = D.structure_path(st, structures, ground, nodes, lines)
     where = {"part": st.fid, "class": st.spec.cls, "kmh": st.spec.kmh, "surface": st.surface}
-    report.add(where, path, profile, D._inside(path), centre=True, cap=corner(D._feature(st.fid), path))
+    cap = corner(D._feature(st.fid), path)
+    report.add(where, path, profile, D._inside(path), centre=True, cap=cap)
     dd = np.hypot(path[:, None, 0] - st.xy[None, :, 0], path[:, None, 1] - st.xy[None, :, 1])
     s_st = np.r_[0.0, np.cumsum(np.hypot(*np.diff(st.xy, axis=0).T))]
     k = np.argmin(dd, axis=1)
