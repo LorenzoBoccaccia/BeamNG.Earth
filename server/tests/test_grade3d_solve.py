@@ -31,7 +31,7 @@ def _pose(ms, elev=lambda xy: np.full(len(xy), 10.0), planner=None):
     sm = samples.sample(net, lay)
     g = ground.smooth(sm, ground.read(elev, sm))
     lw = laws.lay(net, sm, g, None if planner is None else region.shore(planner, net, sm, g), ground.over_tunnels(net, sm, elev, g))
-    return net, sm, lw, problem.pose(net, sm, lw)
+    return net, sm, lw, problem.pose(net, sm, lw).shaped()
 
 
 def _run(ms, elev=lambda xy: np.full(len(xy), 10.0), planner=None):
@@ -1089,7 +1089,7 @@ def test_the_two_paths_of_a_road_cut_at_a_cells_edge_meet_at_one_height_and_one_
     net = network.build(ms, cell_of=lambda xy: (np.asarray(xy)[:, 0] >= 0.0).astype(np.int64))
     sm = samples.sample(net, layers.order(net))
     lw = laws.lay(net, sm, ground.smooth(sm, ground.read(lambda xy: 10.0 + 0.04 * np.asarray(xy)[:, 0] + 3.0 * np.sin(np.asarray(xy)[:, 0] / 60.0), sm)))
-    pr = problem.pose(net, sm, lw)
+    pr = problem.pose(net, sm, lw).shaped()
     assert {"eq", "grade"} <= {c[4] for c in pr.couplings}
     sol = solve.solve(pr)
     got = solve.measure(pr, sol)
@@ -1114,7 +1114,7 @@ def test_a_tie_no_map_makes_gives_way_to_a_clearance_the_map_makes():
     deck = _m("deck", np.array([[0.0, 12.0], [10.0, 0.0], [60.0, -60.0], [160.0, -180.0]]), "deck", level=1.0)
     net = network.build([prim, ramp, deck])
     sm = samples.sample(net, layers.order(net))
-    pr = problem.pose(net, sm, laws.lay(net, sm, np.full(len(sm), 10.0)))
+    pr = problem.pose(net, sm, laws.lay(net, sm, np.full(len(sm), 10.0))).shaped()
     assert any(w[0] == "clear" for w in pr.why), pr.summary()
     p, q = (next(k for k, n in enumerate(pr.names) if key in n) for key in ("ramp", "prim"))
     xp, xq = np.asarray(pr.chains[p]["xy"]), np.asarray(pr.chains[q]["xy"])
