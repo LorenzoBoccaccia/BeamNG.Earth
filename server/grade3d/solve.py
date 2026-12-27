@@ -29,10 +29,13 @@ The earthwork is linear in depth, per control height: w_k |c_k - tau_k|, tau the
 the terrain, w_k the metres of path, times the carriageway's width, times (speed / REF)^2 that its basis function
 carries (laws' weight per sample, spread by the basis: a deck and a tunnel cost nothing). A tunnel's entrance (invariant
 1) holds unless a law cannot reach it, or the tunnel has no room there under the ground over it or under a line on the
-ground (_lifts: that line stays near its ground), and then yields as little as they need: an order of solves, not a weight. A
-block with entrances is solved first for the least sum of |z - the approach road's line| at them under every row; then
-for the least cost with that sum held (to PORTAL_HOLD_M), from the first's basis (LP.first; the coordinator's ruling on
-#728: invariant 1 is lexicographic). As a weight (1000 times the approach's earthwork per m) it stood 10x over the
+ground (_lifts: that line stays near its ground), or another road would leave its ground for it, and then yields as
+little as they need: an order of solves, not a weight. A block with entrances is solved with none of them held first: no
+road on the ground is farther from it than there, to ROAD_HOLD_M, in what follows, but one with an entrance of its own (LP.ahead; AGENTS.md 1: the roads at
+ground level are held near their ground and the tunnel is pushed around, #957: with the entrances first, two of a service
+road under Italy's SS675 lifted its carriageways up to 3.8 m farther). Then for the least sum of |z - the approach road's line| at the
+entrances under every row; then for the least cost with that sum held (to PORTAL_HOLD_M), each from the last one's basis
+(LP.first; the coordinator's ruling on #728: invariant 1 is lexicographic). As a weight (1000 times the approach's earthwork per m) it stood 10x over the
 earthwork's largest: lower, Popoli's portals moved 4.7 m; at it, HiGHS took 629 s to find no answer at Vienna's A23,
 proved in 2.6 s at a tenth (#709). What the earthwork leaves free is smoothed: LAMBDA times
 the earthwork's weight per m on |z''| at each breakpoint (a deck's or a tunnel's shape between its ends). A tunnel's
@@ -59,6 +62,7 @@ from . import curves as _curves
 
 LAMBDA = 1.0e-3             # of the median earthwork weight per m: the smoothness of what the earthwork leaves free
 PORTAL_HOLD_M = 0.01        # m: the entrances' least total offset (the first solve's) is held to within this after it
+ROAD_HOLD_M = 0.01          # m: a road on the ground, none of its own a tunnel, is at most this farther from it than with no entrance held (LP.ahead)
 PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
 TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
 LAW_W = 1000.0              # of the median earthwork weight per m: a metre of road past a law by 1 g (_law_rows), and ...
@@ -139,7 +143,6 @@ def _run(lp, options):
     m = highspy.HighsLp()
     A = sp.csc_matrix(lp.A)
     m.num_col_, m.num_row_ = int(A.shape[1]), int(A.shape[0])
-    m.col_cost_ = _scaled(lp.cost)[0]
     m.col_lower_, m.col_upper_, m.row_lower_, m.row_upper_ = (np.clip(np.asarray(v, np.float64), -inf, inf)
                                                               for v in (lp.col_lo, lp.col_hi, lp.lo, lp.hi))
     m.a_matrix_.format_ = highspy.MatrixFormat.kColwise
@@ -147,29 +150,37 @@ def _run(lp, options):
     m.a_matrix_.index_ = A.indices.astype(np.int32)
     m.a_matrix_.value_ = A.data.astype(np.float64)
     m.a_matrix_.num_col_, m.a_matrix_.num_row_ = m.num_col_, m.num_row_
-    first_s, nit0 = None, 0
-    if lp.first is not None:
-        # (the first of an order of solves: its own costs; then the LP's, with what it reached held by a row more each,
-        # from its basis)
-        m.col_cost_ = _scaled(lp.first)[0]
-    h.passModel(m)
-    t0 = time.perf_counter()
-    h.run()
-    status = h.modelStatusToString(h.getModelStatus())
-    if lp.first is not None and status == "Optimal":
-        first_s = time.perf_counter() - t0
-        info = h.getInfo()
-        nit0 = int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
-        x = np.asarray(h.getSolution().col_value, np.float64)
-        for held, slack in lp.held:
-            idx = np.flatnonzero(held).astype(np.int32)
-            h.addRow(-inf, float(held @ x) + slack, len(idx), idx, np.asarray(held, np.float64)[idx])
-        n = int(A.shape[1])
-        h.changeColsCost(n, np.arange(n, dtype=np.int32), _scaled(lp.cost)[0])
+    # (an order of solves, each from the last one's basis: the costs of each, and what is held by a row more after it)
+    n, n_row = int(A.shape[1]), int(A.shape[0])
+    ahead = lp.ahead
+    order = ([] if ahead is None or ahead.first is None else [(ahead.first, ahead.held)]) + ([] if ahead is None else [(lp.cost, None)]) \
+        + ([] if lp.first is None else [(lp.first, lp.held)]) + [(lp.cost, ())]
+    first_s, nit, t0 = None, 0, time.perf_counter()
+    for k, (cost, held) in enumerate(order):
+        if k:
+            h.changeColsCost(n, np.arange(n, dtype=np.int32), _scaled(cost)[0])
+        else:
+            m.col_cost_ = _scaled(cost)[0]
+            h.passModel(m)
         h.run()
-        status = h.modelStatusToString(h.getModelStatus())
+        status, info = h.modelStatusToString(h.getModelStatus()), h.getInfo()
+        nit += int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
+        if status != "Optimal" or k == len(order) - 1:
+            break
+        first_s = time.perf_counter() - t0
+        x = np.asarray(h.getSolution().col_value, np.float64)
+        if held is None:            # (the answer ahead: what bounds the rest, and none of what it held itself)
+            more = h.getNumRow() - n_row
+            if more:
+                h.deleteRows(more, np.arange(n_row, n_row + more, dtype=np.int32))
+            off = np.abs(ahead.M @ x - ahead.at) + ROAD_HOLD_M
+            M = ahead.M
+            h.addRows(len(off), ahead.at - off, ahead.at + off, int(M.nnz), M.indptr[:-1].astype(np.int32), M.indices.astype(np.int32), M.data)
+            continue
+        for row, slack in held:
+            idx = np.flatnonzero(row).astype(np.int32)
+            h.addRow(-inf, float(row @ x) + slack, len(idx), idx, np.asarray(row, np.float64)[idx])
     sol, info, k = h.getSolution(), h.getInfo(), _scaled(lp.cost)[1]
-    nit = nit0 + int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
     ray = None
     if status == "Infeasible":
         _st, has, vals = h.getDualRay()
@@ -261,6 +272,16 @@ def _shift(M, col0, ncol):
 
 
 @dataclass
+class Ahead:
+    """What an LP's order of solves is solved for before all else (LP.ahead): its least cost, first and held (LP's) its own; then
+    |M x - at| is at most what it is there, and ROAD_HOLD_M, in the rest of the order."""
+    first: np.ndarray
+    held: list
+    M: sp.csr_matrix
+    at: np.ndarray
+
+
+@dataclass
 class LP:
     """min cost x over lo <= A x <= hi, col_lo <= x <= col_hi: one row per law (a |.| <= lim is one ranged row, a join
     one equality, #709); groups one per row (a join, one crossing's clearances, a path's law; None for the rows that
@@ -268,7 +289,7 @@ class LP:
 
     first (costs, or None): an order of solves. The least of first x under the rows comes first; then the least of cost x
     with each of held [(costs, slack)] kept at what it was there plus its slack (a row more each, from the first solve's
-    basis)."""
+    basis). ahead (Ahead, or None): what is solved before that."""
     cost: np.ndarray
     A: sp.csr_matrix
     lo: np.ndarray
@@ -279,6 +300,7 @@ class LP:
     lay: dict = field(default_factory=dict)
     first: np.ndarray = None
     held: list = ()
+    ahead: Ahead = None
 
 
 def lp_of(cost, A_ub=None, b_ub=None, A_eq=None, b_eq=None, bounds=None):
@@ -1129,7 +1151,12 @@ def program(problem):
         if ku:
             lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt), np.ones(ku), np.zeros(past_)], LIFT_HOLD_M))
         if kp:
-            lp.held.append((np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + ku + past_)], PORTAL_HOLD_M))
+            mouths = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + ku + past_)]
+            own = {p for p, _s, _h in portals}      # (a road gives way for its own tunnel's entrance: Popoli's motorway climbs from
+            #                                         its ground to its viaduct sooner, to be back at it by the mouth)
+            on = np.flatnonzero(cost & np.concatenate([np.asarray(c["ground"], bool) & (p not in own) for p, c in enumerate(chains)]))
+            lp.ahead = Ahead(np.where(mouths > 0, 0.0, lp.first), list(lp.held), Zc[on], t[on])
+            lp.held.append((mouths, PORTAL_HOLD_M))
     return lp
 
 

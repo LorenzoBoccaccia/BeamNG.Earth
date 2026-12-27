@@ -63,7 +63,7 @@ class Link:
 
 class _Program:
     """One piece's part of a linear program of several: cols (its columns in it), n control heights the first of them, and its
-    cost, A, bounds, groups, first and held (solve.LP's); chains: its chains."""
+    cost, A, bounds, groups, first, held and ahead (solve.LP's); chains: its chains."""
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -670,13 +670,17 @@ class Junctions:
         for q, g in enumerate(piece.tolist()):
             by[g].append(q)
         out = []
+        ahead = lp.ahead
+        of = None if ahead is None else col[ahead.M.indices[ahead.M.indptr[:-1]]]
         for g in range(count):
             cs, rs = co[cb[g]:cb[g + 1]], ro[rb[g]:rb[g + 1]]
             S = B[rb[g]:rb[g + 1]]
             S = sp.csr_matrix((S.data, S.indices - cb[g], S.indptr), shape=(len(rs), len(cs)))
             out.append(_Program(chains=by[g], cols=cs, n=int((cs < N).sum()), cost=lp.cost[cs], A=S, col_lo=lp.col_lo[cs],
                                 col_hi=lp.col_hi[cs], lo=lp.lo[rs], hi=lp.hi[rs], groups=[lp.groups[r] for r in rs],
-                                first=None if lp.first is None else lp.first[cs], held=[(h[cs], e) for h, e in lp.held]))
+                                first=None if lp.first is None else lp.first[cs], held=[(h[cs], e) for h, e in lp.held],
+                                ahead=None if ahead is None else _solve.Ahead(ahead.first[cs], [(h[cs], e) for h, e in ahead.held], ahead.M[of == g][:, cs],
+                                                                              ahead.at[of == g])))
         return lp, out
 
     @staticmethod
@@ -685,6 +689,9 @@ class Junctions:
         held = [(h, e) for h, e in g.held if h.any()]
         if held:        # (what it holds first itself: not what another solved with it does)
             lp.first, lp.held = g.first, held
+        if g.ahead is not None and g.ahead.M.shape[0] and len(held) > sum(h.any() for h, _e in g.ahead.held):      # (it has an entrance)
+            ahead = [(h, e) for h, e in g.ahead.held if h.any()]
+            lp.ahead = _solve.Ahead(g.ahead.first if ahead else None, ahead, g.ahead.M, g.ahead.at)
         r = _solve.highs(lp)
         r.groups = g.groups
         return r

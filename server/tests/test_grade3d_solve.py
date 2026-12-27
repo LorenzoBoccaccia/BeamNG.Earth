@@ -526,6 +526,30 @@ def test_a_track_over_a_tunnel_takes_only_what_its_approaches_cannot_reach():
     assert 3.0 + 0.5 < rail < 3.0 + need - 1.0, rail
 
 
+def _under_a_bank(street=True):
+    """(net, sm, sol): a road in a 16 m tunnel with a bank 7 m high over a part of it, and a street on the ground over the rest."""
+    ms = [_m("tube", _line(-8, 0, 8, 0, 5), "tunnel", level=-1.0)._replace(under=True), _m("w", _line(-400, 0, -8, 0, 41)), _m("e", _line(8, 0, 400, 0, 41))]
+    ms += [_m("street", _line(-4, -300, -4, 300, 61), cls="residential")] if street else []
+    bank = lambda xy: np.where((np.abs(xy[:, 0] - 4.0) < 2.5) & (np.abs(xy[:, 1]) < 25.0), 17.0, 10.0)
+    net, sm, _lw, _pr, sol, _got = _run(ms, bank)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    return net, sm, sol
+
+
+def test_an_entrance_under_a_street_yields_and_the_street_stays_at_its_ground():
+    # (#957, AGENTS.md 1 and 3: under the bank the tunnel has room at its entrances' height, under the street none. With the entrances
+    # held first the street stood up over them, as the two carriageways of Italy's SS675 over a service road's, 3.8 m farther up)
+    net, sm, sol = _under_a_bank()
+    assert abs(_z(net, sm, sol, "street", y=0.0) - 10.0) < 0.1
+    assert _z(net, sm, sol, "tube", x=-8.0) < 10.0 - 4.0
+
+
+def test_an_entrance_with_nothing_in_the_way_is_at_its_roads_line():
+    net, sm, sol = _under_a_bank(street=False)
+    for x in (-8.0, 8.0):
+        assert abs(_z(net, sm, sol, "tube", x=x) - 10.0) < 2 * solve.PORTAL_HOLD_M
+
+
 def _alone_in_a_tunnel(elev, under=True, length=60.0):
     """(net, sm, sol): a road in a tunnel, nothing over it, its approaches 400 m long."""
     h = length / 2.0
