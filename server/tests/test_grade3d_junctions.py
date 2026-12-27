@@ -481,6 +481,35 @@ def test_two_carriageways_along_each_other_are_one_surface_between_their_interse
     assert max(off) < 0.02, max(off)
 
 
+def test_a_connector_beside_another_s_end_is_solved_the_same_to_the_last_bit_with_it_or_after_it():
+    # (Goeschenen's track 27c34985, #992: it ends beside the primary's connector. Where one call laid both they were one piece, the
+    # track's laws priced by the primary's earthwork; laid after the primary's, the track was 0.29 m off that)
+    ms = [_m("main", _line(0, 0, 700, 0), cls="primary"), _m("track", _line(0, 0, 230, 193), cls="track"), _m("in", _line(-400, 0, 0, 0)),
+          _m("side", _line(500, -300, 500, 300), cls="residential"), _m("far", _line(100, 348, 360, 38), cls="residential")]
+    net, sm, pr, js = _posed(ms, lambda xy: 10.0 + 0.09 * xy[:, 1] + 4.0 * np.sin(xy[:, 0] / 25.0))
+    main, track = (js.of_path[_path(net, k)][1][0] for k in ("main", "track"))
+    # (a tie no height here can break: it only makes them neighbours)
+    pr.couplings.append((track.path, track.j, main.path, main.j - 2, "lean", 100.0, 0.0))
+    pr.why.append(("ground", len(pr.why)))
+    pr.under, pr.along = np.r_[pr.under, False], np.r_[pr.along, True]
+    js = junctions.Junctions(net, sm, pr)
+    js.extent(np.ones(len(sm), bool))
+    z = js.place()
+    assert not js.failed, js.failed
+    k, m = (int(js.link[js.off[ln.path] + ln.i + 3]) for ln in (track, main))
+    a, b = js._flat(track.path, track.j), js._flat(main.path, main.j - 2)
+    assert js.link[a] < 0 and js.link[b] == m and m not in js.beside.get(k, ((), ()))[0]
+    grades = np.full(len(sm), np.nan)
+    for (q, end), (_h, grade, _lean) in js.ends.items():
+        p, first, last = js.cores[q]
+        grades[js.off[p] + (last if end else first)] = grade
+    on = js.link == k
+    later = junctions.Junctions(net, sm, pr, np.where(on, np.nan, z), np.where(on, np.nan, js.lean), grades)
+    later.extent(on)
+    got = later.place()
+    assert not later.failed and np.array_equal(got[on], z[on]), np.abs(got - z)[on].max()
+
+
 def test_a_fork_whose_roads_end_along_each_other_is_an_intersection_of_its_own():
     # (Kempttal, the A1 a001bb3b and 0a00eeca, #956: the lines of the fork's roads end 2 to 7 m apart, no join of the map. With a road
     # read that meets each of them, the fork was the bridges' far ends, and they were one junction, of which one was solved)
