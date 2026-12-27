@@ -109,6 +109,21 @@ def test_a_long_tunnel_is_cut_between_the_streets_over_it():
         assert abs(z[k][i] - _hills(sm.xy[k][i:i + 1])[0]) < 0.5
 
 
+def test_a_road_s_ground_line_is_its_terrain_s_where_its_earthwork_has_no_price():
+    # (Porte Maillot's 35f45a70, the ramp to a tunnel: the last stretch in a structure's reach, unpriced, its ground line went
+    # straight on from the priced stretch, 3 m over the ground there, #985)
+    dale = lambda xy: 20.0 - 6.0 * np.clip((xy[:, 0] - 300.0) / 200.0, 0.0, 1.0) ** 2
+    net, _sm, pr, _js = _posed([_m("ramp", _line(0, 0, 500, 0))], dale)
+    ch = dict(pr.chains[_path(net, "ramp")])
+    s, on = np.asarray(ch["s"]), np.array(ch["ground"], bool)
+    assert on.all()
+    x = np.asarray(ch["xy"])[:, 0]
+    ch["w"] = np.where(x > 350.0, 0.0, 1.0)
+    problem.shape([ch])
+    tau = np.asarray(curves.basis(ch["curve"], s) @ ch["tau"]).ravel()
+    np.testing.assert_allclose(tau, np.asarray(ch["t"]), atol=0.15)
+
+
 def _beside(a, b):
     """Two bridges 9 m apart over the street y = 0, each with a ramp at its level at the two places along it."""
     ms = [_m("street", _line(-600, 0, 600, 0))]
