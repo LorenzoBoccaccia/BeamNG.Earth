@@ -485,25 +485,19 @@ class GradePointsTest(unittest.TestCase):
         self.assertTrue(np.allclose(z[strip], 100.0), z)
         self.assertTrue(np.allclose(z[~strip], 104.0), z)       # (its lanes are lane_surface's, the rest the bank's)
 
-    def test_a_strip_goes_out_to_the_line_between_two_roads_not_to_a_cuttings(self):
-        cut = np.full((1, 6), np.nan)
-        cut[0, :3] = 6.0, 104.0, 7.8
+    def test_a_strip_ends_past_the_core_or_the_nearer_line_between_two_roads(self):
         up = grading.Plan(np.array([[-40.0, 10.0], [40.0, 10.0]]), np.array([104.0, 104.0]), 2.5, road_half=2.0)
         up.rid, up.rank = 2, grading.grade_rank(roads.Spec(4.0, "paved", False, "tertiary"))
-        up.cut = np.full((1, 6), np.nan)
-        up.cut[0, 3] = 10.0 - 6.0 - grading.WALL_FLAT_M - grading.WALL_T_M      # (its ground's end, right: level_walls)
-        y, z = self._strip([up], cut=cut)
-        strip = (y > 4.0) & (y <= 6.0 + grading.FILL_FLAT_M)
-        self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), z)
-        # (a hillside's, its climb half done 4 m past the core: the bank between is the hill's, over a wall at its foot.
-        # Cut flat as far as the line, it left Casagranda's hairpins a bare step of 4 m and no wall)
-        cut[0, :3] = 9.0, 104.0, 12.0
-        # (nor with a higher road near by, a hairpin's upper leg: its ground doesn't end at this line, no fall)
-        up.cut = None
-        for more in ([], [up]):
-            y, z = self._strip(more, cut=cut)
-            strip = (y > 4.0) & (y <= 5.0 + grading.FILL_FLAT_M)
-            self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), z)
+        # (a line between two roads lies in the core. A hillside cutting's, its climb half done 4 m past the core: the
+        # bank between is the hill's, over a wall at its foot, a hairpin's upper leg near by or not. Cut flat as far as
+        # the line, it left Casagranda's hairpins a bare step and no wall)
+        for line, edge in ((4.5, 4.5), (9.0, 5.0)):
+            cut = np.full((1, 6), np.nan)
+            cut[0, :3] = line, 104.0, line + grading.WALL_FLAT_M + grading.WALL_T_M
+            for more in ([], [up]):
+                y, z = self._strip(more, cut=cut)
+                strip = (y > 4.0) & (y <= edge + grading.FILL_FLAT_M)
+                self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), z)
 
     def test_a_low_bank_behind_the_strip_is_no_wall(self):
         _y, z = self._strip(behind=100.0 + roads.WALL_KEEP_M - 0.1)
