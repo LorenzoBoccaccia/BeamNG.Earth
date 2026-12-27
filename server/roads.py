@@ -15042,14 +15042,21 @@ def slope_rocks(frame, roads, elev, exact, decks=(), owner=None):
     return rows
 
 
-def _cut_behind(base, out_n, z, ground):
-    """Whether the graded ground behind a wall's face line base (k, 2) (out_n: unit vectors away from the road; z: the
-    road's heights) climbs as steeply as a cutting does (WALL_STEEP over 1 m, its median along the wall)."""
+def wall_may_stand(face, bend, lanes):
+    """Which of the places face (k, 2) of a wall's face may have a wall, whatever ground it would hold back: none into a
+    tight bend (bend (k,), grading.bend_zone) and none on a carriageway (lanes(face) -> (k,)), a hairpin's other leg
+    or the road above. The walls (retaining_walls) and the ground cut clear in front of them (grading.wall_strips) ask
+    it alike: no wall, no strip (#950). Pure given lanes."""
+    return ~np.asarray(bend, bool) & ~np.asarray(lanes(face), bool)
+
+
+def bank_rise(base, out_n, ground):
+    """Per place of a wall's face line base (k, 2) (out_n: unit vectors away from the road): the most the graded ground
+    climbs over 1 m behind it, across WALL_STEEP_SPAN: WALL_STEEP or more is a cutting's bank."""
     offs = np.arange(WALL_STEEP_SPAN[0], WALL_STEEP_SPAN[1] + 0.01, 0.5)
     P = (base[:, None, :] + out_n[:, None, :] * offs[None, :, None]).reshape(-1, 2)
     g = np.asarray(ground(P), np.float64).reshape(len(base), len(offs))
-    rise = (g[:, 2:] - g[:, :-2]).max(axis=1)           # (over 1 m: two 0.5 m steps)
-    return bool(np.median(rise) >= WALL_STEEP)
+    return (g[:, 2:] - g[:, :-2]).max(axis=1)           # (over 1 m: two 0.5 m steps)
 
 
 def hairpin_extra(frame, spec, xy):
@@ -15298,15 +15305,15 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
         else:
             floor = floor_n = np.full(len(xy), np.inf)
             deck_ok = ~_under_decks(xy + out_n * core, z, decks)
-        full = _wall_runs(gg - z) & deck_ok & ~bends
         # (no face standing on a carriageway: a hairpin's other leg, the same road, the Stelvio Pass 2026-10-21; where
         # two roads at other levels meet, neither of them: the face stands on the line between them)
-        fp = xy + out_n * face[:, None]
-        onc = others.near(fp, 0.0)
-        for lf in set(lfid[at].tolist()):
-            m = at & (lfid == lf)
-            onc[m] = others.near(fp[m], 0.0, (fid, lf))
-        full &= ~onc
+        def lanes(fp, at=at, lfid=lfid, fid=fid):
+            on = others.near(fp, 0.0)
+            for lf in set(lfid[at].tolist()):
+                m = at & (lfid == lf)
+                on[m] = others.near(fp[m], 0.0, (fid, lf))
+            return on
+        full = _wall_runs(gg - z) & deck_ok & wall_may_stand(xy + out_n * face[:, None], bends, lanes)
         # (its ends lowered over WALL_TAPER_M toward the road, the whole wall's ends, not a tile edge's)
         taper = wall_taper(xy, full)
         cut = full & inside
@@ -15325,7 +15332,7 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
                 th = np.maximum.reduce([np.r_[th[:1].repeat(m), th[:len(th) - m]] for m in range(WALL_EVEN_N + 1)]
                                        + [np.r_[th[m:], th[-1:].repeat(m)] for m in range(1, WALL_EVEN_N + 1)])
                 base = xy[sl] + out_n[sl] * face[sl][:, None]
-                if not _cut_behind(base, out_n[sl], z[sl], ground):        # (a natural slope: no wall, WALL_STEEP)
+                if np.median(bank_rise(base, out_n[sl], ground)) < WALL_STEEP:     # (a natural slope: no wall)
                     i = j + 1
                     continue
                 # (never over another road: a hairpin's wall top covered the road above, the Stelvio Pass, the user's
