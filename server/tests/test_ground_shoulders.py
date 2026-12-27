@@ -2,6 +2,7 @@
 they fit"; the user's decision on Bowker, "Paint first, then merge"): roads.cut_fn, cut_line, the dirt strips
 (_surface_pieces) and the ground's paint (surface.paint_roads), each side its own; and the solved surface under a road
 ending each side at the grading's line (#173: grading.lane_surface)."""
+import itertools
 import sys
 import unittest
 from pathlib import Path
@@ -164,6 +165,46 @@ class GroundLinesTest(unittest.TestCase):
         self.assertEqual(lines(whole), [-6.0, 6.0])
         self.assertEqual(lines(small), lines(whole))
         self.assertAlmostEqual(min(lines(big)), -(9.0 - 5.0 - roads.EDGE_LINE["inset"]), delta=0.01)
+
+
+class ForkTest(unittest.TestCase):
+    """Where the way forks a road goes on into one piece only, the straightest (planset.rs, #961): the other branch is a
+    road of its own. As one road with the trunk it leaves, a slip road held the trunk's own lanes wherever its line came
+    nearer (the Tamar Bridge's trunk at (-43.2, 23.8): 5.89 m from its own line, inside its 6.70 m, 5.16 m from the slip
+    road's, 0.93 m lower)."""
+
+    @staticmethod
+    def _plan(xy, z, half, road_half, rid):
+        p = grading.Plan(np.asarray(xy, np.float64), np.asarray(z, np.float64), half, road_half=road_half)
+        p.rid, p.rank = rid, 116
+        return p
+
+    def _fork(self, order=(0, 1, 2)):
+        x = np.arange(0.0, 121.0, 4.0)
+        off = np.interp(x, [0.0, 44.0], [0.0, -11.0])       # (the slip road leaves at 14 degrees, then runs beside)
+        plans = [self._plan(np.c_[x - 120.0, 0.0 * x], 0.0 * x, 9.7, 6.7, 1),
+                 self._plan(np.c_[x, 0.0 * x], np.interp(x, [0.0, 60.0], [0.0, 0.93]), 9.7, 6.7, 2),
+                 self._plan(np.c_[x, off], 0.0 * x, 5.15, 4.15, 3)]
+        return grading.PlanPack([plans[i] for i in order])
+
+    def _ids(self, order):
+        """The road id each of the approach, the trunk and the slip road has in the blend."""
+        pack = self._fork(order)
+        ids = {i: set(np.asarray(pack.rid)[np.asarray(pack.of) == k].tolist()) for k, i in enumerate(order)}
+        self.assertTrue(all(len(v) == 1 for v in ids.values()))
+        return [ids[i].pop() for i in range(3)]
+
+    def test_the_straightest_branch_is_the_road_the_other_its_own_whatever_the_order(self):
+        for order in itertools.permutations(range(3)):
+            before, trunk, slip = self._ids(order)
+            self.assertEqual(before, trunk, order)
+            self.assertNotEqual(slip, trunk, order)
+
+    def test_the_trunk_keeps_its_lanes_beside_a_slip_road_whose_line_is_nearer(self):
+        y = np.arange(-6.5, 6.6, 0.5)
+        surf, share = grading.lane_surface(np.full(len(y), 100.0), y, self._fork())
+        np.testing.assert_allclose(surf, 0.93, atol=1e-9)
+        np.testing.assert_allclose(share, 1.0)
 
 
 class GroundPaintTest(unittest.TestCase):

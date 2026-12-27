@@ -575,10 +575,11 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 rh[s] += ws[s];
             }
         }
-        let mut ridr: Vec<i64> = rows.iter().map(|r| {
-            let v = rid[r.k];
-            if v >= 0 { v } else { (1i64 << 40) + r.k as i64 }
-        }).collect();
+        let own_id = |r: usize| {
+            let k = rows[r].k;
+            if rid[k] >= 0 { rid[k] } else { (1i64 << 40) + k as i64 }
+        };
+        let mut ridr: Vec<i64> = (0..n).map(own_id).collect();
         // one road planned in pieces is one road in the blend (CONT_*): union of the pieces carrying straight on
         let mut items = Vec::new();
         for (r, row) in rows.iter().enumerate() {
@@ -596,6 +597,7 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 }
             }
         }
+        let ends = items.clone();
         let mut parent: Vec<usize> = (0..n).collect();
         fn find(parent: &mut [usize], mut i: usize) -> usize {
             while parent[i] != i {
@@ -630,10 +632,50 @@ fn pack_core(p: &Plans, inp: &PackIn, k: &PackConsts) -> Result<PackOut, String>
                 }
             }
         }
+        // ... but where the way forks a road goes on into one piece only, the straightest: each other branch is a road
+        // of its own in the blend (ridf; ridr stays the pieces that run on into each other, whose lines are carried on past
+        // their ends, lk and nb below). Both branches one road, a point was the nearer one's: a slip road beside the trunk
+        // it leaves took the trunk's own lanes where its line came nearer, a 0.44 m step on the Tamar Bridge's trunk (#961)
+        let mut single: Vec<usize> = (0..n).collect();
+        for group in end_groups(ends) {
+            // (straightest first, a tie by the two directions themselves: the same in every tile, whatever the pieces' order)
+            let mut pairs: Vec<([f64; 5], usize, usize)> = Vec::new();
+            for (i, &(_, d, zq, rk)) in group.iter().enumerate() {
+                for (j, &(_, d2, z2, rk2)) in group.iter().enumerate().skip(i + 1) {
+                    let turn = d[0] * d2[0] + d[1] * d2[1];
+                    if rk == rk2 && turn <= cont_cos_min && (zq - z2).abs() <= cont_join {
+                        let (p, q) = if (d[0], d[1]) <= (d2[0], d2[1]) { (d, d2) } else { (d2, d) };
+                        pairs.push(([turn, p[0], p[1], q[0], q[1]], i, j));
+                    }
+                }
+            }
+            pairs.sort_by(|x, y| x.0.iter().zip(&y.0).map(|(a, b)| a.total_cmp(b)).find(|o| o.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal));
+            let mut gone_on = vec![false; group.len()];
+            for (_, i, j) in pairs {
+                if gone_on[i] || gone_on[j] {
+                    continue;
+                }
+                gone_on[i] = true;
+                gone_on[j] = true;
+                let (x, y) = (find(&mut single, group[i].0), find(&mut single, group[j].0));
+                if x != y {
+                    single[y] = x;
+                }
+            }
+        }
+        let mut pieces = vec![0usize; n];
+        for r in 0..n {
+            pieces[find(&mut single, r)] += 1;
+        }
+        let ridf: Vec<i64> = (0..n).map(|r| {
+            let root = find(&mut single, r);
+            if pieces[root] > 1 { (1i64 << 41) + root as i64 } else { own_id(r) }
+        }).collect();
         let mut ridv: Vec<i64> = Vec::with_capacity(ns);
         for r in 0..n {
             for _ in 0..nseg[r] {
-                ridv.push(ridr[r]);
+                ridv.push(ridf[r]);
             }
         }
         // a pass road's legs between its hairpins' apexes count as roads of their own (roads.hairpin_apex_rows)
