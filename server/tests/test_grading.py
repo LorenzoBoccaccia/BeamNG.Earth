@@ -479,6 +479,12 @@ class GradePointsTest(unittest.TestCase):
                                 lambda xy: np.where(np.abs(xy[:, 1]) <= 5.0, 100.0, behind))
         return y, z
 
+    def test_a_wall_on_one_side_of_a_road_has_its_strip_alone(self):
+        y, z = self._strip(y=np.arange(-12.0, 12.0, 0.25),
+                           behind=lambda xy: np.where(xy[:, 1] > 5.0, 105.0, 100.0))
+        strip = (y > 4.0) & (y <= 5.0 + grading.FILL_FLAT_M)
+        self.assertTrue(np.allclose(z[strip], 100.0) and np.allclose(z[~strip], 104.0), z)
+
     def test_no_strip_where_no_wall_may_stand(self):
         tertiary = grading.grade_rank(roads.Spec(8.0, "paved", False, "tertiary"))
         kept = lambda z: np.allclose(z, 104.0)      # noqa: E731

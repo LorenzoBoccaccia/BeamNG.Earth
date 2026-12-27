@@ -8700,7 +8700,7 @@ def wall_strips(px, py, z, pack, lift, behind):
         at, surf, probe, face, out_n, seg, along, off = _strip_pick(px[sub], py[sub], out[sub], segs, lift, index)
         if len(at):
             held = np.asarray(behind(probe), np.float64) - surf > roadsmod.WALL_KEEP_M
-            at, surf, face, out_n, seg, along = (v[held] for v in (at, surf, face, out_n, seg, along))
+            at, surf, face, out_n, seg, along, off = (v[held] for v in (at, surf, face, out_n, seg, along, off))
         if len(at):
             held = roadsmod.wall_may_stand(face, _strip_bends(pack, whole[seg], along),
                                            lambda f: _on_strip_lanes(f, seg, segs, off))
