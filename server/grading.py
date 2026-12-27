@@ -8372,7 +8372,7 @@ def _lane_segments(pack, px, py):
     links (k,): bit 1 a segment of the plan before it, bit 2 one after it (the pack's lk), trench (k,): a tunnel's
     section in the open, covered or not (PLAN_TUNNEL, PLAN_OPEN_TUNNEL), mitre, goes_on: _mitres, branch (k, 2): its
     start, then its end, is where its road leaves another at a fork, less (k, 4): what its core is built narrower by
-    (built_widths; 0: nothing)), or None."""
+    (built_widths; 0: nothing), forks: _forks), or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
     if not len(px) or not pack.n or not (np.isfinite(px) & np.isfinite(py)).any():
@@ -8395,13 +8395,41 @@ def _lane_segments(pack, px, py):
     to = here[nb >> 1]
     links, mitre, goes_on = _mitres(pa, pb, np.asarray(za, np.float64)[use], np.asarray(zb, np.float64)[use],
                                     np.asarray(rid)[use], np.asarray(lk).astype(np.int64)[use], trench,
-                                    np.where(to >= 0, 2 * to + (nb & 1), -1))
+                                    to := np.where(to >= 0, 2 * to + (nb & 1), -1))
     branch = (np.asarray(lk)[use][:, None] & np.array([4, 8], np.uint8)) > 0
+    forks = _forks(pa, pb, branch, to, mitre)
     return (pa, pb, np.asarray(za, np.float64)[use],
             np.asarray(zb, np.float64)[use], np.maximum(h[use], rh[use]), rh[use], np.asarray(rid)[use],
             np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]),
             np.asarray(cut, np.float64)[use][:, [0, 3]], links, trench, mitre, goes_on, branch,
-            np.nan_to_num(np.asarray(cut, np.float64)[use][:, 8:12]))
+            np.nan_to_num(np.asarray(cut, np.float64)[use][:, 8:12]), forks)
+
+
+def _forks(a, b, branch, nb, mitre):
+    """[(the road's last segment before the fork, its first after it, the branch's first, the fork (2,), the unit direction
+    from the road into the branch there)] of the branches' ends (branch, _lane_segments; nb as _mitres'), in place in
+    mitre too: a branch parts from the road it leaves at the line half way between their directions, as the road's own
+    two pieces do. A branch no piece of a road leads into keeps its end square across it."""
+    out = []
+    ends = np.vstack([a, b])                                    # (segment k's start at k, its end at k + len(a))
+    dirs = b - a
+    dirs = dirs / np.maximum(dnp.hypot(dirs[:, 0], dirs[:, 1]), 1e-9)[:, None]
+    away = np.vstack([dirs, -dirs])                             # (from that end into the segment)
+    for i, e in np.argwhere(branch).tolist():
+        q, into = ends[i + e * len(a)], away[i + e * len(a)]
+        at = np.flatnonzero((np.abs(ends - q) <= LANE_LINE_M).all(1) & (nb.T.ravel() >= 0))
+        at = at[at % len(a) != i]
+        if not len(at):
+            continue
+        k = int(at[np.argmin((away[at] * into).sum(1))])        # (the most opposite: the road before the fork)
+        m = into - away[k]
+        n = float(dnp.hypot(m[0], m[1]))
+        if float((away[k] * into).sum()) >= 0.0 or n <= 1e-6:
+            continue
+        m = m / n
+        mitre[i, 2 * e:2 * e + 2] = m if e == 0 else -m
+        out.append((k % len(a), int(nb[k % len(a), k // len(a)]) >> 1, i, q, m))
+    return out
 
 
 def _mitres(a, b, za, zb, rid, links, trench, nb):
@@ -8488,7 +8516,7 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     with the tunnels' entrances (points (k, 2), inward (k, 2): tunnel_entrances) or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
-    a, b, za, zb, h, rh, rid, ba, bb, ends, links, trench, mitre, goes_on, branch, less = segs
+    a, b, za, zb, h, rh, rid, ba, bb, ends, links, trench, mitre, goes_on, branch, less, forks = segs
     P, S = _lane_pairs(px, py, a, b, h)
     if not len(P):
         return None
@@ -8511,9 +8539,11 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # (its carriageway as wide as it is built on that side there, built_widths)
     n0, n1 = np.where(left, less[S, 0], less[S, 2]), np.where(left, less[S, 1], less[S, 3])
     rs = np.minimum(np.minimum(rh[S], np.maximum(h[S] - (n0 + tc * (n1 - n0)), 0.0)), hs)
-    # (past a branch's end at a fork the lanes are those of the road it leaves, as wide there: the branch's end, held level
-    # and tilted as the branch is, raised them 0.13 m at Bowker's ramp b8e954b0, #961)
-    on = (d <= h[S]) & ~(branch[S, 0] & (t < 0.0)) & ~(branch[S, 1] & (t > 1.0))
+    # (past a branch's end at a fork, over the line that parts it from the road it leaves (_forks) or round its end, the
+    # lanes are that road's, as wide there: the branch's end, held level and tilted as the branch is, raised them 0.13 m at Bowker's ramp
+    # b8e954b0, #961)
+    on = ((d <= h[S]) & ~(branch[S, 0] & ((t < 0.0) | (qx * mitre[S, 0] + qy * mitre[S, 1] < 0.0)))
+          & ~(branch[S, 1] & ((t > 1.0) | ((abx - qx) * mitre[S, 2] + (aby - qy) * mitre[S, 3] < 0.0))))
     if not on.any():
         return None
     beside = ((t >= 0.0) | ((links[S] & 1) > 0)) & ((t <= 1.0) | ((links[S] & 2) > 0))
@@ -8601,6 +8631,16 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
             at = np.array([px[P[k]], py[P[k]]]).T - a[g]
             f = np.clip((at * u).sum(1) / np.maximum((u * u).sum(1), 1e-12), 0.0, 1.0)
             first[k] = dnp.hypot(*(at - f[:, None] * u).T) > rh[g]
+    # (and past that line the branch's lanes are the branch's alone up to where the road goes on beside them: the road's
+    # last metres before the fork, and the outside of its bend there, reached over them, #955)
+    near = np.flatnonzero(first & np.isin(S, [k for f in forks for k in f[:2]])) if forks else ()
+    lanes = first & (d <= rs)
+    for j, k, i, q, m in forks if len(near) else ():
+        x, y = px[P[near]] - q[0], py[P[near]] - q[1]
+        past = ((S[near] == j) | ((S[near] == k) & (dnp.hypot(x, y) <= d[near] + 1e-6))) & (x * m[0] + y * m[1] > 0.0)
+        if past.any():
+            to = near[past]
+            first[to[np.isin(P[to], P[lanes & (r == rid[i])])]] = False
     first &= ~portal                # (past a road's end at a portal: the mouth plan holds the ground there, #368)
     P, z, S, deep, hs, rs, held, decked, ended = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
                                                   held[first], decked[first], ended[first])
