@@ -122,6 +122,12 @@ def _soil(network, samples, pu, iu, mu, pl, il, ml):
     return _decks.SOIL_M if gap >= _decks.MOUTH_M else 0.0
 
 
+def clearance(network, samples, lay, upper, lower):
+    """m the solve holds a crossing's upper line over its lower one, each (path, sample, member): the order's need and the
+    soil on it."""
+    return float(lay.need) + _soil(network, samples, *upper, *lower)
+
+
 def _in_footprint(d, half):
     """bool per sample of a window (consecutive samples of a path, d: each one's plan distance from the other road's
     line): within half of it, or next to one that is (the step between them crosses the footprint's edge, and the curve
@@ -421,7 +427,7 @@ def pose(network, samples, laws, lines=None):
             ((pb, ib, lay.b), (pa, ia, lay.a))
         half_u = float(network.members[mu].half) + CLEAR_PAD_M
         half_l = float(network.members[ml].half) + CLEAR_PAD_M
-        need = float(lay.need) + _soil(network, samples, pu, iu, mu, pl, il, ml)
+        need = clearance(network, samples, lay, (pu, iu, mu), (pl, il, ml))
         pairs, by = over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l)
         for ju, jl in sorted(pairs):
             clear(pu, ju, pl, jl, need, ("clear", k))
