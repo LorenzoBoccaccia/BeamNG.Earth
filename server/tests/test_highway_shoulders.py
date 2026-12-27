@@ -50,6 +50,15 @@ class HighwayShouldersTest(unittest.TestCase):
             self.assertAlmostEqual(roads.travel_width(sp), want)
             self.assertLessEqual(roads.travel_width(sp), roads.lane_layout(sp)[0])
 
+    def test_a_mapped_width_loses_no_strips_it_was_not_given(self):
+        # (#1010: Casagranda's track 406921d8, width=1.5 surface=concrete, had -0.5 m to drive on, and the residential
+        # road 5a3e0cd0's junction of 33 roads no answer)
+        track = roads.STYLE["track"][0]
+        for cls, width, lanes, want in (("track", 1.5, None, 1.5), ("track", 2.0, None, 2.0), ("residential", 2.0, 1, 2.0),
+                                        ("track", track + 1.0, None, track), ("track", track + 5.0, None, track + 3.0)):
+            sp = roads.Spec(width, "paved", False, cls, False, lanes=lanes)
+            self.assertAlmostEqual(roads.travel_width(sp), want, msg=(cls, width))
+
     def test_urban_freeways_keep_shoulders_and_ai_follows_paint(self):
         for direction in (1, -1):
             f=highway(direction=direction)
