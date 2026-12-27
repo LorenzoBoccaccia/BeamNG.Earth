@@ -96,6 +96,7 @@ COST_MAX = 1.0e4            # the largest cost HiGHS is given, the objective in 
                             # law's price) its simplex stopped on Prague's trunk fork, its dual values too large, "Not Set";
                             # at 1e5 on three streets at Bologna's 929, a reduced cost 2.5e-7 off by rounding alone where HiGHS
                             # allows 1e-7 whatever the costs are (#791)
+PRIMAL = 4                  # HiGHS's simplex_strategy: the primal simplex
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -150,7 +151,9 @@ def _run(lp, options):
     m.a_matrix_.index_ = A.indices.astype(np.int32)
     m.a_matrix_.value_ = A.data.astype(np.float64)
     m.a_matrix_.num_col_, m.a_matrix_.num_row_ = m.num_col_, m.num_row_
-    # (an order of solves, each from the last one's basis: the costs of each, and what is held by a row more after it)
+    # (an order of solves, each from the last one's basis: the costs of each, and what is held by a row more after it. The last one's
+    # answer keeps every row of the next, so the next is the primal simplex's: from there the dual, HiGHS's own choice, took 6 times as
+    # long at Vienna's Suedtiroler Platz, and at a connector at Porte Maillot it ended at once, "Not Set", #957)
     n, n_row = int(A.shape[1]), int(A.shape[0])
     ahead = lp.ahead
     order = ([] if ahead is None or ahead.first is None else [(ahead.first, ahead.held)]) + ([] if ahead is None else [(lp.cost, None)]) \
@@ -159,6 +162,7 @@ def _run(lp, options):
     for k, (cost, held) in enumerate(order):
         if k:
             h.changeColsCost(n, np.arange(n, dtype=np.int32), _scaled(cost)[0])
+            h.setOptionValue("simplex_strategy", PRIMAL)
         else:
             m.col_cost_ = _scaled(cost)[0]
             h.passModel(m)

@@ -1283,3 +1283,19 @@ def test_a_program_whose_costs_differ_by_eight_orders_is_solved():
                   d["col_lo"], d["col_hi"], [])
     lp.first, lp.held = d["first"], [(d["held"], float(d["slack"]))]
     assert solve.highs(lp).status == "Optimal"
+
+
+def test_an_order_of_solves_goes_on_from_the_answer_before_it():
+    # (#957: a connector at Porte Maillot, dc99f761 and 339cedd8. With the dual simplex the third solve, for the entrances, ended "Not Set")
+    d = np.load(os.path.join(os.path.dirname(__file__), "fixtures", "order_of_solves_957.npz"))
+    A = sp.csr_matrix((d["A_data"], d["A_ind"], d["A_ptr"]), shape=tuple(d["shape"]))
+    M = sp.csr_matrix((d["M_data"], d["M_ind"], d["M_ptr"]), shape=(len(d["at"]), A.shape[1]))
+    lp = solve.LP(d["cost"], A, d["lo"], d["hi"], d["col_lo"], d["col_hi"], [None] * A.shape[0])
+    lp.first, lp.held = d["ahead_first"], list(zip(d["ahead_held"], d["ahead_slack"]))
+    alone = solve.highs(lp)                             # (no entrance held)
+    lp.ahead = solve.Ahead(lp.first, lp.held, M, d["at"])
+    lp.first, lp.held = d["first"], list(zip(d["held"], d["slack"]))
+    r = solve.highs(lp)
+    assert (alone.status, r.status) == ("Optimal", "Optimal")
+    assert d["first"] @ r.x < d["first"] @ alone.x - 0.1            # (the entrances come nearer their lines)
+    assert (np.abs(M @ r.x - d["at"]) - np.abs(M @ alone.x - d["at"])).max() <= solve.ROAD_HOLD_M + 1e-5
