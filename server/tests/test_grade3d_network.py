@@ -379,16 +379,16 @@ def test_a_mouth_beside_the_one_road_it_shares_a_node_with_is_joined_and_no_part
 
 def test_a_road_goes_on_only_into_an_end_at_its_own_place_but_a_way_s_own_parts_always():
     # (#1049: one place is one place, however little an end is laid aside of it; a way's lanes may shift where it is cut)
-    def paths(key, x, y):
-        a = _at_nodes(("r", "ground", 0, 0), _line(-100, 0, 0, 0), [("x", 0.0, 0.0)])
+    def paths(key, x, y):       # (joins between paths, paths)
+        a = _at_nodes(("r~lanes0-1", "ground", 0, 0), _line(-100, 0, 0, 0), [("x", 0.0, 0.0)])
         b = _at_nodes((key, "ground", 0, 0), _line(x, y, 100, y), [("x", 0.0, 0.0)])
         net = network.build([a, b])
         return len(net.joins), len(net.paths)
-    assert paths("q", 0.0, 0.0) == (1, 1)
-    assert paths("q", 0.6, 0.0) == (1, 1)       # (apart along the road)
+    assert paths("q", 0.0, 0.0) == (0, 1)
+    assert paths("q", 0.6, 0.0) == (0, 1)       # (apart along the road)
     assert paths("q", 0.0, 0.3) == (1, 2)
     assert paths("q", 0.0, 2.0) == (1, 2)
-    assert paths("r~lanes1-2", 0.0, 2.0) == (1, 1)
+    assert paths("r~lanes1-2", 0.0, 2.0) == (0, 1)
 
 
 def test_an_overpass_and_a_road_that_share_a_node_metres_apart_are_not_joined():
