@@ -36,7 +36,7 @@ sides at two levels: "a large jump to join unless we get them an approximate ini
 - Then each connector is one curve of its own, from the height, the grade and the cross slope the one junction leaves it with
   to the other's. The connectors the junctions were solved with are nobody's answer: each core's end has one height and grade.
 - A junction solved before stays as it is: a connector asked later starts from the height, grade and cross slope it was left
-  with, where its heights end (more of the map read may have its core a sample longer: _known_ends)."""
+  with, where its heights end (more of the map read may have its core longer or shorter: _known_ends)."""
 from concurrent.futures import ThreadPoolExecutor
 import time
 
@@ -250,15 +250,28 @@ class Junctions:
                         mates.add(int(self.link[w]))
 
     def _known_ends(self, had):
-        """The cores of the junctions solved before end where their heights do: the road past that is their connectors'."""
+        """The cores of the junctions solved before end where they were left: the road past that is their connectors'. With more of
+        the map read a core may be a sample longer than what was solved: it is cut back to its heights. Or it is shorter, as which
+        of two roads is laid on the other changes, and with it whose end is a piece long: it goes on over the heights next to it, to
+        the last of them with the grade a junction left there (one past that is the end's own, read up to region.NEAR_M past it). A
+        ramp's end at Perth, solved as four samples, was then the last of them alone, its grade 12 m before it (#1035)."""
+        left = np.isfinite(self.grades)
         for ln in self.all:
-            o = int(self.off[ln.path])
+            o, i, j = int(self.off[ln.path]), ln.i, ln.j
+            new = np.flatnonzero(~had[o + i + 1:o + j])     # (none: the connector has all its heights, and stays one)
+            past = (np.flatnonzero(left[o + i + 1:o + i + 1 + int(new[0])]), np.flatnonzero(left[o + i + 2 + int(new[-1]):o + j])) if len(new) else ((), ())
             for q, end in ((ln.a, 1), (ln.b, 0)):
                 _p, a, b = self.cores[q]
                 on = np.flatnonzero(had[o + a:o + b + 1]) if int(self.of[q]) in self.had else ()
                 if not len(on):
                     continue
                 a, b = (a, a + int(on[-1])) if end else (a + int(on[0]), b)
+                if end and b == i and len(past[0]):
+                    b = i + 1 + int(past[0][-1])
+                    self.home[o + i:o + b + 1] = q
+                elif not end and a == j and len(past[1]):
+                    a = i + 2 + int(new[-1]) + int(past[1][0])
+                    self.home[o + a:o + j + 1] = q
                 self.cores[q] = (ln.path, a, b)
                 if end:
                     ln.i = b
@@ -550,7 +563,9 @@ class Junctions:
                 core = o + self.cores[q][1]
                 why = [w for at_, w in self.failed if core in at_][:1]
                 self.failed.append((np.arange(o + ln.i + 1, o + ln.j), "the road %s ends at a junction with no answer%s" % (
-                    self.pr.names[ln.path], "".join(": " + w for w in why))))
+                    self.pr.names[ln.path], "".join(": " + w for w in why)) if int(self.of[q]) not in self.had else
+                    "the road %s ends at a junction solved before, which left it no height and grade at (%.1f, %.1f)" % (
+                        self.pr.names[ln.path], *self.sm.xy[o + (ln.j if ends[0] else ln.i)])))
                 continue
             L = float(s[ln.j] - s[ln.i])
             at.update((int(self.off[ln.path]) + v, (len(chains), v - ln.i)) for v in range(ln.i, ln.j + 1))
