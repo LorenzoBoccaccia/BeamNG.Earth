@@ -69,8 +69,8 @@ class LimitTest(unittest.TestCase):
         self.assertEqual(bt.limit_for(stub("tests/test_x.py::t", mark=200)), 200)
         self.assertEqual(bt.limit_for(stub("tests/test_x.py::t", mark=1)), bt.DEFAULT_S)
 
-    def test_the_default_is_a_minute_and_no_test_may_take_more_than_five(self):
-        self.assertEqual((bt.DEFAULT_S, bt.MAX_S), (60, 300))
+    def test_the_default_is_a_minute_and_no_test_may_take_more_than_eight(self):
+        self.assertEqual((bt.DEFAULT_S, bt.MAX_S), (60, 480))
         self.assertEqual(bt.limit_for(stub("tests/test_x.py::t", mark=1200)), bt.MAX_S)
         old = dict(bt.LONG)
         self.addCleanup(lambda: (bt.LONG.clear(), bt.LONG.update(old)))
