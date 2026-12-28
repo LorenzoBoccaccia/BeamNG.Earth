@@ -81,6 +81,17 @@ class LimitTest(unittest.TestCase):
         for secs in old.values():
             self.assertLessEqual(secs, bt.MAX_S)
 
+    def test_only_the_drivability_sites_run_may_be_allowed_more_than_the_cap(self):
+        self.assertEqual(list(bt.PAST_MAX), ["test_drivability.py::DrivabilityTest"])
+        got = []
+        for nodeid in ("tests/test_x.py::T::t", "tests/test_drivability.py::DrivabilityTest::test_no_site_gets_worse"):
+            bt._CURRENT.append(types.SimpleNamespace(item=stub(nodeid), allow=got.append))
+            try:
+                bt.allow(10 ** 4)
+            finally:
+                bt._CURRENT.pop()
+        self.assertEqual(got, [bt.MAX_S, 10 ** 4])
+
     def test_each_case_of_a_parametrised_test_has_the_whole_limit_to_itself(self):
         old = dict(bt.LONG)
         self.addCleanup(lambda: (bt.LONG.clear(), bt.LONG.update(old)))
@@ -119,6 +130,14 @@ class MechanismTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.check_soft(out, took)
         self.assertNotIn("node down", out, "a hung test the interrupt reaches costs no worker")
+
+    def test_a_test_sets_its_own_limit_as_it_runs(self):
+        rc, out, took = run_probe("test_allows_itself or test_ok_after")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAILED tests/timeout_probe.py::test_allows_itself_too_little", out)
+        self.assertIn("exceeded its limit of 1 s", out)
+        self.assertRegex(out, r"1 failed, 2 passed")
+        self.assertLess(took, 90)
 
     @unittest.skipUnless(xdist, "pytest-xdist is not installed")
     def test_a_test_the_interrupt_cannot_reach_is_killed_and_its_worker_replaced_under_xdist(self):

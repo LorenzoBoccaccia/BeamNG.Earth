@@ -6,7 +6,8 @@ run's log waited with it. Now each test (setup, call and teardown together) has 
 
   the default            DEFAULT_S (60 s); BNGE_TEST_TIMEOUT sets another (0: no limits, for a debugger)
   a longer one           an entry of LONG below, or @pytest.mark.max_seconds(N) on the test; per test, so each case of a
-                         parametrised test has its own. (The rule that a test file must not import pytest, because
+                         parametrised test has its own; or allow(N) in the test itself, where only it knows how long it may
+                         take (test_drivability: its sites on the workers there is room for). (The rule that a test file must not import pytest, because
                          tools/run_tests.py ran the modules with unittest, is retired: the runner runs every module with
                          pytest since 2026-12-03, #261, after it had left 16 pytest-only modules unchecked: test_grade3d_
                          decks, _ground, _laws, _layers, _network, _outputs, _region, _samples, _shoulders, _solve,
@@ -60,7 +61,6 @@ LONG = {
     # #827, 2026-12-19: each measured alone on main (limit lifted to 300 s); the limit is 1.5 x that. They take this long by
     # themselves: the heavy-run lock is taken before a heavy_run class's first test, so the limit never counted a queue
     "test_plan_order.py::PlanOrderTest": 210,                                        # 140 s alone
-    "test_drivability.py::DrivabilityTest": 180,                                     # 140 s measured with all sites (2026-12-23)
     "test_drivability.py::IndependenceTest": 120,                                    # 71 and 66 s measured with all cases (2026-12-23)
     "test_interchanges.py::JunctionGapTest": 180,                                    # 112 s
     "test_drivability.py::PlansFormatTest": 105,                                     # 69 s
@@ -80,8 +80,15 @@ SLOW = (
     # #828: not measured on 2026-12-22: it skips under #860 (the Overture mirror is not refreshed)
     "test_roadgeo.py::RealDataTest",
     "test_fargeo.py::RealDataTest",
+    # (#1074: all the drivability sites, which every pull request measures against the same baseline with drivability.py)
+    "test_drivability.py::DrivabilityTest",
 )
 LONG.update({prefix: MAX_S for prefix in SLOW})
+# the one test allow() may give more than MAX_S (node id prefix -> why)
+PAST_MAX = {
+    "test_drivability.py::DrivabilityTest": "a run of all the drivability sites, its limit their measured times on the workers "
+                                            "the machine has room for (drivability.sites_s, #1074)",
+}
 
 
 def _key(item):
@@ -133,6 +140,13 @@ def limit_for(item):
     return min(MAX_S, max(base, float(best))) if best is not None else base
 
 
+def allow(secs):
+    """The running test may take secs from now, at most MAX_S but for PAST_MAX's (nothing where the tests have no limits)."""
+    if _CURRENT:
+        watch = _CURRENT[-1]
+        watch.allow(secs if _key(watch.item).startswith(tuple(PAST_MAX)) else min(MAX_S, secs))
+
+
 def _interrupt_main():
     """SIGINT to the main thread so that what it waits in wakes: on Windows raise() runs the C handler that also sets the
     event a sleep or a lock wait watches (_thread.interrupt_main does not), elsewhere the signal must be sent to that
@@ -159,6 +173,17 @@ class _Watch:
 
     def start(self):
         self.timer.start()
+
+    def allow(self, secs):
+        """secs from now in place of what is left, unless the limit has passed."""
+        with self.lock:
+            if self.fired or not self.armed:
+                return
+            self.timer.cancel()
+            self.secs = secs
+            self.timer = threading.Timer(secs, self.fire)
+            self.timer.daemon = True
+            self.timer.start()
 
     def stop(self):
         with self.lock:
