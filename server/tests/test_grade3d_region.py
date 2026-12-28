@@ -11,7 +11,7 @@ import grading
 import linenet
 import mapcells
 from gradeshapes import Member
-from grade3d import outputs, region
+from grade3d import junctions, outputs, region
 
 
 def _line(x0, y0, x1, y1, step=20.0):
@@ -112,6 +112,15 @@ def test_a_cell_is_solved_once(monkeypatch):
     assert b is a and a.prof and solves == [str(home)]
     # (a place on its roads is in it: nothing solved for it)
     assert region.solved_at(pl, [[0.0, 0.0]])[0] is a and solves == [str(home)]
+
+
+def test_the_junctions_are_made_once_for_each_map_read(monkeypatch):
+    # (#1032: once to see how far they reach and again to be solved, 12 of the 54 at Vienna's Suedtiroler Platz)
+    made, posed, init, pose = [], [], junctions.Junctions.__init__, region._posed
+    monkeypatch.setattr(junctions.Junctions, "__init__", lambda js, net, sm, *a: made.append(sm) or init(js, net, sm, *a))
+    monkeypatch.setattr(region, "_posed", lambda *a: posed.append(pose(*a)) or posed[-1])
+    region.solved(_Planner(_city(-800, 800)), [mapcells.cell_of(45.0, 7.0)])
+    assert posed and [id(sm) for sm in made] == [id(sm) for _read, _net, sm, _pr in posed]
 
 
 def test_a_part_gives_the_next_solve_its_heights_and_cross_slopes_to_the_last_bit(monkeypatch):
