@@ -1437,25 +1437,37 @@ class CarParkRamp(CarPark):
     landing = False
 
 
-def car_park_road(line, limits):
-    """Is a road's line (k, 2) a car park's road: more than half its length on the CarPark limit lines of limits
-    [(xy (k, 2), m)] (the same frame), within CAR_PARK_ON_M, read every CAR_PARK_STEP_M? Pure."""
-    return _lies_on(line, [np.asarray(xy, np.float64)[:, :2] for xy, h in limits if isinstance(h, CarPark) and len(xy) >= 2])
+class CarParks:
+    """The car park lines of height limits [(xy (k, 2), m)] (their CarPark ones), with the box of each: made once for all
+    the roads asked of them (car_park_road, car_park_ramp), most of which are near none (#1083)."""
+    __slots__ = ("lines", "ramps")
+
+    def __init__(self, limits):
+        def boxed(on):      # ([(xy, limit)], their boxes' low and high corners)
+            return (on, np.array([xy.min(axis=0) for xy, _h in on]).reshape(-1, 2),
+                    np.array([xy.max(axis=0) for xy, _h in on]).reshape(-1, 2))
+        on = [(np.asarray(xy, np.float64)[:, :2], h) for xy, h in limits if isinstance(h, CarPark) and len(xy) >= 2]
+        self.lines, self.ramps = boxed(on), boxed([r for r in on if isinstance(r[1], CarParkRamp)])
 
 
-def car_park_ramp(line, limits):
-    """None: a road's line (k, 2) is not on a car park's entrance ramp (the CarParkRamp lines of limits [(xy (k, 2), m)],
-    the same frame, as car_park_road reads them: more than half its length on them); else its landings, ((x, y), ...)
+def car_park_road(line, parks):
+    """Is a road's line (k, 2) a car park's road: more than half its length on the lines of parks (CarParks, the same
+    frame), within CAR_PARK_ON_M, read every CAR_PARK_STEP_M? Pure."""
+    return _lies_on(line, *parks.lines)
+
+
+def car_park_ramp(line, parks):
+    """None: a road's line (k, 2) is not on a car park's entrance ramp (the ramps of parks (CarParks), the same frame, as
+    car_park_road reads them: more than half its length on them); else its landings, ((x, y), ...)
     where it meets the street: the street ends of the ramp's lines (their first points) that the line passes within
     CAR_PARK_ON_M of, none (()) where its street end is on another road's line. Pure."""
-    on = [(np.asarray(xy, np.float64)[:, :2], h) for xy, h in limits if isinstance(h, CarParkRamp) and len(xy) >= 2]
-    if not on or not _lies_on(line, [xy for xy, _h in on]):
+    if not _lies_on(line, *parks.ramps):
         return None
     line = np.asarray(line, np.float64)[:, :2]
     a, d = line[:-1], np.diff(line, axis=0)
     dd = np.maximum((d * d).sum(axis=1), 1e-12)
     out = []
-    for xy, h in on:
+    for xy, h in parks.ramps[0]:
         if not h.landing:
             continue
         p = xy[0]
@@ -1465,13 +1477,14 @@ def car_park_ramp(line, limits):
     return tuple(out)
 
 
-def _lies_on(line, parks):
-    """Is more than half of a line (k, 2) within CAR_PARK_ON_M of the polylines parks, read every CAR_PARK_STEP_M?"""
+def _lies_on(line, parks, park_lo, park_hi):
+    """Is more than half of a line (k, 2) within CAR_PARK_ON_M of the polylines parks [(xy, limit)] (park_lo, park_hi:
+    their boxes' corners), read every CAR_PARK_STEP_M?"""
     line = np.asarray(line, np.float64)[:, :2]
     if not parks or len(line) < 2:
         return False
     lo, hi = line.min(axis=0) - CAR_PARK_ON_M, line.max(axis=0) + CAR_PARK_ON_M
-    parks = [p for p in parks if (p.min(axis=0) <= hi).all() and (p.max(axis=0) >= lo).all()]
+    parks = [parks[k][0] for k in np.flatnonzero(((park_lo <= hi) & (park_hi >= lo)).all(axis=1)).tolist()]
     if not parks:
         return False
     s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))])
