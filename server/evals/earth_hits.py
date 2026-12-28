@@ -18,7 +18,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.append(os.path.join(os.path.dirname(HERE), "tests"))
 import earth_eval as ee  # noqa: E402
+import heavylock  # noqa: E402
 
 
 def build(j, a):
@@ -61,7 +63,7 @@ def main(argv=None):
     ap.add_argument("--set", default=ee.DEFAULT_SET)
     ap.add_argument("--only", help="comma list of the set's junction names")
     ap.add_argument("--views", default="overview,top,SW")
-    ap.add_argument("--jobs", type=int, default=3, help="junctions built at once")
+    ap.add_argument("--jobs", type=int, default=3, help="junctions built at once at the most (heavylock.workers)")
     ap.add_argument("--reuse", action="store_true")
     a = ap.parse_args(argv)
     with open(a.set, encoding="utf-8") as f:
@@ -70,8 +72,9 @@ def main(argv=None):
         want = set(a.only.split(","))
         js = [j for j in js if j["name"] in want]
     os.makedirs(a.out, exist_ok=True)
-    with ThreadPoolExecutor(max(1, a.jobs)) as ex:
-        results = list(ex.map(lambda j: build(j, a), js))
+    with heavylock.held("earth_hits " + a.out):
+        with ThreadPoolExecutor(heavylock.workers(a.jobs, ee.VIEW_COMMIT_GB)) as ex:
+            results = list(ex.map(lambda j: build(j, a), js))
     with open(os.path.join(a.out, "hits.json"), "w", encoding="utf-8") as f:
         json.dump({"earth": a.earth, "junctions": results}, f, indent=1)
     t = table(results)

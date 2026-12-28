@@ -1344,7 +1344,7 @@ def main(argv=None):
                     f"{DEFAULT_BEFORE_FROM}; a missing default fails naming it)")
     ap.add_argument("--sides", default="before,after", help="the sides built: before (a capture for --before-from: no "
                     "comparison), or before,after")
-    ap.add_argument("--jobs", type=int, default=1, help="junctions built at once (each side its own process)")
+    ap.add_argument("--jobs", type=int, default=1, help="junctions built at once at the most (each side its own process; heavylock.workers)")
     ap.add_argument("--labels", default="before,after", help="the two sides' names on the views, e.g. upstream,latest")
     ap.add_argument("--side-limit", type=float, default=SIDE_LIMIT_S, metavar="SECONDS",
                     help="--mode iteration: s a side's build may take from its process's start (the wait for the "
@@ -1426,9 +1426,9 @@ def main(argv=None):
         earth_profile.pyspy()           # (stops here without py-spy: no run without its profiles, #814)
     os.makedirs(a.out, exist_ok=True)
     turn = (lambda: None)
+    sys.path.append(os.path.join(REPO, "server", "tests"))
+    import heavylock
     if not a.reuse:             # (a build: one heavy run at a time on the machine, drivability and the suite too, #326)
-        sys.path.append(os.path.join(REPO, "server", "tests"))
-        import heavylock
         heavylock.take("earth_eval " + a.out)
         # (between its junctions a build lets a run queued behind it go first, and goes on after it, #419: a
         # drivability run waited hours behind a whole set's build)
@@ -1509,9 +1509,10 @@ def main(argv=None):
 
     if a.jobs > 1 and not a.fail_fast:     # (each side is its own earth_view process: junctions side by side)
         from concurrent.futures import ThreadPoolExecutor
-        for b in range(0, len(junctions), a.jobs):  # (a.jobs at a time, the lock's turn given between them)
-            if b:
+        while len(results) < len(junctions):    # (a.jobs at a time at the most, the lock's turn given between them)
+            if results:
                 turn()
+            jobs = heavylock.workers(a.jobs, VIEW_COMMIT_GB)
             def one(j):
                 res = run_junction(j, a, named(j["name"]))
                 if full:
@@ -1520,8 +1521,8 @@ def main(argv=None):
                     write_json_atomic(os.path.join(a.out, FULL_RESULTS, j["name"] + ".json"), res)
                 return res
 
-            with ThreadPoolExecutor(a.jobs) as ex:
-                results += list(ex.map(one, junctions[b:b + a.jobs]))
+            with ThreadPoolExecutor(jobs) as ex:
+                results += list(ex.map(one, junctions[len(results):len(results) + jobs]))
     else:
         for i, j in enumerate(junctions):
             if i:
