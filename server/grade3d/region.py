@@ -216,7 +216,9 @@ def _spread(tiles, n, cells):
 
 def _members(planner, tiles):
     """The members over the tiles (_tiles'): each key's longest line in their map cells, a road's lane sections in place of
-    its unsplit copy (gradeshapes.one_road)."""
+    its unsplit copy (gradeshapes.one_road). A road with a part over them is there whole: its sections are one line in the
+    network (one_way), as wide and as fast as the longest of them, which is another with only some of them read (#999). What of it
+    is not over them is left out there (network.build's box)."""
     byk = {}
     for c in sorted({_cell_of(x) for x in tiles}):
         for m in planner._shape_members(c):
@@ -229,7 +231,8 @@ def _members(planner, tiles):
     pts = [_along(m.line, REACH_M / 4) for m in ms]
     on = np.isin(_tiles(planner, np.concatenate(pts)), np.fromiter(tiles, np.int64, len(tiles)))
     at = np.cumsum([0] + [len(q) for q in pts])
-    return [m for m, a, b in zip(ms, at, at[1:]) if on[a:b].any()]
+    ways = {_gsh.way_of(m) for m, a, b in zip(ms, at, at[1:]) if on[a:b].any()}
+    return [m for m in ms if _gsh.way_of(m) in ways]
 
 
 def _needs(net, sm, ask):
@@ -545,7 +548,7 @@ def decks_at(planner, fid, pts):
     pts = np.asarray(pts, np.float64).reshape(-1, 2)
     if not len(pts):
         return []
-    return [(a, b) for part in solved_at(planner, pts) for f, a, b in part.decks if f == fid]
+    return [(a, b) for part in solved_at(planner, pts) for f, a, b in part.decks if _gsh.road_name(f) == _gsh.road_name(fid)]
 
 
 def heights(parts, fid, mode, xy, tan=None):
@@ -675,7 +678,7 @@ def cell_profiles(planner, home, prepared=None):
     # (step 10: what each side's band is narrowed by, at the heights: the shoulders that fit, #161; a road's points
     # the solve makes a deck of over a tube, step 8, are that deck there)
     spans = [(f, a, b) for part in got for f, a, b in part.decks]
-    lids = [_on_decks(xy, [(a, b) for f, a, b in spans if f == outputs.fid_of(net.members[i])])
+    lids = [_on_decks(xy, [(a, b) for f, a, b in spans if _gsh.road_name(f) == _gsh.road_name(outputs.fid_of(net.members[i]))])
             if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in placed]
     fitted = shoulders.narrowing(net, placed, lids)
     # (such a road is built twice at its deck's ends: the deck, and the road on the ground that leads onto it, its

@@ -1,6 +1,7 @@
 """The roads round reported places (tests/drivability.py) are never less drivable than the baseline, and an improvement
 is written to the baseline (python server/tests/drivability.py --update) so that it holds from then on."""
 from concurrent.futures import TimeoutError as FutureTimeoutError
+import contextlib
 import sys
 import time
 import unittest
@@ -12,6 +13,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
+import bnge_timeouts  # noqa: E402
 import drivability as dv  # noqa: E402
 
 UPDATE = "python server/tests/drivability.py --update {}"
@@ -116,12 +118,18 @@ class DrivabilityTest(unittest.TestCase):
     #1169: dm.rs / dnp.py / dmath.py, tests/test_determinism.py); the 27 sites now measure the same on Linux (glibc 2.35
     and 2.44) and Windows."""
 
-    TIMEOUT_S = 165        # (a little under the test's 180 s limit: a hung site is listed)
+    LISTED_S = 15          # s the test has past the sites' limit: a hung site is listed
+
+    def limit(self, workers):
+        """The sites' limit on the workers the pool starts, the test's own set LISTED_S past it."""
+        secs = dv.sites_s(workers)
+        bnge_timeouts.allow(secs + self.LISTED_S)
+        return secs
 
     def test_no_site_gets_worse(self):
         baseline = dv.load_baseline()
         order = {name: i for i, name in enumerate(dv.SITES)}
-        measured = sorted(dv.measure_guarded(dv.SITES, timeout=self.TIMEOUT_S), key=lambda row: order[row[0]])
+        measured = sorted(dv.measure_guarded(dv.SITES, timeout=self.limit), key=lambda row: order[row[0]])
         failures = drivability_failures(measured, baseline)
         self.assertFalse(failures, "\n".join(failures))
 
@@ -318,6 +326,35 @@ class CompareTest(unittest.TestCase):
         worse, better = compare(self.result(steps=0), self.base)
         self.assertEqual(worse, [])
         self.assertEqual(len(better), 2)
+
+
+class BaselineSitesTest(unittest.TestCase):
+    def test_every_site_has_a_baseline(self):
+        # (drivability.py counts a site without one and passes; the all-site test fails on it, but runs only when asked)
+        self.assertEqual([n for n in dv.SITES if n not in dv.load_baseline()], [])
+
+
+class SitesLimitTest(unittest.TestCase):
+    def test_the_limit_holds_any_order_the_sites_are_handed_out_in(self):
+        self.assertAlmostEqual(dv.sites_s(1), dv.SITES_MARGIN * dv.SITES_S)
+        rest = (dv.SITES_S - dv.SLOWEST_S) / (len(dv.SITES) - 1)
+        for workers in (1, 2, 4, 6, 16, len(dv.SITES)):
+            for at in (0, len(dv.SITES) // 2, len(dv.SITES) - 1):       # (the slowest first, in the middle, last)
+                free = [0.0] * workers
+                for i in range(len(dv.SITES)):
+                    k = free.index(min(free))
+                    free[k] += dv.SLOWEST_S if i == at else rest
+                self.assertLessEqual(dv.SITES_MARGIN * max(free), dv.sites_s(workers) + 1e-6, (workers, at))
+
+    def test_a_hung_site_is_stopped_and_named_at_the_limit_of_the_workers_started(self):
+        asked = []
+        with mock.patch.object(dv, "measure", time.sleep), mock.patch.object(dv, "site_jobs", lambda most: 2), \
+                mock.patch.object(dv.heavylock, "held", lambda what: contextlib.nullcontext()):    # (a "site" sleeps its name)
+            t = time.monotonic()
+            got = list(dv.measure_guarded([0.0, 600.0], timeout=lambda workers: asked.append(workers) or 8.0))
+        self.assertEqual(asked, [2])
+        self.assertEqual(got, [(0.0, None, None), (600.0, None, "timed out: still measuring after 8 s")])
+        self.assertLess(time.monotonic() - t, 50.0)
 
 
 class DrivabilityFailuresTest(unittest.TestCase):

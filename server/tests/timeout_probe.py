@@ -3,6 +3,7 @@ nothing collects them otherwise). The limits come from the environment the subpr
 import signal
 import time
 
+import bnge_timeouts
 import pytest
 
 
@@ -36,6 +37,16 @@ def test_a_marker_never_lowers_the_limit():
 @pytest.mark.max_seconds(30)
 def test_a_marker_raises_the_limit():
     time.sleep(3)
+
+
+def test_allows_itself_longer():
+    bnge_timeouts.allow(30)
+    time.sleep(3)
+
+
+def test_allows_itself_too_little():
+    bnge_timeouts.allow(1)
+    time.sleep(600)
 
 
 def test_ok_after():

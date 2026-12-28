@@ -1683,8 +1683,9 @@ def dirt_bank(xy, spec, ext=(0, 0), step=PROFILE_STEP):
     return out
 
 
-def bank(xy, spec, abut=(False, False), ext=(0, 0)):
-    """(n,) the cross slope of a road part's centreline xy (n, 2) (m per m toward its left), or None (not banked)."""
+def bank(xy, spec, abut=(False, False), ext=(0, 0), step=None):
+    """(n,) the cross slope of a road part's centreline xy (n, 2) (m per m toward its left), or None (not banked). step: how far
+    apart its points are (m); without it, their median distance."""
     if spec.kind not in roadsmod.BUILT:
         return dirt_bank(xy, spec, ext)
     if not BANK_ON or spec.cls not in BANK_DESIGN or len(xy) < 3:
@@ -1697,7 +1698,8 @@ def bank(xy, spec, abut=(False, False), ext=(0, 0)):
     b = np.asarray(fast._ef.bank_profile(np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), float(BANK_E_MAX),
                                          float(r_min), float(BANK_STENCIL_M), float(BANK_RUNOFF_M),
                                          float(fade[0]), float(fade[1])), np.float64)
-    step = float(np.median(dnp.norm(np.diff(np.asarray(xy)[:, :2], axis=0), axis=1)))
+    if step is None:
+        step = float(np.median(dnp.norm(np.diff(np.asarray(xy)[:, :2], axis=0), axis=1)))
     if step > 0.0:
         b = smooth_profile(b, step, BANK_SIGMA_M)  # pinned ends keep bridge abutments level
     if fade[0]:
@@ -3706,7 +3708,9 @@ class _Planner:
     def _home_members(self, k):
         """_cell_members of cell k, each road's those of the copy that is built: its owner cell's (Features.own). A road
         longer than a cell's read (pmtiles.CAP) can be cut in the copy that names its cell: the cell its cut lies in, which
-        doesn't own the road and may have nothing of it in k. k keeps its own copy then."""
+        doesn't own the road and may have nothing of it in k. k keeps its own copy then. A road is one whole, its lane
+        sections with it (gradeshapes.way_of): a cell with no lane tags has it uncut, under an id the owner's sections do not
+        have, and kept that copy (the A61's b62acf67, in six cells of nine, #999)."""
         own = self._cell_members(k)
         f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         away = [] if f is None or f.own is None else np.flatnonzero(~np.asarray(f.own, bool)).tolist()
@@ -3720,7 +3724,7 @@ class _Planner:
         def owns(c, fid):
             if c not in owned:
                 g = self.md.cell(c, layers=("roads",), kind="demand").layers.get("roads")
-                owned[c] = set() if g is None or g.own is None else {str(x) for x in np.asarray(g.ids)[np.asarray(g.own, bool)]}
+                owned[c] = set() if g is None or g.own is None else {_gsh.road_name(x) for x in np.asarray(g.ids)[np.asarray(g.own, bool)]}
             return fid in owned[c]
 
         def roads_of(c):
@@ -3731,7 +3735,7 @@ class _Planner:
             if got is None or got[0] is not ms:
                 got = ms, {}
                 for m in ms:
-                    got[1].setdefault(m.key[0], []).append(m)
+                    got[1].setdefault(_gsh.way_of(m)[1], []).append(m)
                 with self.lock:
                     if len(memo) > 256:
                         memo.clear()
@@ -3739,18 +3743,19 @@ class _Planner:
             return got[1]
         here, took, out = roads_of(k), {}, []
         for i, x, y in zip(away, ox.tolist(), oy.tolist()):
-            fid = str(f.ids[i])
-            if fid not in here:
+            fid = _gsh.road_name(f.ids[i])
+            if fid not in here or fid in took:
                 continue
             c = mapcells.CellKey(k.z, x, y)
             if owns(c, fid) and fid in roads_of(c):
                 took[fid] = list(roads_of(c)[fid])
         for m in own:
-            if m.key[0] not in took:
+            fid = _gsh.way_of(m)[1]
+            if fid not in took:
                 out.append(m)
-            elif took[m.key[0]]:
-                out += took[m.key[0]]
-                took[m.key[0]] = []
+            elif took[fid]:
+                out += took[fid]
+                took[fid] = []
         return out
 
     def _cell_members(self, k):
@@ -8682,8 +8687,18 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # (past the line that ends its road at its nearest segment, the road has no ground there: its next segment, without a
     # line, took the lanes of the ramp 1.4 m over it at Bowker, #961)
     within = d <= hs
+    grp = np.cumsum(first) - 1
+    # (a road that runs on beside the point is not past its end there: its nearest segment is that one, not the end of a
+    # nearer piece of it. Porte Maillot's primary f222a26e runs past a 1.9 m piece of its own that leaves it: its shoulder
+    # there was read as past that piece's end and lost to the round end of the road in the cutting beside it, 6.5 m down.
+    # Beside the point: it lies along the segment, or on the outside of a bend between the lines that part it from the ones
+    # before and after. Past a road's end the segments behind the last one are not beside it, though the road goes on from them,
+    # #1052)
+    k = np.flatnonzero((inside | ((da[order] >= 0.0) & (db[order] >= 0.0))) & within)
+    k = k[np.r_[True, grp[k][1:] != grp[k][:-1]]] if len(k) else k
+    first &= ~np.isin(grp, grp[k])
+    first[k] = True
     if portal.any():
-        grp = np.cumsum(first) - 1
         beside_any = np.zeros(int(grp[-1]) + 1, bool)
         np.logical_or.at(beside_any, grp, inside)
         portal &= ~beside_any[grp]

@@ -292,6 +292,49 @@ def test_a_road_cut_in_every_copy_is_the_cells_own():
     assert a["r"].half == 9.0 and b["r"].half == 7.0
 
 
+class _Sections(_Copies):
+    """The road r uncut in the first cell, which has no lane tags, and in lane sections in the second, its owner."""
+
+    def cell(self, k, layers, kind):
+        got = _Copies.cell(self, k, layers, kind)
+        if k == self.homes[1]:
+            got.layers["roads"].ids = np.array(["r~lanes000000000-500000000"])
+        return got
+
+    def _cell_members(self, k):
+        if k != self.homes[1]:
+            return _Copies._cell_members(self, k)
+        return self.__dict__.setdefault("_cut", [Member(("r~lanes%s" % n, "ground", "0"), _line(x, 0, x + 50, 0), "ground", "motorway", None, 0.0, 7.0, None, None)
+                                                 for n, x in (("000000000-500000000", 0), ("500000000-1000000000", 50))])
+
+
+def test_a_road_uncut_in_one_cell_is_there_in_its_owners_lane_sections():
+    # (the A61's b62acf67, #999: three sections in its owner, whole in six cells of nine, 4 m a side in the one and 6 m in the other)
+    home = mapcells.cell_of(45.0, 7.0)
+    east = mapcells.CellKey(home.z, home.x + 1, home.y)
+    _w, s, e, n = home.bounds()
+    pl = _Sections([home, east], np.array([(e - 1e-3, 0.5 * (s + n)), (e + 2e-3, 0.5 * (s + n))]))
+    a, b = (grading._Planner._shape_members(pl, k) for k in (home, east))
+    assert [m.key for m in a] == [m.key for m in b] and len(a) == 2 and {m.half for m in a} == {7.0}
+
+
+def test_a_road_partly_over_the_tiles_read_has_all_its_lane_sections():
+    ms = [Member(("r~lanes%d" % k, "ground", "0"), _line(x, 0, x + 2000, 0), "ground", "motorway", None, 0.0, half, None, None)
+          for k, x, half in ((0, 0.0, 5.0), (1, 2000.0, 9.0))]
+    pl = _Planner(ms)
+    near = region._tiles_round(pl, np.array([[100.0, 0.0]]), region.REACH_M)
+    assert [m.key for m in region._members(pl, near)] == [m.key for m in ms]
+
+
+def test_the_solves_deck_of_a_road_is_found_by_any_of_its_ids(monkeypatch):
+    # (the A5 at Heidelberg, #999: the deck over its underpass was kept under the road's own id, and the cell that draws it asked by its
+    # lane section's)
+    a, b = np.array([0.0, 0.0]), np.array([9.0, 0.0])
+    monkeypatch.setattr(region, "solved_at", lambda _pl, _pts: [SimpleNamespace(decks=[("r~lanes000000000-500000000", a, b), ("s", a, b)])])
+    for fid in ("r", "r~lanes500000000-1000000000", "r~lanes000000000-500000000"):
+        assert len(region.decks_at(None, fid, np.array([[4.0, 0.0]]))) == 1, fid
+
+
 def test_a_lines_points_on_its_deck():
     # (a road's line every 4 m and its deck from 9 to 30 m along it, decks.find's ends: the points between them; a
     # deck of the road elsewhere, past this line's end, none of its points; one that begins on it and ends past its
