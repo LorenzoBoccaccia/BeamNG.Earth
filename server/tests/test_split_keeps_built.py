@@ -1,4 +1,4 @@
-"""lanesections.split's new layer keeps the join state the roads layer carried (tq483): the rail / lane tag builds
+"""lanesections.split's new layer keeps the join state the roads layer carried (tq483): the OSM / rail / lane tag builds
 joined and the joined nodes (_rail_nodes, _sign_nodes). Without the nodes a split cell lost its level crossings,
 catenary masts and German sign nodes.
 
@@ -14,7 +14,7 @@ import roadlayercache as rc  # noqa: E402
 
 # Carried over by split: each describes the data joined into the layer, which the split's sections inherit unchanged
 # (the builds the sections' tag columns came from; nodes are points from the shards, not the lines).
-KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes")
+KEPT = ("_osm_built", "_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes")
 # Not carried over:
 DROPPED = {
     # (the slip roads' joints made from the unsplit layer's features and lines while it was split, kept on the source
@@ -24,9 +24,6 @@ DROPPED = {
     # of the same cell, >= 1 after its joins, in the memos keyed by cell and revision: roadsys._Cells.table,
     # paintlist._cell_key)
     "_road_revision",
-    # (marks the OSM road tags' build: mapdata._dec_store keeps a decode only with it, and the neighbour cells a split
-    # reads are not checked for their joins yet)
-    "_osm_built",
 }
 
 

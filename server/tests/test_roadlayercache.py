@@ -77,9 +77,10 @@ class RoadLayerCacheTest(unittest.TestCase):
         self.assertIsNone(rc.load(self.d, "k1", lambda cell: "11 20"))        # (the neighbour's file changed)
         self.assertIsNone(rc.load(self.d, "k1", lambda cell: None))           # (... or is gone)
         self.assertIsNotNone(rc.load(self.d, "k1", lambda cell: "10 20"))
-        self.assertTrue(rc.has(self.d, "k1"))
-        self.assertFalse(rc.has(self.d, "k2"))
-        self.assertFalse(rc.has(self.d + "x", "k1"))
+        self.assertTrue(rc.has(self.d, "k1", lambda cell: "10 20"))
+        self.assertFalse(rc.has(self.d, "k1", lambda cell: "11 20"))    # (so the one made with it now is written)
+        self.assertFalse(rc.has(self.d, "k2", lambda cell: "10 20"))
+        self.assertFalse(rc.has(self.d + "x", "k1", lambda cell: "10 20"))
 
     def test_a_damaged_file_is_no_layer(self):
         rc.store(self.d, "k1", layer(), [])
