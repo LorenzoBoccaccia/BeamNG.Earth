@@ -10,10 +10,8 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import solve_check as sc  # noqa: E402
 
-ROOM = ("NotSolved: grade3d: the room between roads beside each other not solved (#319): The HiGHS status code was not "
-        "recognized. (HiGHS Status 15: model_status is Unknown)")
-BLOCK = ("NotSolved: grade3d: block (2, -6) of region (519, 349) at 49.42248, 2.68841 has no answer: its laws and clearances "
-         "cannot hold together with the map's joins (57 paths, 64897 rows, LP {'wall_s': 0.83})")
+PANIC = "PanicException: index out of bounds (the len is 4 but the index is 9)"
+CELL = "cell 14/8936/5681: NotSolved: the roads round 48.20171, 16.35570 of region (558, 355): the road ends at a junction with no answer"
 
 
 def test_the_junctions_are_the_eval_s_points_with_its_anchors(tmp_path):
@@ -32,59 +30,45 @@ def test_the_repository_s_set_reads():
     assert len(js) >= 20 and len({j[0] for j in js}) == len(js)
 
 
-def test_a_failure_s_place_is_its_block_or_its_kind():
-    assert sc.failure_key(BLOCK) == "block 2,-6 of region 519,349"
-    assert sc.failure_key(BLOCK.replace("0.83", "1.20")) == sc.failure_key(BLOCK)
-    assert sc.failure_key(ROOM) == sc.failure_key(ROOM.replace("15", "4"))
-    assert sc.failure_key(ROOM) != sc.failure_key(BLOCK)
+def test_a_failure_s_place_is_its_cell_or_its_kind():
+    assert sc.failure_key(CELL) == "cell 14/8936/5681"
+    assert sc.failure_key(PANIC) == sc.failure_key(PANIC.replace("4", "7")) != sc.failure_key(CELL)
 
 
-def test_failed_blocks_are_read_from_the_field_or_the_failure_text():
-    assert sc.failed_blocks({"failed_blocks": ["block 8,-7 of region 519,349"]}) == ["block 8,-7 of region 519,349"]
-    assert sc.failed_blocks({"failures": [BLOCK]}) == ["block 2,-6 of region 519,349"]
-    assert sc.failed_blocks({"label": "failed (fails on main too): " + BLOCK}) == ["block 2,-6 of region 519,349"]
-    assert sc.failed_blocks({"label": "failed early: no block here"}) == []
-    assert sc.failed_blocks(None) == []
+def test_failed_cells_are_read_from_the_field_or_the_failure_text():
+    assert sc.failed_cells({"failed_cells": ["cell 14/1/2"], "failures": [CELL]}) == ["cell 14/1/2"]
+    assert sc.failed_cells({"failures": [CELL]}) == ["cell 14/8936/5681"]
+    # (a build's own message names the place alone: the cell it is in)
+    assert sc.failed_cells({"label": "failed: " + CELL.partition(": ")[2]}) == ["cell 14/8936/5681"]
+    assert sc.failed_cells({"label": "failed early: none named"}) == sc.failed_cells(None) == []
 
 
-def test_blocks_are_ordered_failed_first_then_site_then_the_rest_stably():
-    tasks = [("q", 0), ("site", 1), ("failed", 2), ("site2", 3), ("r", 4)]
-    got = sc.order_blocks(tasks, {"failed"}, {"site", "site2"})
-    assert [k for k, _ in got] == ["failed", "site", "site2", "q", "r"]
-    assert {k for k, _ in got} == {k for k, _ in tasks} and len(got) == len(tasks)
-
-
-def _stub_tree(tmp_path, blocks, site=(), block_cfg=None):
-    """A temp Earth tree holding a copy of solve_check.py and stub blockworker/geodesy/mapcells/grade3d.region
-    (stub blocks from stub.json; calls recorded in calls.txt), to run the real child process with no Earth build."""
-    import shutil as _shutil
-    root = tmp_path / "tree"
-    server = root / "server"
-    (server / "evals").mkdir(parents=True)
-    (server / "grade3d").mkdir()
-    (server / "tests").mkdir()
-    here = os.path.join(os.path.dirname(__file__), "..", "solve_check.py")
-    _shutil.copy(here, server / "evals" / "solve_check.py")
+def _stub_tree(tmp_path, cells):
+    """A temp Earth tree holding a copy of solve_check.py and of build_log.py and stubs of what they read of Earth (cells {key:
+    what asking for it does}, nearest first; the asked in calls.txt), to run the real child process with no Earth build."""
+    import shutil
+    server = tmp_path / "tree" / "server"
+    for d in ("evals", "grade3d", "tests"):
+        (server / d).mkdir(parents=True)
+    here = os.path.join(os.path.dirname(__file__), "..")
+    for f in ("solve_check.py", "build_log.py"):
+        shutil.copy(os.path.join(here, f), server / "evals" / f)
     (server / "grade3d" / "__init__.py").write_text("", encoding="utf-8")
+    (server / "netfetch.py").write_text("class Fetcher:\n    def _get(self):\n        pass\n", encoding="utf-8")
     (server / "blockworker.py").write_text('''
-class _Frame:
-    def geodetic_to_enu(self, la, lo, h):
-        return 0.0, 0.0, 0.0
+import geodesy
 class _Planner:
-    def __init__(self):
-        self.region = (519, 349)
-        self.frame = _Frame()
+    frame = geodesy.EnuFrame()
+    def _cell_deck_patches(self, cell):
+        self.decks = cell
 class _Store:
-    def planner_of_cell(self, cell):
-        return _Planner()
+    def planner_of_cell(self, cell, one=_Planner()):
+        return one
 class _State:
     def __init__(self, *a, **k):
         self.plan_store = _Store()
     def anchor(self, *a):
         pass
-def _state(*a, **k):
-    return _State()
-_s = None
 ''', encoding="utf-8")
     (server / "geodesy.py").write_text('''
 class EnuFrame:
@@ -93,42 +77,40 @@ class EnuFrame:
     def geodetic_to_enu(self, la, lo, h):
         return 0.0, 0.0, 0.0
 ''', encoding="utf-8")
-    (server / "mapcells.py").write_text("def cells_for_frame_box(ev, box):\n    return ['cell1']\n", encoding="utf-8")
+    (server / "mapcells.py").write_text('''
+class CellKey(tuple):
+    def __str__(self):
+        return "/".join(self)
+def cells_for_frame_box(ev, box):
+    return [CellKey(c.split("/")) for c in %r]
+''' % sorted(cells), encoding="utf-8")
     (server / "tests" / "runguard.py").write_text("def crash_name(rc):\n    return None\n", encoding="utf-8")
-    (server / "stub.json").write_text(json.dumps({"blocks": list(blocks), "site_blocks": list(site),
-                                                  "block": block_cfg or {}}), encoding="utf-8")
     (server / "grade3d" / "region.py").write_text('''
-import json, os, threading, time
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORKERS = 6
-_LOCK = threading.Lock()
+import os, time
+CELLS = %r
 class _Panic(BaseException):
     pass
-def _cfg():
-    with open(os.path.join(_ROOT, "stub.json"), encoding="utf-8") as f:
-        return json.load(f)
-def cell_box(pl, home):
-    return (0.0, 0.0), (1500.0, 1500.0)
-def blocks_over(lo, hi):
-    return [tuple(b) for b in _cfg().get("site_blocks", [])]
-def cell_prepare(pl, cell):
-    return (None, None, [tuple(b) for b in _cfg()["blocks"]])
-def block(pl, bx, by):
-    key = "%d,%d" % (bx, by)
-    with _LOCK:
-        with open(os.path.join(_ROOT, "calls.txt"), "a", encoding="utf-8") as f:
-            f.write(key + "\\n")
-    info = _cfg().get("block", {}).get(key, {})
-    if info.get("print"):
-        print(info["print"], flush=True)
-    if info.get("sleep"):
-        time.sleep(info["sleep"])
-    if info.get("panic"):
-        raise _Panic(info["panic"])
-    if info.get("fail"):
-        raise RuntimeError(info["fail"])
-''', encoding="utf-8")
+def cell_box(pl, cell):
+    x = 100.0 * list(CELLS).index(str(cell))
+    return (x, 0.0), (x + 100.0, 100.0)
+def solved(pl, cells):
+    cell, = map(str, cells)
+    assert str(pl.decks) == cell           # (the decks round it are asked for first, as its plans ask)
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "calls.txt"), "a") as f:
+        f.write(cell + "\\n")
+    print("WORKER PRINT " * 20, flush=True)
+    how, what = CELLS[cell]
+    if how == "sleep":
+        time.sleep(what)
+    if how == "panic":
+        raise _Panic(what)
+    if how == "fail":
+        raise RuntimeError(what)
+''' % cells, encoding="utf-8")
     return server
+
+
+OK = ("ok", None)
 
 
 def _load_stub(server, tag):
@@ -140,90 +122,43 @@ def _load_stub(server, tag):
     return mod
 
 
-def test_real_child_ignores_a_stale_failed_block(tmp_path):
-    server = _stub_tree(tmp_path, [(1, 1), (2, 2), (3, 3)], site=[(2, 2)])
-    stub = _load_stub(server, "stale")
-    got = stub.run([("j", (0.0, 0.0), (0.0, 0.0), 9, ["block 99,99 of region 519,349"], True)],
-                   str(tmp_path), 30.0, None, lambda m: None)
-    assert got["j"]["status"] == "ok", got
-    calls = (server / "calls.txt").read_text(encoding="utf-8").split()
-    assert calls[0] == "2,2" and sorted(calls) == ["1,1", "2,2", "3,3"], \
-        "only the needed blocks, site first; the stale id ignored"
-    assert "99,99" not in calls
+def _asked(server):
+    return (server / "calls.txt").read_text(encoding="utf-8").split()
 
 
-def test_real_child_a_panic_is_a_failed_block_in_both_modes(tmp_path):
-    for tag, stop in (("standalone", False), ("stop", True)):
-        d = tmp_path / tag
-        server = _stub_tree(d, [(1, 1), (2, 2)], block_cfg={"1,1": {"panic": "rust panic detail"}})
-        stub = _load_stub(server, tag)
-        spec = ["block 1,1 of region 519,349"] if stop else None
-        item = (("j", (0.0, 0.0), (0.0, 0.0), 9, spec, True) if stop else ("j", (0.0, 0.0), (0.0, 0.0), 9))
-        t = __import__("time").time()
-        got = stub.run([item], str(d), 30.0, None, lambda m: None)
-        assert __import__("time").time() - t < 10.0, "a panic did not hang to the timeout"
-        r = got["j"]
-        assert r["status"] == "failed" and any("rust panic detail" in f for f in r["failures"]), r
-        calls = (server / "calls.txt").read_text(encoding="utf-8").split()
-        if stop:
-            assert calls == ["1,1"], "iteration mode stops at the panic"
-        else:
-            assert sorted(calls) == ["1,1", "2,2"], "standalone goes on to the other block"
+def test_real_child_asks_the_remembered_cells_first_then_from_the_site_out(tmp_path):
+    server = _stub_tree(tmp_path, {"14/9/1": OK, "14/5/1": OK, "14/7/1": OK})
+    stub, log = _load_stub(server, "order"), tmp_path / "solve.log"
+    got = stub.run([("j", (0.0, 0.0), (0.0, 0.0), 9, ["cell 14/99/99", "cell 14/7/1"], True, str(log))], str(tmp_path), 30.0, None,
+                   lambda m: None)["j"]
+    assert got["status"] == "ok" and got["cells"] == 3, got
+    assert _asked(server) == ["14/7/1", "14/9/1", "14/5/1"], "a cell not round the point is left out"
+    assert [c["cell"] for c in got["solved"]] == ["cell 14/7/1", "cell 14/9/1", "cell 14/5/1"]
+    text = log.read_text(encoding="utf-8")      # (what the solves print stays out of the result)
+    assert "WORKER PRINT" in text and text.count("SOLVE_CELL") == 3 and "[fetching " in text
 
 
-def test_real_child_result_channel_never_mixes_with_worker_prints(tmp_path):
-    server = _stub_tree(tmp_path, [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)],
-                        block_cfg={"1,1": {"fail": "boom"},
-                                   "2,2": {"print": "WORKER PRINT " * 20},
-                                   "3,3": {"print": "WORKER PRINT " * 20},
-                                   "4,4": {"print": "WORKER PRINT " * 20},
-                                   "5,5": {"print": "WORKER PRINT " * 20},
-                                   "6,6": {"print": "WORKER PRINT " * 20}})
-    stub = _load_stub(server, "race")
-    for _ in range(10):
-        got = stub.run([("j", (0.0, 0.0), (0.0, 0.0), 9, ["block 1,1 of region 519,349"], True)],
-                       str(tmp_path), 30.0, None, lambda m: None)
-        assert got["j"]["status"] == "failed" and "boom" in " ".join(got["j"]["failures"]), got
+def test_real_child_a_panic_is_a_failed_cell_in_both_modes(tmp_path):
+    for tag, stop, asked in (("alone", False, ["14/1/1", "14/2/1", "14/3/1"]), ("stop", True, ["14/1/1", "14/2/1"])):
+        server = _stub_tree(tmp_path / tag, {"14/1/1": OK, "14/2/1": ("panic", "rust panic detail"), "14/3/1": OK})
+        got = _load_stub(server, tag).run([("j", (0.0, 0.0), (0.0, 0.0), 9, (), stop)], str(tmp_path), 30.0, None, lambda m: None)["j"]
+        assert got["status"] == "failed" and got["failures"] == ["cell 14/2/1: _Panic: rust panic detail"], got
+        assert got["failed_cells"] == ["cell 14/2/1"] and _asked(server) == asked
 
 
-def test_run_passes_the_failed_blocks_first_to_the_child(tmp_path, monkeypatch):
-    calls = []
-
-    class P:
-        returncode = 0
-        stdout = "SOLVE_CHECK " + json.dumps({"status": "failed", "failures": [BLOCK], "seconds": 1.0,
-                                              "failed_blocks": ["block 2,-6 of region 519,349"],
-                                              "blocks": [{"block": "block 2,-6 of region 519,349", "seconds": 0.5,
-                                                          "status": "failed"}]}) + "\n"
-        stderr = ""
-
-    result = {"status": "failed", "failures": [BLOCK], "seconds": 1.0,
-              "failed_blocks": ["block 2,-6 of region 519,349"],
-              "blocks": [{"block": "block 2,-6 of region 519,349", "seconds": 0.5, "status": "failed"}]}
-
-    def fake_run(cmd, **kw):
-        calls.append(cmd)
-        with open(cmd[cmd.index("--result") + 1], "w", encoding="utf-8") as f:
-            json.dump(result, f)
-        return P()
-
-    monkeypatch.setattr(sc.subprocess, "run", fake_run)
-    got = sc.run([("j", (1.0, 2.0), (1.0, 2.0), 9, ["block 2,-6 of region 519,349"], True)],
-                 str(tmp_path), 60.0, None)
-    assert "--first" in calls[0] and calls[0][calls[0].index("--first") + 1] == "block 2,-6 of region 519,349"
-    assert "--stop-first" in calls[0]
-    assert got["j"]["failed_blocks"] == ["block 2,-6 of region 519,349"]
-    calls.clear()
-    sc.run([("j", (1.0, 2.0), (1.0, 2.0), 9)], str(tmp_path), 60.0, None)
-    assert "--stop-first" not in calls[0] and "--first" not in calls[0], "standalone solves every block"
+def test_real_child_stopped_at_its_limit_says_which_cells_were_done(tmp_path):
+    server = _stub_tree(tmp_path, {"14/1/1": OK, "14/2/1": ("sleep", 60.0), "14/3/1": OK})
+    got = _load_stub(server, "limit").run([("j", (0.0, 0.0), (0.0, 0.0), 9, (), True)], str(tmp_path), 8.0, None, lambda m: None)["j"]
+    assert got["status"] == "timeout" and got["failures"] == ["no result in 8 s, 1 of 3 cells asked"], got
+    assert [(c["cell"], c["status"]) for c in got["solved"]] == [("cell 14/1/1", "ok")] and got["failed_cells"] == []
 
 
 def test_only_a_failure_the_former_run_did_not_have_is_new():
-    before = {"a5": {"status": "failed", "failures": [ROOM]}, "comp": {"status": "ok", "failures": []},
+    before = {"a5": {"status": "failed", "failures": [PANIC]}, "comp": {"status": "ok", "failures": []},
               "slow": {"status": "ok", "failures": []}}
-    now = {"a5": {"status": "failed", "failures": [ROOM]}, "comp": {"status": "failed", "failures": [BLOCK]},
+    now = {"a5": {"status": "failed", "failures": [PANIC]}, "comp": {"status": "failed", "failures": [CELL]},
            "slow": {"status": "timeout", "failures": ["no result in 1800 s"]}, "fresh": {"status": "ok", "failures": []}}
-    assert sc.new_failures(now, before) == {"comp": ["block 2,-6 of region 519,349"], "slow": ["timeout"]}
+    assert sc.new_failures(now, before) == {"comp": ["cell 14/8936/5681"], "slow": ["timeout"]}
     # (a failure fixed is not new; nothing failing is nothing new)
     assert sc.new_failures(before, now) == {}
 
