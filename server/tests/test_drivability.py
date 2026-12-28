@@ -178,6 +178,29 @@ class PlansFormatTest(unittest.TestCase):
                 self.assertEqual(result, results[0])
 
 
+class ReplayStampTest(unittest.TestCase):
+    """The stamp a replayed cell's facts are kept by in the process (roads._FACTS_MEM)."""
+
+    @staticmethod
+    def stamps(lines):
+        cells = {"14/1/%d" % i: dv.mapgeom.Features("roads", np.array(["r%d" % i]), np.array([1], np.uint8), np.array([0, 1]),
+                                                    np.array([0, 1]), np.array([0, len(line)]), np.array(line), None, None, None)
+                 for i, line in enumerate(lines)}
+        with mock.patch("neighbours.neighbours_hook", lambda md, key: list):
+            dv._hook_cells(SimpleNamespace(cells=cells), None, "a_site")
+        return [f.__dict__["_bnge_cell"] for f in cells.values()]
+
+    def test_the_same_roads_share_a_stamp(self):
+        lines = [[(0.0, 0.0), (0.001, 0.0)], [(0.002, 0.0), (0.003, 0.0)]]
+        self.assertEqual(self.stamps(lines), self.stamps(lines))
+
+    def test_a_site_with_other_roads_shares_none(self):
+        a = self.stamps([[(0.0, 0.0), (0.001, 0.0)], [(0.002, 0.0), (0.003, 0.0)]])
+        b = self.stamps([[(0.0, 0.0), (0.001, 0.0)], [(0.002, 0.0), (0.003, 1e-7)]])
+        # (the first cell's own roads are the same; its facts read its neighbour's, which are not)
+        self.assertFalse(set(a) & set(b))
+
+
 class BaselineCommitTest(unittest.TestCase):
     def test_the_baseline_is_not_written_without_the_commit_it_was_measured_on(self):
         # (#477: git not on PATH, _head() None, and --update wrote "_measured_on": null)
