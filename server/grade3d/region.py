@@ -153,9 +153,9 @@ def lean_at(planner, homes, fid, xy):
     return _lean(solved(planner, homes), fid, np.asarray(xy, np.float64)[:, :2])
 
 
-def _lean(parts, fid, xy):
-    """lean_at, of the parts."""
-    tan = _tangents(xy)
+def _lean(parts, fid, xy, tan=None):
+    """lean_at, of the parts; tan (k, 2): heights'."""
+    tan = _tangents(xy) if tan is None else tan
     out = _nearest(parts, "leans", fid, outputs.MODE["ground"], xy, tan, np.full((len(xy), 3), np.nan))
     return out[:, 0] * np.sign((out[:, 1:] * tan).sum(1))
 
@@ -343,16 +343,17 @@ def _given(net, sm, parts):
         for (f, mode), rows in part.ends.items():
             ends.setdefault((str(f).partition("~lanes")[0], mode), []).append(rows)
     ends = {k: np.concatenate(v) for k, v in ends.items()}
-    tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))]) if ends and len(sm) else None
+    tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))]) if parts and len(sm) else None
     have = {(str(f).partition("~lanes")[0], mode) for part in parts for f, mode in part.prof}
     for i, m in enumerate(net.members):
         fid, mode = outputs.fid_of(m), outputs.MODE[m.kind]
         if (fid.partition("~lanes")[0], mode) in have:
             at = np.flatnonzero(sm.member == i)
             if len(at):
-                out[at] = heights(parts, fid, mode, sm.xy[at])
+                way = tan[at] if len(at) == 1 else None         # (one sample has no line of its own: its road's)
+                out[at] = heights(parts, fid, mode, sm.xy[at], way)
                 if m.kind == "ground":
-                    lean[at] = _lean(parts, fid, sm.xy[at])
+                    lean[at] = _lean(parts, fid, sm.xy[at], way)
         for v in np.flatnonzero(sm.member == i) if (e := ends.get((fid.partition("~lanes")[0], mode))) is not None else ():
             cos = e[:, 2:4] @ tan[v]
             d = np.where(np.abs(cos) >= DIR_COS, np.hypot(*(e[:, :2] - sm.xy[v]).T), np.inf)
@@ -547,11 +548,11 @@ def decks_at(planner, fid, pts):
     return [(a, b) for part in solved_at(planner, pts) for f, a, b in part.decks if f == fid]
 
 
-def heights(parts, fid, mode, xy):
+def heights(parts, fid, mode, xy, tan=None):
     """z (k,) of a road's points xy (k, 2) of feature fid and mode, read off the parts' pieces of it (z_at); NaN where none
-    has one there."""
+    has one there. tan (k, 2): the way the road runs at them, where that is not the points' own line's."""
     xy = np.asarray(xy, np.float64)
-    return _nearest(parts, "prof", fid, mode, xy, _tangents(xy), np.full(len(xy), np.nan))
+    return _nearest(parts, "prof", fid, mode, xy, _tangents(xy) if tan is None else tan, np.full(len(xy), np.nan))
 
 
 def _nearest(parts, store, fid, mode, xy, tan, out):
