@@ -30,7 +30,7 @@ sides at two levels: "a large jump to join unless we get them an approximate ini
   places are the map's own (region._cuts), so they are the same however much of it is read. Without them a railway that
   crosses nothing was one piece to its far end: Compiegne's read 17 km of it, over 73 map cells, for a roundabout.
 - A junction's program (solve.program) holds its cores and each connector whole, to the next core (FAR_M of it at most), where it aims at the
-  road's own height and grade: so it knows what its own end costs the road that goes on. Held to half of it, Bologna's
+  height and grade of the road alone, or of the line it is measured from where it costs no earthwork (_line): so it knows what its own end costs the road that goes on. Held to half of it, Bologna's
   junction at the trunk's tunnel left a ramp 7 m to climb in the 95 m to the next, 25 m too few, and it began with a 0.9 g
   crest. In the air both sides aim at one line, from the one starting height to the other (_aim).
 - Then each connector is one curve of its own, from the height, the grade and the cross slope the one junction leaves it with
@@ -383,7 +383,7 @@ class Junctions:
 
     def _roads(self, paths):
         """self.own {path: its heights with nothing tied to it}: of the paths with a drive law, whose terrain may not hold it, so
-        both sides of a connector aim at one road that does."""
+        both sides of a connector aim at one road that does (where its earthwork holds it: _line)."""
         paths = [p for p in sorted(paths) if p not in self.own and (np.asarray(self.pr.chains[p]["drive"]) > 0).any()]
         chains = [self._part(p, 0, int(self.off[p + 1] - self.off[p]) - 1, n) for n, p in enumerate(paths)]
         self.own.update((ch["path"], z) for ch, _x, z in self._solved(chains, [], [], len(chains), "road alone", None))
@@ -444,9 +444,11 @@ class Junctions:
         return self.z
 
     def _line(self, p, k):
-        """(height, grade) of the line a connector of path p aims along (_roads, else _aim) at its sample k."""
+        """(height, grade) of the line a connector of path p aims along at its sample k: its road's alone (_roads), and where a
+        height costs no earthwork the line it is measured from (_aim). Nothing but its smoothness holds a road alone there:
+        Marseille's trunk between two tunnels went 6.8 m over its ground, and a join aiming at it 3.8 m (#1060)."""
         s, z = self.sm.s[self.sm.of(p)], self.own.get(p)
-        if z is None:
+        if z is None or self.pr.chains[p]["w"][k] <= 0:
             z = self._aim(p)
         a, b = max(0, k - 1), min(len(s) - 1, k + 1)
         return float(z[k]), float((z[b] - z[a]) / (s[b] - s[a]))
