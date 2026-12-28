@@ -900,7 +900,7 @@ def test_an_iteration_cut_waiting_for_memory_says_so_and_writes_no_history(tmp_p
 
 def _iter_ns(tmp, base_file, solve_file=None, hist=None, limit=60.0):
     import types
-    return types.SimpleNamespace(iteration_limit=limit, baseline=str(base_file),
+    return types.SimpleNamespace(iteration_limit=limit, baseline=str(base_file), out=str(tmp),
                                  solve_baseline=str(solve_file) if solve_file else None,
                                  history=str(hist) if hist else None, reuse=False, cache=None, solve_answers="off",
                                  sides=["before", "after"], side_limit=600.0, iteration=True, search_conflict=False,
