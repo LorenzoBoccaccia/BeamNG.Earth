@@ -7551,81 +7551,77 @@ def _ring_fraction(ring, p):
 
 def _solved_decks_hook(feats, i):
     """roads.SOLVED_DECKS_HOOK: [(a, b)] fractions of feature i the 3D solve makes a deck over (grade3d.decks): where
-    one of its ground pieces crosses a tunnel piece of the layer, the blocks there solved and their decks of it taken.
-    Kept on the layer."""
+    one of its ground pieces crosses a tunnel piece of the layer, the junctions there solved and their decks of it taken.
+    The layer's roads all asked at once, by the first of them read, and kept on the layer: asked one by one, each road's
+    solve read and posed its whole neighbourhood again (Casagranda: 54 of its build's 59 solves, #721)."""
     store = _ACTIVE_STORE
     if store is None:
         return []
-    memo = feats.__dict__.setdefault("_solved_decks", {})
-    got = memo.get(i)
-    if got is not None:
-        return got
-    got = memo[i] = _solved_decks(store, feats, i)
-    return got
+    got = feats.__dict__.get("_solved_decks")
+    if got is None:
+        got = feats.__dict__["_solved_decks"] = _solved_decks(store, feats)
+    return got.get(i, [])
 
 
-def _tubes_crossed(feats):
-    """Whether a road on the ground of feats crosses a tube piece of the layer (the blocks _solved_decks asks)."""
+def _tube_crossings(feats):
+    """(i, its line (k, 2), [the first point of each crossing]) of every road of feats that crosses a tube piece of the
+    layer on the ground (lon/lat)."""
     tubes = _tubes(feats)
-    if not tubes:
-        return False
-    for i in range(len(feats)):
+    for i in range(len(feats)) if tubes else ():
         rings = [np.asarray(r, np.float64) for part in feats.parts(i) for r in part if len(r) >= 2]
         pieces = roadsmod.ground_ranges(roadsmod.tag_level_ranges(feats, i), 0.0)
         if len(rings) != 1 or not pieces:
             continue
+        hits = []
         for g in roadsmod.sub_polylines(rings, pieces, whole=True):
             g = np.asarray(g, np.float64)
             if len(g) < 2:
                 continue
             lo, hi = g.min(axis=0), g.max(axis=0)
-            for t, box in tubes:
-                if (box[2:] < lo).any() or (box[:2] > hi).any() or not roadsmod._crosses(g, t):
-                    continue
-                return True
-    return False
+            hits += [_cross_point(g, t) for t, box in tubes
+                     if not ((box[2:] < lo).any() or (box[:2] > hi).any()) and roadsmod._crosses(g, t)]
+        if hits:
+            yield i, rings[0], hits
 
 
-def _solved_decks(store, feats, i):
-    tubes = _tubes(feats)
-    if not tubes:
-        return []
-    rings = [np.asarray(r, np.float64) for part in feats.parts(i) for r in part if len(r) >= 2]
-    pieces = roadsmod.ground_ranges(roadsmod.tag_level_ranges(feats, i), 0.0)
-    if len(rings) != 1 or not pieces:
-        return []
-    ring = rings[0]
-    hits = []
-    for g in roadsmod.sub_polylines(rings, pieces, whole=True):
-        g = np.asarray(g, np.float64)
-        if len(g) < 2:
-            continue
-        lo, hi = g.min(axis=0), g.max(axis=0)
-        for t, box in tubes:
-            if (box[2:] < lo).any() or (box[:2] > hi).any() or not roadsmod._crosses(g, t):
-                continue
-            hits.append(_cross_point(g, t))
-    if not hits:
-        return []
-    hits = np.asarray(hits, np.float64)
-    pl, _idx = store.planners_of(hits[:1, 1], hits[:1, 0])[0]
-    e, n, _ = pl.frame.geodetic_to_enu(hits[:, 1], hits[:, 0], 0.0)
+def _tubes_crossed(feats):
+    """Whether a road on the ground of feats crosses a tube piece of the layer (what _solved_decks asks)."""
+    return next(_tube_crossings(feats), None) is not None
+
+
+def _solved_decks(store, feats):
+    """{i: [(a, b)]} of the layer's roads the solve makes decks of (_solved_decks_hook)."""
+    asked = list(_tube_crossings(feats))
+    if not asked:
+        return {}
     from grade3d import region as _region
-    spans = _region.decks_at(pl, str(feats.ids[i]), np.c_[np.asarray(e, np.float64), np.asarray(n, np.float64)])
-    out = []
-    for a, b in spans:
-        # (the deck's points every metre on this copy of the road: a layer holds a long road cut to its cell, and the
-        # blocks hold the road's decks wherever they are along it)
-        n = max(2, int(np.ceil(float(dnp.hypot(*(np.asarray(b) - np.asarray(a)))))) + 1)
-        ab = np.linspace(np.asarray(a, np.float64), np.asarray(b, np.float64), n)
-        la, lo_, _ = pl.frame.enu_to_geodetic(ab[:, 0], ab[:, 1], 0.0)
-        on = [_ring_fraction(ring, (float(x), float(y))) for x, y in zip(np.asarray(lo_), np.asarray(la))]
-        fs = [f for f, d in on if d <= DECK_ON_LINE_M]
-        if fs:
-            out.append((min(fs), max(fs)))
-    if out:
-        _SOLVED_DECK_FIDS.add(str(feats.ids[i]))
-    return sorted(out)
+    first = np.array([hits[0] for _i, _ring, hits in asked], np.float64)
+    out = {}
+    for pl, idx in store.planners_of(first[:, 1], first[:, 0]):         # (a road is its first crossing's region's)
+        mine = asked if idx is None else [asked[k] for k in idx.tolist()]
+        at = np.concatenate([np.asarray(hits, np.float64) for _i, _ring, hits in mine])
+        e, n, _ = pl.frame.geodetic_to_enu(at[:, 1], at[:, 0], 0.0)
+        decks = [d for part in _region.solved_at(pl, np.c_[np.asarray(e, np.float64), np.asarray(n, np.float64)])
+                 for d in part.decks]
+        for i, ring, _hits in mine:
+            fid = str(feats.ids[i])
+            spans = [s for f, a, b in decks if f == fid for s in _span_on(ring, pl.frame, a, b)]
+            if spans:
+                out[i] = sorted(spans)
+                _SOLVED_DECK_FIDS.add(fid)
+    return out
+
+
+def _span_on(ring, frame, a, b):
+    """[(from, to)] the fractions of the lon/lat line ring a deck from a to b (2,) in frame lies on; [] where it is off it."""
+    # (the deck's points every metre on this copy of the road: a layer holds a long road cut to its cell, and the
+    # solve holds the road's decks wherever they are along it)
+    n = max(2, int(np.ceil(float(dnp.hypot(*(np.asarray(b) - np.asarray(a)))))) + 1)
+    ab = np.linspace(np.asarray(a, np.float64), np.asarray(b, np.float64), n)
+    la, lo, _ = frame.enu_to_geodetic(ab[:, 0], ab[:, 1], 0.0)
+    on = [_ring_fraction(ring, (float(x), float(y))) for x, y in zip(np.asarray(lo), np.asarray(la))]
+    fs = [f for f, d in on if d <= DECK_ON_LINE_M]
+    return [(min(fs), max(fs))] if fs else []
 
 
 DECK_ON_LINE_M = 3.0       # m: a solved deck's ends lie on its road's line (grade3d samples it); farther is an error

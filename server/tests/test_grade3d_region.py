@@ -123,6 +123,60 @@ def test_the_junctions_are_made_once_for_each_map_read(monkeypatch):
     assert posed and [id(sm) for sm in made] == [id(sm) for _read, _net, sm, _pr in posed]
 
 
+def _tunnels(k):
+    """k tunnels 1.8 km apart, a street over each by its west portal, where a deck is made of it (test_grade3d_decks): (the
+    members, the crossings)."""
+    ms, at = [], np.array([(1800.0 * n - 3.0, 0.0) for n in range(k)])
+    for n in range(k):
+        x, road = 1800.0 * n, "t%d" % n
+        ms += [Member((road, "ground", "0"), _line(x - 600, 0, x - 10, 0), "ground", "secondary", None, 0.0, 4.0, None, None, lane=4.0),
+               Member((road, "tunnel", "0"), _line(x - 10, 0, x + 300, 0), "tunnel", "secondary", None, -1.0, 4.0, None, None, lane=4.0),
+               Member((road, "ground", "1"), _line(x + 300, 0, x + 600, 0), "ground", "secondary", None, 0.0, 4.0, None, None, lane=4.0),
+               Member(("s%d" % n, "ground", "0"), _line(x - 3, -200, x - 3, 200), "ground", "secondary", None, 0.0, 4.0, None, None, lane=4.0)]
+    return ms, at
+
+
+def test_crossings_that_share_no_road_and_no_coupling_are_solved_the_same_in_one_asking_as_one_by_one():
+    # (#1036: a layer's crossings were asked one by one, each reading and posing its neighbourhood again)
+    ms, at = _tunnels(3)
+    got = []
+    for asks in ([at], [at[k:k + 1] for k in range(3)], [at[k:k + 1] for k in (2, 0, 1)]):
+        linenet.reset()
+        pl = _Planner(ms)
+        for pts in asks:
+            parts = region.solved_at(pl, pts)
+        assert len(parts) == len(asks)
+        z = [region.heights(parts, outputs.fid_of(m), outputs.MODE[m.kind], m.line) for m in ms]
+        got.append((z, sorted((f, a.tolist(), b.tolist()) for part in parts for f, a, b in part.decks)))
+    assert [f for f, _a, _b in got[0][1]] == ["s0", "s1", "s2"] and all(np.isfinite(got[0][0][4 * n + 3]).any() for n in range(3))
+    for z, dk in got[1:]:
+        assert dk == got[0][1]
+        for a, b in zip(z, got[0][0]):
+            np.testing.assert_array_equal(a, b)
+
+
+def test_a_layer_s_crossings_are_asked_at_once(monkeypatch):
+    import roads
+    from test_roads import features
+    ms, at = _tunnels(3)
+    pl = _Planner(ms)
+    lines = [[(1800 * n - 600, 0), (1800 * n + 600, 0)] for n in range(3)] + [[(x, -200), (x, 200)] for x, _y in at] + [[(0, 900), (400, 900)]]
+    layer = features(lines, ["secondary"] * 7, ids=["t0", "t1", "t2", "s0", "s1", "s2", "far"],
+                     levels=[(n, -1.0, 590 / 1200, 900 / 1200) for n in range(3)],
+                     flags=[(n, "is_tunnel", 590 / 1200, 900 / 1200) for n in range(3)])
+    la, lo, _ = pl.frame.enu_to_geodetic(*np.concatenate(lines).astype(float).T, 0.0)
+    layer.lonlat = np.c_[lo, la]        # (the planner frame's own place)
+    asked, solve_ = [], region._solve
+    monkeypatch.setattr(region, "_solve", lambda planner, key, pts, got: asked.append(len(pts)) or solve_(planner, key, pts, got))
+    monkeypatch.setattr(grading, "_ACTIVE_STORE", SimpleNamespace(planners_of=lambda la, lo: [(pl, None)]))
+    monkeypatch.setattr(grading, "_SOLVED_DECK_FIDS", set())
+    decks = {str(fid): grading._solved_decks_hook(layer, i) for i, fid in enumerate(layer.ids)}
+    assert asked == [3]                 # (the first road read has them all asked, no road more)
+    assert [fid for fid, spans in decks.items() if spans] == ["s0", "s1", "s2"] == sorted(grading._SOLVED_DECK_FIDS)
+    for (a, b), in (decks["s%d" % n] for n in range(3)):
+        assert 0.4 < a < 0.5 < b < 0.6
+
+
 def test_a_part_gives_the_next_solve_its_heights_and_cross_slopes_to_the_last_bit(monkeypatch):
     # (the A20's roads came out 1e-13 m apart by which of its cells was solved first: a slope kept along the map's axes and
     # turned back to its road's)
