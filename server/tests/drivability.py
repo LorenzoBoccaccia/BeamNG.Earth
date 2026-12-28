@@ -28,7 +28,10 @@ Metrics (1 m samples z):
 Surfaces: a road on the ground on the graded physics ground (Grader.apply with ROAD_LIFT, as the terrain blocks) along
 three wheel tracks; a bridge deck or a tunnel floor on its profile (centre line) with LEAD_M of what joins it before
 and after: the deck or tunnel that meets it there, else the road on the ground; a deck where the ground is higher on
-that ground (the car meets the higher surface).
+that ground (the car meets the higher surface). The roads and decks the road tiles draw: a cell without the lane tags has
+a road whole that its own cell has in lane sections, and the tiles leave that copy out (interchanges._replaced). Measured,
+the A5 near Heidelberg's ran as a road on the ground over the underpass its sections cross on a deck: steps of 5.3 m on
+a road no tile draws (#999).
 
 score(): how far a site's roads are from drivable, one number: per bad part and metric log2(value / limit), so halving
 a defect takes a point off and fixing it takes all of its points; 0 when every road is within the limits.
@@ -208,9 +211,9 @@ def measure(name, threads=1, approach=None, plans_format=None):
         report = Report()
         nodes = map_nodes(cells, site.frame)
         corner = _corner_speeds(cells, site.frame, nodes, roads)
-        _measure_ground(report, cells, site.frame, ground, roads, corner)
+        _measure_ground(report, cells, site.frame, ground, roads, corner, site.replaced)
         structures = [s for fid, spec, xy, z, _lon in _drawn_decks(bridges, cells, box, site.frame, roads)
-                      for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
+                      if _feature(str(fid)) not in site.replaced for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
                       if s is not None] + _tunnel_chains(tunnels, cells, box, ground)
         lines = road_lines(cells, site.frame, roads)
         for st in structures:
@@ -453,8 +456,8 @@ def road_lines(cells, frame, roads):
     return out
 
 
-def _measure_ground(report, cells, frame, ground, roads, corner):
-    """Every road on the ground near the place along three wheel tracks."""
+def _measure_ground(report, cells, frame, ground, roads, corner, replaced=frozenset()):
+    """Every road on the ground near the place but the copies replaced, along three wheel tracks."""
     seen = set()
     placement = roads.placement_context(cells)      # (the line the road is solved, graded and drawn on, where
     # placement=* and its lanes put it: along the map's own, a trunk road's wheel tracks at Bologna lay 1.1-1.4 m off
@@ -464,7 +467,7 @@ def _measure_ground(report, cells, frame, ground, roads, corner):
     # and seven others have its 2 lanes, its wheel track measured 2 m out on the batter, #778)
     for feats, i, spec in _owned_first(cells, roads.road_specs):
         fid = str(feats.ids[i])
-        for j, ring in enumerate(roads.ground_parts(feats, i)):
+        for j, ring in enumerate(roads.ground_parts(feats, i) if fid not in replaced else ()):
             if (fid, j) in seen:
                 continue
             seen.add((fid, j))
