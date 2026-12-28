@@ -1643,6 +1643,7 @@ def build_earth(a, frame, px, py, log, reach=None):
                                  ter_name=stem + "_view.ter")
         info = {k: v for k, v in dict(info).items() if isinstance(v, (int, float, str, bool, type(None)))}
         timing["block_s"] = round(time.perf_counter() - t0, 2)
+        log(f"block ({cx:g}, {cy:g}) built in {timing['block_s']:.1f} s")
         info.setdefault("q", a.q)
         info["size"] = a.block_size
         with open(os.path.join(data_dir, stem + ".info.json"), "w", encoding="utf-8") as f:
@@ -1658,7 +1659,9 @@ def build_earth(a, frame, px, py, log, reach=None):
         blockworker.roads_tile(a.aid, a.anchor[0], a.anchor[1], HM_ZOOM, tx, ty, data_dir, "/vfs", True, 0.0,
                                buildings=not a.no_buildings, left_hand=drives_left(a.anchor[0], a.anchor[1], log), mph=False,
                                q=a.q, gas_stations=True)
-        timing["tiles_s"] = round(timing.get("tiles_s", 0.0) + time.perf_counter() - t0, 2)
+        took = time.perf_counter() - t0
+        timing["tiles_s"] = round(timing.get("tiles_s", 0.0) + took, 2)
+        log(f"road tile ({tx}, {ty}) built in {took:.1f} s")
         timing["tiles"] = timing.get("tiles", 0) + 1
     if timing:              # (Earth's own time to build the place: what a player waits for, the eval's timing table)
         with open(timing_path, "w", encoding="utf-8") as f:
@@ -1817,12 +1820,11 @@ def main():
     a.geometry = [os.path.abspath(g) for g in a.geometry]
     os.makedirs(a.out, exist_ok=True)
 
-    def log(msg):
-        print(msg, flush=True)
-
     os.environ["BNGE_BLOCKCACHE"] = "off"       # (a block from Earth's disk cache of graded blocks would skip the build)
+    import build_log
     import earth_trace
     earth_trace.load_earth(a.earth)
+    log = build_log.start()
     import railways
     CHECKS["rail_tunnels"] = bool(railways.TUNNELS_ON)     # (a railway's tunnel tube is drawn only with it)
     import geodesy
