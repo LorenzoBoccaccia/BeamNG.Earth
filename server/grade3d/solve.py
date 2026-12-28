@@ -568,15 +568,17 @@ def _bridged(chains, couplings, ab, off, tau, at):
 
 
 def _lifts(chains, couplings, ab, at_tau, off):
-    """[(flat samples (k,), the most height of each (k,))], one group a price in the first solve, where a tunnel has no room at
-    its entrances' height:
-    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,)). Where the
-      heightmap reads the tunnel's cutting under the line too, its ground is the line from the one side of it to the other
-      (_bridged), no higher than the tunnel at its own most needs;
+    """[(flat samples (k,), the most height of each (k,))] of the tunnels, one group a price in the first solve, where a tunnel
+    has no room at its entrances' height:
+    - under a line on the ground: the tunnel's samples under it (the clearance's), at most that clearance under the line's own
+      ground (at_tau (N,); across a cutting the heightmap reads under the line too, _bridged, no higher than the tunnel at its own
+      most needs);
     - under the ground over it (the chain's "most", laws.under_ground): the tunnel's own stretch, at most that.
-    So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left."""
+    So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left. A line that
+    stands over its ground for another reason, the tunnel far under it, pays nothing here (Vienna's Kennedybruecke, whose streets
+    also cross the railway's cutting beside the tunnel)."""
     tubes = [_tubes(c) for c in chains]
-    asks, over = {}, {}
+    asks, under = {}, {}
     for k, c in enumerate(couplings):
         if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])] and chains[c[2]]["tube"][c[3] % len(chains[c[2]]["t"])]:
             asks.setdefault((c[0], c[2]), []).append(k)
@@ -584,14 +586,14 @@ def _lifts(chains, couplings, ab, at_tau, off):
     for ks in asks.values():
         for k in ks:
             c = couplings[k]
-            j = c[3] % len(chains[c[2]]["t"])
+            j, need = c[3] % len(chains[c[2]]["t"]), float(c[5])
             top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
             most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
-            z = max(at_tau[u] + _curves.FIT_TOL_M, min(own[u], most + float(c[5])) if np.isfinite(most) else -np.inf)
-            if z - float(c[5]) < top:
-                lines = over.setdefault((c[0], c[2]), {})
-                lines[u] = max(z, lines.get(u, -np.inf))
-    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(over.items())]
+            room = max(at_tau[u] + _curves.FIT_TOL_M, min(own[u], most + need) if np.isfinite(most) else -np.inf) - need
+            if room < top:
+                rows, low = under.setdefault((c[0], c[2]), {}), int(ab[k, 1])
+                rows[low] = min(room, rows.get(low, np.inf))
+    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(under.items())]
     for p, c in enumerate(chains):
         most = np.asarray(c["most"], np.float64)
         for a, b, top in tubes[p]:
