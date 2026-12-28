@@ -6,8 +6,11 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -16,7 +19,10 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import geodesy  # noqa: E402
 import interchanges  # noqa: E402
+import mapcells  # noqa: E402
+import mapdata  # noqa: E402
 import mapgeom  # noqa: E402
+import roadsmooth  # noqa: E402
 
 
 def replay(name, interchange):
@@ -37,6 +43,93 @@ class FixturesTest(unittest.TestCase):
                 self.assertTrue(site.cells)
                 z = site.sample([site.origin[0]], [site.origin[1]])
                 self.assertTrue(abs(float(z[0])) < 9000)
+
+
+def stored(path):
+    with np.load(path, allow_pickle=False) as a:
+        return {k: interchanges._structured(k, a[k]) for k in a.files}
+
+
+CAPTURES = sorted(p for prefix in ("drive", "interchange", "truth") for p in interchanges.FIXTURES.glob(f"{prefix}_*.npz"))
+
+
+class RoadsAsReadTest(unittest.TestCase):
+    """#1030: a replay's roads are the server's, their lane sections split and their bends rounded."""
+
+    def server(self, data, folder):
+        """The server's map data (mapdata.MapData), its cell files and level crossing nodes those of the capture's data."""
+        at = {str(k): i for i, k in enumerate(data["cells"]) if f"cell{i}.ids" in data}
+
+        def layer_arrays(key, layer, kind):
+            p = f"cell{at[str(key)]}."
+            return {"provenance": "{}", **{k[len(p):]: v for k, v in data.items() if k.startswith(p)}}, True
+
+        def join(f, key):
+            f.__dict__["_rail_nodes"] = interchanges._rail_nodes(data, at[str(key)])
+        md = mapdata.MapData(folder, fetcher=mock.Mock(), release="2026-10-21.0")
+        md.layer_arrays, md.layer_stamp = layer_arrays, lambda key, layer: None
+        md._osm_join = lambda key, f, kind, ident=None: (f, True, False)        # (the capture holds its tags joined)
+        md._dec_key = lambda key, layer, arrays: (None, {})
+        md.osm_tags_build = lambda network=True: None
+        md.rail_tags, md.lane_tags = SimpleNamespace(version=lambda: "1", known=lambda: "1", join=join), None
+        md.__dict__.pop("drive_tags", None)
+        return md, at
+
+    def test_a_captures_roads_are_the_servers_to_the_bit(self):
+        # (Prague's 14/8850/5552: three walking ways over level crossings, which are streets; Bologna's: a motorway's slip roads)
+        for name in ("interchange_prague_924", "interchange_bologna_929"):
+            data = stored(interchanges.FIXTURES / f"{name}.npz")
+            got = interchanges._as_read(data, name)
+            moved = split = 0
+            with tempfile.TemporaryDirectory() as folder:
+                md, at = self.server(data, folder)
+                for key, i in at.items():
+                    k = mapcells.CellKey(*(int(v) for v in key.split("/")))
+                    (f, _prov, _n), _hit, _s = md._decoded_layer(k, "roads", "demand", geodesy.EnuFrame(*k.center()), remember=False)
+                    f.en = None
+                    want, p = f.to_arrays(f"cell{i}."), f"cell{i}."
+                    self.assertEqual({k for k in got if k.startswith(p)}, set(want))
+                    for k, v in want.items():
+                        with self.subTest(name=name, column=k):
+                            self.assertEqual(v.dtype, got[k].dtype)
+                            if v.dtype == object:
+                                self.assertEqual(repr(v.tolist()), repr(got[k].tolist()))
+                            else:
+                                self.assertEqual(v.tobytes(), got[k].tobytes())
+                    moved += want[p + "lonlat"].tobytes() != data[p + "lonlat"].tobytes()
+                    split += len(want[p + "ids"]) > len(data[p + "ids"])
+            self.assertEqual(moved, len(at))
+            self.assertTrue(split, name)
+
+    def test_a_street_over_a_level_crossing_is_a_road(self):
+        data = stored(interchanges.FIXTURES / "interchange_prague_924.npz")
+        got = interchanges._as_read(data, "prague")
+        cls = {i: c for n in range(len(data["cells"])) for i, c in zip(got[f"cell{n}.ids"].tolist(), got[f"cell{n}.attr.class"].tolist())}
+        self.assertEqual([c for i, c in sorted(cls.items()) if i.startswith(("ec564ae3", "f6d7dd51", "f7e8a789"))],
+                         ["service", "service", "residential"])
+
+    def test_every_capture_says_how_it_has_its_roads(self):
+        self.assertEqual(len(CAPTURES), 39)
+        for path in CAPTURES:
+            with self.subTest(path.stem), np.load(path, allow_pickle=False) as a:
+                version = int(a["roadsmooth"])
+                sections = any(k.endswith(".attr.lane_section_profile") for k in a.files)
+                if version:     # (read already: the server's rounding must still be that one, or its lines are no longer the server's)
+                    self.assertEqual(version, roadsmooth.VERSION, "the server rounds bends another way now: capture this place again "
+                                     "from the current map release (tools/capture_interchange_fixture.py: as mapped), and measure its baseline again")
+                else:
+                    self.assertFalse(sections)
+                    for i in range(len(a["cells"])):
+                        self.assertEqual(f"cell{i}.ids" in a.files, f"cell{i}.rail_nodes" in a.files)
+                    self.assertTrue(str(a["rail_nodes_built"]))
+
+    def test_roads_read_already_are_left(self):
+        data = {"roadsmooth": np.array(5), "cells": np.array(["14/1/1"])}
+        self.assertIs(interchanges._as_read(data, "x"), data)
+
+    def test_a_capture_that_doesnt_say_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "drive_x"):
+            interchanges._as_read({"cells": np.array(["14/1/1"])}, "drive_x")
 
 
 class CutToHeightsTest(unittest.TestCase):
@@ -95,9 +188,10 @@ class CutToHeightsTest(unittest.TestCase):
     def test_a_lane_section_goes_on_from_its_road(self):
         prof = dict(offset=0.0, end_off=(1.0, 2.0), reach=[3.0, 4.0], ends=[0.5, 0.25], length=4000.0, phase=70.0, stations=[0.0, 2500.0, 4000.0],
                     line=[[0.0, 0.0], [2.5, 0.0], [4.0, 0.0]])
-        got = interchanges._profile_between(prof, 0.25, 1.0)
+        got = interchanges._profile_between(prof, 0.25, 1.0, 4000.0)
         self.assertEqual(got, dict(prof, end_off=(0.0, 2.0), reach=[0.0, 4.0], ends=[1.0, 0.25], length=3000.0, phase=1070.0,
                                    stations=[0.0, 1500.0, 3000.0], line=[[1.0, 0.0], [2.5, 0.0], [4.0, 0.0]]))
+        self.assertEqual(interchanges._profile_between({"phase": 70.0, "base": 2}, 0.25, 1.0, 4000.0), {"phase": 1070.0, "base": 2})
 
     def test_no_road_of_a_replay_is_past_its_heights(self):
         site = interchanges.load("castlegar_939", keep_m=600.0)         # (its railway runs 20 km down the valley)
