@@ -802,7 +802,7 @@ class LaneContext(unittest.TestCase):
         kept = list(md.__dict__.get("_lane_context") or {})
         md._dec_stamp = lambda layer, cell: "stamp"
         md._dec_dir = lambda key, layer: "dir"
-        with mock.patch.object(roadlayercache, "has", lambda d, dec: False), \
+        with mock.patch.object(roadlayercache, "has", lambda d, dec, stamp_of: False), \
                 mock.patch.object(roadlayercache, "pending", lambda d, dec: False), \
                 mock.patch.object(roadlayercache, "store_later", lambda *a: stored.append(a)):
             md._dec_store(self.KEY, "roads", "dec", SimpleNamespace(_lanes_built="lt1", _osm_built="osm1"), ctx, {})

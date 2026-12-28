@@ -261,7 +261,8 @@ class MirrorPruneFixTest(unittest.TestCase):
             mroot = Path(td) / "mapdata-mirror"
             dec = _real(mroot, "3.dec")
             with mock.patch.object(mapdata, "MIRROR_MB", 0.01):
-                self._entry(dec, 60000, 1000.0, name=roadlayercache.BLOB, okbody="key\n{}")
+                self._entry(dec, 60000, 1000.0, name=roadlayercache.BLOB,
+                            okbody='key\n{"meta": {"ctx": []}}')
 
                 def fn(t, do):
                     got = do()
@@ -272,7 +273,7 @@ class MirrorPruneFixTest(unittest.TestCase):
                     mapdata.prune_mirror(td)
                 self.assertTrue((dec / "ok").exists(), "ok is the last to go")
                 self.assertFalse((dec / roadlayercache.BLOB).exists())
-                self.assertFalse(roadlayercache.has(str(dec), "key"), "an ok without roads.zst is no layer")
+                self.assertFalse(roadlayercache.has(str(dec), "key", lambda c: None), "an ok without roads.zst is no layer")
                 self._entry(_real(mroot, "10"), 60000, 2000.0)
                 mapdata.prune_mirror(td)                    # counted, and the oldest: removed
                 self.assertFalse(dec.exists())
