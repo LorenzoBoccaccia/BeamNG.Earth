@@ -381,19 +381,33 @@ def _relations(net, i, above=-1):
     """Member i's joints and crossings with the members near it: [(j, "join"|"cross", s on i, s on j, q)], j ascending,
     of the members j > above only (a caller that keeps the pairs i < j asks for those: each pair's contact is its own).
     The pairs' geometry is the process's line network's (linenet: the lines near each other paired once, as they are
-    added), what each contact is _pair_from's on this net's members. A member of fewer than two points has none (no
-    segment: no line to meet; the pairs' own geometry cannot project onto it)."""
+    added), and those that share a map node however far apart the build lays their lines (_node_mates); what each contact is
+    _pair_from's on this net's members. A member of fewer than two points has none (no segment: no line to meet; the
+    pairs' own geometry cannot project onto it)."""
     if len(net.lines[i]) < 2:
         return []
     import linenet
     out = []
     geo = [g for g in linenet.geometry(net, i) if g[0] > above]
+    apart = _node_mates(net, i) - {g[0] for g in geo}
+    geo = sorted(geo + [(j, [], []) for j in apart if j > above], key=lambda g: g[0])
     # (the end crossings of all of i's pairs at once: one numpy pass, not one per end)
     near = iter(_end_crossings_many(net, [(j, se, i) if swap else (i, se, j)
                                           for j, _hits, ends in geo for swap, se, _so, _q in ends]))
     for j, hits, ends in geo:
         out.extend((j,) + r_ for r_ in _pair_from(net, i, j, hits, ends, [next(near) for _ in ends]))
     return out
+
+
+def _node_mates(net, i):
+    """{j}: the members of a line that hold a map node of member i's (Member.node_xy)."""
+    at = net.__dict__.get("_at_node")
+    if at is None:
+        at = net.__dict__["_at_node"] = {}
+        for k, m in enumerate(net.m):
+            for c, _x, _y in (m.node_xy or ()) if len(net.lines[k]) >= 2 else ():
+                at.setdefault(c, set()).add(k)
+    return {j for c, _x, _y in net.m[i].node_xy or () for j in at.get(c, ())} - {i}
 
 
 def _tangent(line, s, sq):
@@ -684,12 +698,29 @@ def _node_s(net, i, x, y):
     return memo[k]
 
 
+def _mouth(net, i, j, si0, sj0):
+    """(s on i, s on j) where the end of one of members i and j is laid beside the other, inside its carriageway (its half
+    width), at the map node both hold, at arc lengths si0 and sj0: that end, and its foot on the other's line. None: neither
+    end is. A slip road's mouth is moved out to the lane it leaves (lanesections): Bologna's 22d5a896 5.7 m, joined to
+    neither the trunk it leaves nor the one into the underpass, and the road into that had a 4.7 m step (#1049)."""
+    best = None
+    for e, o, se0, so0, flip in ((i, j, si0, sj0, False), (j, i, sj0, si0, True)):
+        se = 0.0 if se0 < net.L[e] / 2.0 else float(net.L[e])
+        if abs(se - se0) > JOIN_M:
+            continue
+        so, d = proj(net.lines[o], net.s[o], net.lines[e][0 if se == 0.0 else -1])
+        if d <= net.m[o].half and abs(float(so) - so0) <= NODE_M and (best is None or d < best[0]):
+            best = d, ((float(so), se) if flip else (se, float(so)))
+    return None if best is None else best[1]
+
+
 def _joins(net, i, j, ends):
     """[(s on i, s on j)]: where the map's node graph joins members i and j, at any levels:
     - at each map node both hold (Member.nodes), where their lines meet by it (_meet, within NODE_M of where each
       places it: Member.node_xy, placed from the map's connector fractions, metres apart on two short ways), unless
       both lines pass through the node, one a structure at a level and the other on the ground at another level: an
-      overpass crossing, not a junction (_structure_apart, #877);
+      overpass crossing, not a junction (_structure_apart, #877); or where the build has laid the end of one beside the
+      other, inside its carriageway (_mouth);
     - two parts of one way (its ground, deck and tunnel pieces, its lane sections) end to end: one road going on;
     - a member whose nodes are not known (no node_xy) where an end's point lies on the other's (_coincide).
     Nothing else: two lines lying near each other are not joined. A node of both whose lines do not meet by it is no
@@ -717,6 +748,10 @@ def _joins(net, i, j, ends):
                     continue
                 got = _meet(net, i, j, si0, sj0)
                 if got is None or got[2] > JOIN_M:
+                    mouth = _mouth(net, i, j, si0, sj0)
+                    if mouth is not None:
+                        out.append(mouth)
+                        continue
                     key = (repr(mi.key), repr(mj.key), c)
                     if key not in _NODES_APART and len(_NODES_APART) < 4096:
                         _NODES_APART.add(key)

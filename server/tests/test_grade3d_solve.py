@@ -1006,6 +1006,19 @@ def test_the_map_s_joins_are_posed_as_a_forest_one_height_per_joined_set():
     assert solve._forest(ab, [2, 3, 0]) == [2, 3]
 
 
+def test_a_join_a_surface_holds_is_not_held_level_too():
+    # (#1049: a mouth d m to the side is d x the road's cross slope over its line; the join's own row besides made that 0)
+    def on(pa, ia, pb, jb, t, height=True):
+        return (pa, ia, pb, jb, "on", 5.7, t, (1.0, 0.0), height, True)
+    joins = [(1, 0, 0, 3, "eq", 0.0), (2, 0, 0, 3, "eq", 0.0), (2, 0, 1, 0, "eq", 0.0)]
+    chains = [dict(t=np.zeros(5))] * 3
+    held = lambda cps: solve._joined(cps, solve._flat(chains, cps)[1])
+    assert held(joins) == [0, 1]
+    assert held(joins + [on(1, 0, 0, 3, 0.0), on(2, 0, 0, 2, 1.0)]) == []       # (both mouths on road 0, their feet its sample 3)
+    assert held(joins + [on(1, 0, 0, 3, 0.0)]) == [1]
+    assert held(joins + [on(1, 0, 0, 3, 0.0, height=False)]) == [0, 1]          # (its tangent alone)
+
+
 def test_a_contradiction_is_named_from_the_solver_s_own_certificate():
     # (#709: a block with no answer is named by the rows of HiGHS's infeasibility certificate, its dual ray, in the one
     # solve: Vienna's block (0, 6) with a 2 m clearance put between two samples the map joins, 62k rows, was named in
