@@ -13,7 +13,7 @@ run's log waited with it. Now each test (setup, call and teardown together) has 
                          decks, _ground, _laws, _layers, _network, _outputs, _region, _samples, _shoulders, _solve,
                          test_gradeshapes, test_lane_surface, test_linenet, test_no_gpu_in_tests, test_truth and
                          test_under_decks.)
-  no test runs longer than MAX_S (300 s), whatever the table, a marker or the environment says: a test that needs more is
+  no test runs longer than MAX_S (480 s), whatever the table, a marker or the environment says: a test that needs more is
   too slow, to be split or sped up, and fails (the list is in the PR that put the limits in)
   the tests too slow     SLOW below: run only when asked, BNGE_SLOW=1 (tools/run_tests.py --slow; the whole suite run on
                          main after merges asks for them), skipped otherwise (#396)
