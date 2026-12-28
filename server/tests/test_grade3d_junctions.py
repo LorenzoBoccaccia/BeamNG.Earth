@@ -629,12 +629,10 @@ def _bend(radius, step):
 def test_a_corner_is_where_the_lanes_fold_however_the_line_is_drawn_and_wherever_its_samples_are():
     # (Popoli's SR17: 3.3 m to a side on a curve of 13 m, tied as 15 corners off samples 4 m apart and lifted 7.7 m, #1029)
     kink = np.concatenate([_line(-100, 0, 0, 0)[:-1], _line(0, 0, 0, 100)])
-    # (Prague's Jizni spojka, where a slip road joins: its wider half's lanes are laid 1.7 m aside, the road goes straight on)
-    aside = np.concatenate([_line(-100, 0, 0, 0), _line(0.3, 1.7, 100, 1.7)])
     # (a curve the lanes fit round; one they don't, no vertex of which turns more than 5 degrees or more than 30; a corner)
     for name, line, edge in [("13 m, a point every %g m" % step, _bend(13.0, step), None) for step in (0.5, 1.0, 4.0)] \
             + [("10 m, a point every %g m" % step, _bend(10.0, step), None) for step in (1.0, 4.0)] \
-            + [("2 m, a point every %g m" % step, _bend(2.0, step), 2.0 - 4.0) for step in (0.17, 1.0)] + [("a corner", kink, -4.0), ("lanes that go on 1.7 m aside", aside, None)]:
+            + [("2 m, a point every %g m" % step, _bend(2.0, step), 2.0 - 4.0) for step in (0.17, 1.0)] + [("a corner", kink, -4.0)]:
         linenet.reset()
         net, _sm, pr, _js = _posed([_m("bend", line, cls="residential")])
         p = _path(net, "bend")
@@ -643,6 +641,14 @@ def test_a_corner_is_where_the_lanes_fold_however_the_line_is_drawn_and_wherever
         for a, b, d in got:                 # (the inside edge comes in along y = 4 and goes out along x = edge: they cross there)
             xy, s = samples.line(net.net, net.paths[p])
             assert d == 4.0 and abs(a - (100.0 + edge)) < 0.3 and abs(s[-1] - b - (100.0 + edge)) < 0.3, (name, got)
+
+
+def test_a_line_that_jogs_aside_folds_its_lanes_at_both_turns():
+    # (Prague's Jizni spojka as captured: 25 degrees aside and back in 4 m, and each edge folds over 3 m of the road, #1029)
+    linenet.reset()
+    net, _sm, pr, _js = _posed([_m("jog", np.concatenate([_line(-100, 0, 0, 0)[:-1], np.array([[0.0, 0.0]]), _line(3.6, 1.7, 100, 1.7)]), cls="residential")])
+    got = pr.chains[_path(net, "jog")]["corners"]
+    assert sorted(d for _a, _b, d in got) == [-4.0, 4.0] and all(b - a > 2.0 * surfaces.FOLD_M and 90.0 < a < b < 114.0 for a, b, _d in got), got
 
 
 def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():

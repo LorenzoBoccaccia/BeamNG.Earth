@@ -106,10 +106,6 @@ def corners(xy, arc, s, lane, ground):
         if not len(run):
             continue
         d = float(np.sign(turned[run[0]]) * half[run].max())
-        # (a line that has turned back within its lanes' half width goes on aside, as where a lane begins: no corner)
-        net = float(np.diff(np.interp([at[run[0]] - abs(d), at[run[-1]] + abs(d)], where, way))[0] * np.sign(d))
-        if abs(d) * np.tan(np.clip(net, 0.0, 3.0) / 2.0) <= FOLD_M:
-            continue
         a, b = max(at[run[0]] - 3.0 * abs(d), s[0]), min(at[run[-1]] + 3.0 * abs(d), s[-1])
         q = np.linspace(a, b, int(np.ceil((b - a) / FOLD_STEP_M)) + 1)
         h = np.interp(q, where, way)
