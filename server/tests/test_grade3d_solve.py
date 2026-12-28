@@ -1006,6 +1006,22 @@ def test_the_map_s_joins_are_posed_as_a_forest_one_height_per_joined_set():
     assert solve._forest(ab, [2, 3, 0]) == [2, 3]
 
 
+def test_a_road_leans_into_its_bends_the_same_however_many_pieces_it_is_drawn_in():
+    # (#1057, the A61's motorway: 1 % at one member's end, 0 at the next one's start 0.6 m on, 4 cm at the slip road beside it)
+    a = np.arange(26) * 4.0 / 300.0
+    arc = 300.0 * np.c_[np.sin(a), 1.0 - np.cos(a)]
+    xy = np.vstack([arc, arc[-1] + 4.0 * np.arange(1, 40)[:, None] * [np.cos(a[-1]), np.sin(a[-1])]])
+
+    def lean(*lines):
+        linenet.reset()
+        _net, _sm, _lw, pr = _pose([_m(k, ln, cls="motorway") for k, ln in zip("ab", lines)])
+        (c,) = pr.chains
+        return np.interp(np.arange(0.0, 250.0, 4.0), c["s"], c["bank0"])
+    one = lean(xy)
+    assert np.abs(one).max() > 0.05
+    assert np.abs(lean(xy[:26], xy[25:]) - one).max() < 1e-3
+
+
 def test_a_contradiction_is_named_from_the_solver_s_own_certificate():
     # (#709: a block with no answer is named by the rows of HiGHS's infeasibility certificate, its dual ray, in the one
     # solve: Vienna's block (0, 6) with a 2 m clearance put between two samples the map joins, 62k rows, was named in
