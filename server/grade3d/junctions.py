@@ -443,14 +443,15 @@ class Junctions:
         self._lone(lone)
         return self.z
 
-    def _line(self, p, k):
-        """(height, grade) of the line a connector of path p aims along at its sample k: its road's alone (_roads), and where a
+    def _line(self, p, k, own):
+        """(height, grade) of the line a connector of path p, from its junction's sample own to k, aims along at k: its road's alone (_roads), and where a
         height costs no earthwork the line it is measured from (_aim). Nothing but its smoothness holds a road alone there:
-        Marseille's trunk between two tunnels went 6.8 m over its ground, and a join aiming at it 3.8 m (#1060)."""
+        Marseille's trunk between two tunnels went 6.8 m over its ground, and a join aiming at it 3.8 m (#1060). The grade is the
+        connector's side's: past k the next junction starts at a height of its own (problem.starts), a step in that line."""
         s, z = self.sm.s[self.sm.of(p)], self.own.get(p)
         if z is None or self.pr.chains[p]["w"][k] <= 0:
             z = self._aim(p)
-        a, b = max(0, k - 1), min(len(s) - 1, k + 1)
+        a, b = (k, k + 1) if k < own else (k - 1, k)
         return float(z[k]), float((z[b] - z[a]) / (s[b] - s[a]))
 
     def _part(self, p, i0, i1, piece, more=(), **kw):
@@ -480,7 +481,7 @@ class Junctions:
                     if self.link[self.off[p] + i] >= 0:
                         out.setdefault(int(self.off[p]) + i, {})[n] = len(chains), i - i0
                 L, x, y = (float(s[k] - s[i0]) for k in (i1, u, v))
-                aim = [(at, *self._line(p, k), float(abs(s[own] - s[k]))) for ln, at, k, own in
+                aim = [(at, *self._line(p, k, own), float(abs(s[own] - s[k]))) for ln, at, k, own in
                        ((a, 0.0, i0, u), (b, L, i1, v)) if ln]
                 # (each connector two pieces of its curve of its own)
                 more = ([0.5 * x, x] if x >= 2.0 * KNOT_M else []) + ([y, 0.5 * (y + L)] if L - y >= 2.0 * KNOT_M else [])
