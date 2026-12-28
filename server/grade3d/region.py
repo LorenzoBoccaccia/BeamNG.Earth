@@ -213,18 +213,23 @@ def _spread(tiles, n, cells):
     return set(((x << z) + y)[np.isfinite(near)].tolist())
 
 
-def _members(planner, tiles):
-    """The members over the tiles (_tiles'): each key's longest line in their map cells, a road's lane sections in place of
-    its unsplit copy (gradeshapes.one_road). A road with a part over them is there whole: its sections are one line in the
-    network (one_way), as wide and as fast as the longest of them, which is another with only some of them read (#999). What of it
-    is not over them is left out there (network.build's box)."""
+def _of_cells(planner, tiles):
+    """The members of the map cells the tiles (_tiles') are in: each key's longest line there, a road's lane sections in place
+    of its unsplit copy (gradeshapes.one_road)."""
     byk = {}
     for c in sorted({_cell_of(x) for x in tiles}):
         for m in planner._shape_members(c):
             old = byk.get(m.key)
             if old is None or len(m.line) > len(old.line):
                 byk[m.key] = m
-    ms = _gsh.one_road([byk[k] for k in sorted(byk, key=str)])
+    return _gsh.one_road([byk[k] for k in sorted(byk, key=str)])
+
+
+def _members(planner, tiles):
+    """The members over the tiles (_tiles'), of their map cells' (_of_cells). A road with a part over them is there whole:
+    its sections are one line in the network (one_way), as wide and as fast as the longest of them, which is another with only some of them read (#999). What of it
+    is not over them is left out there (network.build's box)."""
+    ms = _of_cells(planner, tiles)
     if not ms:
         return ms
     pts = [_along(m.line, REACH_M / 4) for m in ms]
@@ -326,7 +331,8 @@ def _held(planner, pts):
     if not len(pts):
         return
     tree = cKDTree(pts)
-    for m in network.solved(_members(planner, set(_tiles(planner, pts).tolist()))):
+    lo, hi = pts.min(0) - NEAR_M, pts.max(0) + NEAR_M
+    for m in network.solved([m for m in _of_cells(planner, set(_tiles(planner, pts).tolist())) if touches(m.line, lo, hi)]):
         q = _along(m.line, NEAR_M)
         near = np.isfinite(tree.query(q, distance_upper_bound=NEAR_M)[0])
         if near.any():
