@@ -54,6 +54,8 @@ import time
 
 import numpy as np
 import scipy.sparse as sp
+from scipy.sparse import csgraph
+from scipy.sparse.linalg import spsolve
 
 from . import curves as _curves
 
@@ -71,6 +73,7 @@ LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess co
 LIFT_FIRST = 10.0           # ... and a m a line on the ground stands over its ground above a tunnel, or a tunnel over its most
                             # under the ground (_lifts): dearer than the tunnel's
                             # two entrances going down for it, cheaper than their approaches past a law
+JOINT_M = 1.0e-3            # m between two samples at one joint, along the roads (_bridged)
 LIFT_HOLD_M = 0.01          # m: their least total lift (the first solve's) is held to within this after it
 DRIVE_FIRST = 10.0          # ... and a g m of a major road's drive law's, this many times that (LAW_RISE times more past LAW_KNEE_G):
                             # there a road gives up to 10 g m of grade or curve to save 1 g m of drive, no more. At 100
@@ -531,24 +534,59 @@ def _tubes(c):
     return [(a, b, max(t[max(a - 1, 0)], t[min(b, len(t) - 1)])) for a, b in zip(edge[::2].tolist(), edge[1::2].tolist())]
 
 
+def _bridged(chains, couplings, ab, off, tau, at):
+    """(N,) the ground of every line on the ground, tau, but where a tunnel is under it (flat samples at): there, and along
+    the roads joined to it as far past them as the ground over a tunnel is read (ground.BESIDE_M), the straight line
+    between the ground at either side. The roads and tracks are followed through their joints: a roundabout or a slip road
+    over a cutting is several short pieces, of which one may end in it. Pieces that nowhere come out of it keep tau."""
+    from . import ground as _ground
+    N = len(tau)
+    on = np.concatenate([np.asarray(c["ground"], bool) for c in chains])
+    i = np.concatenate([np.arange(a, b - 1) for a, b in zip(off[:-1], off[1:])]).astype(np.int64)
+    ds = np.concatenate([np.diff(np.asarray(c["s"], np.float64)) for c in chains])
+    joint = np.array([ab[k] for k, c in enumerate(couplings) if c[4] == "eq"], np.int64).reshape(-1, 2)
+    a, b = np.r_[i, joint[:, 0]], np.r_[i + 1, joint[:, 1]]
+    d = np.maximum(np.r_[ds, np.zeros(len(joint))], JOINT_M)
+    keep = on[a] & on[b] & (a != b)
+    a, b, d = a[keep], b[keep], d[keep]
+    ends, first = np.unique(np.sort(np.c_[a, b], axis=1), axis=0, return_index=True)
+    (a, b), d = ends.T, d[first]
+    graph = sp.csr_matrix((d, (a, b)), (N, N))
+    near = csgraph.dijkstra(graph, directed=False, indices=np.unique(at), min_only=True, limit=_ground.BESIDE_M[-1])
+    hole = np.isfinite(near)
+    flow = sp.csr_matrix((1.0 / d, (a, b)), (N, N))
+    flow = flow + flow.T
+    _n, comp = csgraph.connected_components(flow[hole][:, hole], directed=False)
+    rim = np.asarray(flow[hole][:, ~hole].sum(axis=1)).ravel() > 0
+    k = np.flatnonzero(hole)[np.isin(comp, comp[rim])]
+    out = np.asarray(tau, np.float64).copy()
+    if len(k):
+        rest = np.setdiff1d(np.arange(N), k)
+        rows = sp.diags(np.asarray(flow[k].sum(axis=1)).ravel()) - flow[k][:, k]
+        out[k] = spsolve(rows.tocsc(), flow[k][:, rest] @ out[rest])
+    return out
+
+
 def _lifts(chains, couplings, ab, at_tau, off):
     """[(flat samples (k,), the most height of each (k,))], one group a price in the first solve, where a tunnel has no room at
     its entrances' height:
-    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,)), or as
-      high as the tunnel at its own most needs them (the heightmap may read the tunnel's cutting under the line too);
+    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,));
+      across a cutting the heightmap reads under the line too (_bridged), no higher than the tunnel at its own most needs;
     - under the ground over it (the chain's "most", laws.under_ground): the tunnel's own stretch, at most that.
     So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left."""
     tubes = [_tubes(c) for c in chains]
     over = {}
-    for k, c in enumerate(couplings):
-        j = c[3] % len(chains[c[2]]["t"])
-        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])] and chains[c[2]]["tube"][j]:
-            top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
-            most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
-            z = max(at_tau[u] + _curves.FIT_TOL_M, most + float(c[5]) if np.isfinite(most) else -np.inf)
-            if z - float(c[5]) < top:
-                lines = over.setdefault((c[0], c[2]), {})
-                lines[u] = max(z, lines.get(u, -np.inf))
+    asks = [(k, c, c[3] % len(chains[c[2]]["t"])) for k, c in enumerate(couplings)
+            if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])]]
+    asks = [(k, c, j) for k, c, j in asks if chains[c[2]]["tube"][j]]
+    own = _bridged(chains, couplings, ab, off, at_tau, ab[[k for k, _c, _j in asks], 0]) if asks else at_tau
+    for k, c, j in asks:
+        top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
+        most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
+        z = max(at_tau[u], min(own[u], most + float(c[5]))) + _curves.FIT_TOL_M
+        if z - float(c[5]) < top:
+            lines = over.setdefault((c[0], c[2]), {})
+            lines[u] = max(z, lines.get(u, -np.inf))
     out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(over.items())]
     for p, c in enumerate(chains):
         most = np.asarray(c["most"], np.float64)
