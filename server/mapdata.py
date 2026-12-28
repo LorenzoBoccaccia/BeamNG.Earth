@@ -622,6 +622,14 @@ def _fresh(arrays, since):
     return out
 
 
+def roads_as_read(f, frame, sections):
+    """A cell's roads as they are built, of its roads as mapped (f, their tags joined, localized in frame): a street mapped
+    as a footway over a level crossing is a road (levelways.py), a merged highway's lane sections are pieces of their own
+    (sections(f): lanesections.split with the cells round it, from PR #880), then bends are arcs, not corners
+    (roadsmooth.py). f may be changed in place. Not to be done twice: rounded bends round again."""
+    return roadsmooth.smooth(sections(levelways.promote(f, frame)), frame)
+
+
 class MapData:
     """See the module docstring. fetcher: the server's netfetch.Fetcher (None: one of its own);
     release: the Overture release (default: overture.effective(), the process's own)."""
@@ -972,6 +980,10 @@ class MapData:
         # (written on roadlayercache's writer thread: the tiles waiting for this decode get it before the pack and the
         # files are written, 2026-11-21)
         roadlayercache.store_later(d, dec, f, sorted(set(stamps)), self._mirror_note)
+
+    def _as_read(self, key, kind, frame, f, ctx, stand_in):
+        """Cell key's roads f as they are built (roads_as_read); ctx, stand_in: _lane_sections'."""
+        return roads_as_read(f, frame, lambda g: self._lane_sections(key, "roads", kind, frame, g, ctx, stand_in))
 
     def _lane_sections(self, key, layer, kind, frame, f, ctx=None, stand_in=None):
         """The roads layer with its merged highways' lane sections split out (lanesections.split, from PR #880 by
@@ -2193,13 +2205,9 @@ class MapData:
                     self._rails(key, layer, f, **({"built": vers["rail_tags"]} if "rail_tags" in vers else {}))
                     self._lanes(key, layer, f, **({"built": vers["lane_tags"]} if "lane_tags" in vers else {}))
                 if made and layer == "roads":
-                    f = levelways.promote(f, frame)         # (a street mapped as a footway over a level crossing: a road)
-                    # (a merged highway's own lane sections as their own pieces, before the bends are rounded:
-                    # lanesections.py, from PR #880)
                     ctx, bad = [], []
-                    f = self._lane_sections(key, layer, kind, frame, f, ctx, bad)
+                    f = self._as_read(key, kind, frame, f, ctx, bad)
                     osm_ok = osm_ok and not bad
-                    f = roadsmooth.smooth(f, frame)         # (bends as arcs, not corners: roadsmooth.py)
                     f.__dict__["_bnge_ctx"] = tuple(ctx)    # (tq557 D3 S4: the lane-section context read, for the archive)
                     if v0 is not None and _joins(self.versions()) != _joins(v0):
                         revisit.fault(here=True)    # (another join build in use since its reader's: not stored)

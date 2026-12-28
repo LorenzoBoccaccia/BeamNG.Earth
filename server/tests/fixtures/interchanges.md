@@ -21,6 +21,15 @@ zoom 16 in the point's ENU frame: every 2 m within 500 m, every 16 m within 3200
 centimetres, each row stored as steps). These are inputs, before any road grading; the grading,
 the carriageway solver and the bridge profiles run afresh on them (`server/tests/interchanges.py`).
 
+Each says how it has its roads (`roadsmooth`, #1030). 0: as mapped, their OpenStreetMap tags joined, with the level
+crossing nodes there (`cell<i>.rail_nodes`); the replay reads them as the server does (`mapdata.roads_as_read`: streets
+over level crossings, lane sections, rounded bends). Any other number: they were captured after those steps, with that
+`roadsmooth.VERSION`, and are replayed as they are. The tool captures them as mapped; the 12 captured between 2026-11-13
+and 2026-12-03 are version 5, as their map releases or tags can no longer be had. A capture that
+doesn't say is refused. When `roadsmooth.VERSION` changes, those 12 must be captured again from the release of that day,
+and their baseline measured again. The nodes of the captures made before 2026-12-28 are later than the rest of them:
+OpenStreetMap's rail tags of 2026-12-27 (`rail_nodes_built`).
+
 They also hold the `water` layer (prefix `water<i>.`, the cells in `water_cells`) of those cells and the
 eight round each, at the capture's own release: the sea as the server reads it (`seacarve.SeaCarver`,
 whose raster of a cell reads its neighbours' water too). The replays read the sea from it as the game

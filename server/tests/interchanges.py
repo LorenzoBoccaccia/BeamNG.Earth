@@ -16,6 +16,7 @@ measure() reports, for the decks within RADIUS_M of the place:
 These are measurements, not expectations: test_interchanges.py checks what holds today and that the replay runs.
 """
 import ast
+import functools
 import json
 import os
 import sys
@@ -178,8 +179,11 @@ def _between(row, a, b):
     return min(max((lo - a) / (b - a), 0.0), 1.0), min(max((hi - a) / (b - a), 0.0), 1.0)
 
 
-def _profile_between(prof, a, b):
-    """A lane section's profile (lanesections.PROFILE) of its stretch a..b."""
+def _profile_between(prof, a, b, length):
+    """A lane section's profile (lanesections.PROFILE) of its stretch a..b, the section length m long. A section whose edges
+    don't move has no line in it: only where along its road it begins (phase, m) and the lanes its road keeps."""
+    if "line" not in prof:
+        return dict(prof, phase=prof["phase"] + a * length)
     at, line = np.asarray(prof["stations"], np.float64), np.asarray(prof["line"], np.float64)
     lo, hi = a * prof["length"], b * prof["length"]
     s = np.r_[lo, at[(at > lo) & (at < hi)], hi]
@@ -201,6 +205,7 @@ def _cut_to_heights(data, prefix, frame, half):
     e, n, _ = frame.geodetic_to_enu(lonlat[:, 1], lonlat[:, 0], 0.0)
     xy = np.c_[e, n]
     past = np.abs(xy).max(axis=1) > half
+    lengths = {}            # (a cut road's own, m)
     of, at, ids, geoms = [], [], [], []         # (each new feature's: the one it is of, its fractions of it, its id, its geometry)
     for i, fid in enumerate(data[prefix + "ids"].tolist()):
         parts = [[slice(coord_off[r], coord_off[r + 1]) for r in range(ring_off[p], ring_off[p + 1])]
@@ -211,6 +216,7 @@ def _cut_to_heights(data, prefix, frame, half):
         got = []
         for c in (c for rings in parts for c in rings):
             ring = lonlat[c]
+            lengths[i] = float(dnp.hypot(*np.diff(xy[c], axis=0).T).sum())
             # (the metric a road's fractions are read in: roads.sub_polyline)
             m = ring * [dnp.cos(np.radians(ring[:, 1].mean())), 1.0]
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(m, axis=0).T))]
@@ -235,7 +241,7 @@ def _cut_to_heights(data, prefix, frame, half):
             for j, (a, b) in enumerate(at):
                 if (a, b) != (0.0, 1.0) and k.endswith(STRUCTURED) and out[k][j]:
                     if k.endswith("profile"):
-                        out[k][j] = _profile_between(out[k][j], a, b)
+                        out[k][j] = _profile_between(out[k][j], a, b, lengths[of[j]])
                     else:
                         out[k][j] = [(*g, *p[2:]) for p in out[k][j] for g in [_between(p, a, b)] if g is not None]
         elif rest.startswith("rule.") and rest.endswith(".feature"):
@@ -252,14 +258,51 @@ def _cut_to_heights(data, prefix, frame, half):
     return out
 
 
+def _rail_nodes(data, i):
+    """Cell i's level crossing nodes as railtags.RailTags.join leaves them on a layer: [(lon, lat, tags)]."""
+    return [tuple(json.loads(str(v))) for v in data[f"cell{i}.rail_nodes"]]
+
+
+def _as_read(data, name):
+    """data with its cells' roads as the server builds them. The capture says how it has them: "roadsmooth" 0, as mapped, and
+    they are read here by the server's own step (mapdata.roads_as_read); else read already, their bends rounded by that
+    roadsmooth.VERSION, and left as they are (a second rounding moves them by up to 0.9 m, #1030)."""
+    if "roadsmooth" not in data:
+        raise ValueError(f"{name}: the capture doesn't say whether its roads are as mapped or rounded already (roadsmooth)")
+    if int(data["roadsmooth"]):
+        return data
+    import lanesections
+    at = {str(key): i for i, key in enumerate(data["cells"]) if f"cell{i}.ids" in data}
+
+    @functools.lru_cache(maxsize=None)
+    def mapped(key):        # (a cell round it, as mapped: mapdata.MapData._lane_sections' other)
+        return mapgeom.Features.from_arrays("roads", data, f"cell{at[key]}.") if key in at else None
+    out = {k: v for k, v in data.items() if not (k.startswith("cell") and "." in k)}
+    for key, i in at.items():
+        k = mapcells.CellKey(*(int(v) for v in key.split("/")))
+        frame = geodesy.EnuFrame(*k.center())
+        f = mapgeom.Features.from_arrays("roads", data, f"cell{i}.").localize(frame)
+        f.__dict__["_rail_nodes"] = _rail_nodes(data, i)
+
+        def sections(g):
+            def context(lat, lon):
+                owner = mapcells.cell_of(lat, lon)
+                return g if owner == k else mapped(str(owner))
+            return lanesections.split(g, frame, context) if lanesections.ON else g
+        f = mapdata.roads_as_read(f, frame, sections)
+        f.en = None         # (made again in load, of the lines as cut)
+        out.update(f.to_arrays(f"cell{i}."))
+    return out
+
+
 def load(name, prefix="interchange", keep_m=None):
     """SimpleNamespace(frame, cells {key str: Features}, water {key str: Features}, sample(lat, lon) -> raw z, origin
     (lat, lon), md: the map data as the server's MapData.cell hands it on, its roads and water layers, built(key): the
     roads cell as md hands it) of
-    fixtures/PREFIX_NAME.npz, its roads as far as its heights go (_cut_to_heights); keep_m: only the roads within this of the
+    fixtures/PREFIX_NAME.npz, its roads as the server builds them (_as_read), as far as its heights go (_cut_to_heights); keep_m: only the roads within this of the
     place (_keep_near)."""
     with np.load(FIXTURES / f"{prefix}_{name}.npz", allow_pickle=False) as a:
-        data = {k: _structured(k, a[k]) for k in a.files}
+        data = _as_read({k: _structured(k, a[k]) for k in a.files}, f"{prefix}_{name}")
     lat, lon = (float(v) for v in data["origin"])
     frame = geodesy.EnuFrame(lat, lon)
     cells = {}
