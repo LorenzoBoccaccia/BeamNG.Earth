@@ -70,6 +70,20 @@ def test_a_track_is_not_chained_to_a_road_it_meets():
     assert sorted(_paths(net)) == [["r"], ["s"], ["t"]]
 
 
+def test_a_road_that_ends_where_it_begins_meets_itself_there_once():
+    turn = np.radians(np.linspace(0.0, 360.0, 25))
+    ring = 40.0 * np.stack([np.cos(turn), np.sin(turn)], axis=1)
+    for cuts in ((), (10,), (7, 15), (6, 12, 18)):
+        linenet.reset()
+        at = (0, *cuts, 24)
+        net = network.build([_m("r%d" % k, ring[a:b + 1]) for k, (a, b) in enumerate(zip(at, at[1:]))])
+        (path,), ((i, si, j, sj),) = net.paths, net.joins
+        assert sorted(net.path_s(k, s)[1] for k, s in ((i, si), (j, sj))) == [0.0, path.length], cuts
+    linenet.reset()                 # (one whose ends are 10 m apart, and one too short to have two ends)
+    assert network.build([_m("open", ring[:-1]), _m("stub", 0.01 * ring + 200.0)]).joins == []
+
+
+
 def test_a_ring_is_one_path():
     ms = [_m("n", _line(0, 0, 100, 0)), _m("e", _line(100, 0, 100, 100)), _m("s", _line(100, 100, 0, 100)),
           _m("w", _line(0, 100, 0, 0))]
