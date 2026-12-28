@@ -3,7 +3,7 @@
     cell_profiles(planner, home) -> {fid: [(xy, z, mode, narrow[, deck, on])]}  a cell's heights (outputs' form), and what
                                                                     its sides are narrowed by (shoulders)
     solved(planner, cells) -> [Part]                            what has been solved, the cells' roads in it
-    solved_at(planner, pts) -> [Part]                           what has been solved, the roads at the points in it
+    decks_of(planner, fid, homes), decks_at(planner, fid, pts)  a road's decks: in map cells, where the map has it cross tunnels
 
 A cell's roads are solved with every junction they are in or run between (junctions), each junction whole and once a run. The
 tiles of the map read are the cell's and then those these junctions and the roads between them run into, until they are
@@ -16,7 +16,6 @@ each point's height read off the solved piece of the same feature and mode runni
 Each piece then has what each side's band is narrowed by (narrow (k, 2): left, right of its own direction), the band less
 what fits there at those heights (shoulders.narrowing, #161)."""
 from dataclasses import dataclass, field
-import hashlib
 import itertools
 import logging
 import threading
@@ -405,12 +404,6 @@ def solved(planner, cells):
     return got or []
 
 
-def solved_at(planner, pts):
-    """The planner's Parts, the roads within NEAR_M of the points pts (n, 2) in them; NotSolved as solved."""
-    pts = np.asarray(pts, np.float64).reshape(-1, 2)
-    return _ask(planner, "at " + hashlib.blake2b(np.round(pts, 1).tobytes(), digest_size=16).hexdigest(), lambda: pts)
-
-
 def _ask(planner, key, points):
     """The planner's Parts with what is asked (key; points() its points) in them. Solved here if it is not yet, by one
     thread of one process of the run at a time (plancache.part_claim; without a shared cache, of this process), the others
@@ -560,14 +553,19 @@ def _tangents(xy):
 
 
 def decks_at(planner, fid, pts):
-    """[(xy_a, xy_b)] of road fid's decks (decks.find) at the points pts (n, 2: where the map has it cross a tunnel), solved
-    there if they are not yet; none where the solve has not both (_over_tubes)."""
+    """decks_of road fid in the map cells of the points pts (n, 2: where the map has it cross a tunnel), of those where the
+    solve has both (_over_tubes). Whole cells, which the build solves anyway: the roads at each road's points solved alone
+    posed the same neighbourhood again and again, and gave the cell heights that depended on which road asked first (#721)."""
     import roads as _roads
     with _roads.map_only():         # (the solve's own roads: _claimed)
         pts = _over_tubes(planner, fid, np.asarray(pts, np.float64).reshape(-1, 2))
-    if not len(pts):
-        return []
-    return [(a, b) for part in solved_at(planner, pts) for f, a, b in part.decks if f == fid]
+        homes = sorted({_cell_of(x) for x in _tiles(planner, pts).tolist()}) if len(pts) else []
+    return decks_of(planner, fid, homes)
+
+
+def decks_of(planner, fid, homes):
+    """[(xy_a, xy_b)] of road fid's decks (decks.find) as solved in the map cells homes."""
+    return [(a, b) for part in solved(planner, homes) for f, a, b in part.decks if f == fid]
 
 
 def heights(parts, fid, mode, xy, tan=None):

@@ -136,7 +136,7 @@ def test_a_cells_decks_are_the_solves_deck_pieces_of_its_roads_with_their_slab()
 def test_a_deck_the_solve_makes_of_a_road_over_a_tube_is_one_of_them():
     # (#339: the Peripherique's trunk at Porte Maillot, a road on the ground the solve makes a deck of over the tube
     # under it, its "set" piece's points on that deck (cell_profiles' sixth value): the ground stood 0.6 m over it.
-    # From the deck's own ends (the blocks' decks, region.decks_at), as the build draws it, not the piece's first and
+    # From the deck's own ends (the cell's decks, region.decks_of), as the build draws it, not the piece's first and
     # last points on it: those lie up to a step inside, and Porte Maillot's lid deck 3f87a954 began 3.8 m after the
     # road it comes off ended, that road's ground over it there, #439)
     from unittest import mock
@@ -149,7 +149,7 @@ def test_a_deck_the_solve_makes_of_a_road_over_a_tube_is_one_of_them():
               "u": [(xy + [0.0, 30.0], z, "set", np.zeros((31, 2)))]}        # (on the ground all along: no deck)
     members = [_member("t", "ground", 4.15), _member("u", "ground", 4.15)]
     ends = [(np.array([19.0, 0.0]), np.array([41.0, 0.0]))]
-    with mock.patch.object(g3region, "decks_at", lambda pl, fid, pts: ends if fid == "t" else []):
+    with mock.patch.object(g3region, "decks_of", lambda pl, fid, homes: ends if fid == "t" else []):
         got = _Planner(members, region)._deck_unders("cell")
     assert len(got) == 1
     line, half = got[0]

@@ -58,6 +58,12 @@ def _city(lo, hi):
     return ms
 
 
+def _cell(x, y):
+    """The map cell of the point x, y of a _Planner's frame."""
+    la, lo, _ = _Planner([]).frame.enu_to_geodetic(np.array([x]), np.array([y]), 0.0)
+    return mapcells.cell_of(float(la[0]), float(lo[0]))
+
+
 def setup_function(_f):
     linenet.reset()
 
@@ -110,26 +116,56 @@ def test_a_cell_is_solved_once(monkeypatch):
     a, = region.solved(pl, [home])
     b, = region.solved(pl, [home])
     assert b is a and a.prof and solves == [str(home)]
-    # (a place on its roads is in it: nothing solved for it)
-    assert region.solved_at(pl, [[0.0, 0.0]])[0] is a and solves == [str(home)]
+    # (a cell with no road but those: nothing solved for it)
+    east = mapcells.CellKey(home.z, home.x + 1, home.y)
+    assert region.solved(pl, [home, east])[0] is a and solves == [str(home)]
 
 
-def test_a_deck_is_asked_only_where_the_solve_has_the_road_and_the_tunnel(monkeypatch):
-    # (#721: a street over a road's tunnel is asked of the solve; over a tunnel the solve has nothing of, on foot over one, or
-    # where another street is over it, not)
+def test_a_deck_is_asked_of_its_whole_cells_and_only_where_the_solve_has_the_road_and_the_tunnel(monkeypatch):
+    # (#721: a street over a road's tunnel is asked of the solve, by the map cells it crosses it in; over a tunnel the solve has
+    # nothing of, on foot over one, or where another street is over it, not)
     asked = []
     deck = np.array([[-5.0, 0.0], [5.0, 0.0]])
-    monkeypatch.setattr(region, "solved_at", lambda pl, pts: asked.append(np.asarray(pts).tolist()) or [
-        SimpleNamespace(decks=[("street", deck[0], deck[1]), ("other", deck[1], deck[0])])])
+    monkeypatch.setattr(region, "solved", lambda pl, homes: homes and (asked.append(homes) or [
+        SimpleNamespace(decks=[("street", deck[0], deck[1]), ("other", deck[1], deck[0])])]))
     pl = _Planner([Member(("street", "ground", "0"), _line(-200, 0, 200, 0), "ground", "residential", None, 0.0, 3.0, None, None, lane=3.0),
                    Member(("path", "ground", "0"), _line(-200, 50, 200, 50), "ground", "footway", None, 0.0, 1.0, None, None, lane=1.0),
                    Member(("low", "tunnel", "0"), _line(0, -200, 0, 200), "tunnel", "primary", None, -1.0, 4.0, None, None, lane=4.0)])
+    home = mapcells.cell_of(45.0, 7.0)
     (a, b), = region.decks_at(pl, "street", [[0.0, 0.0], [120.0, 0.0]])
-    assert asked == [[[0.0, 0.0]]] and (a.tolist(), b.tolist()) == (deck[0].tolist(), deck[1].tolist())
+    assert asked == [[home]] and (a.tolist(), b.tolist()) == (deck[0].tolist(), deck[1].tolist())
     assert region.decks_at(pl, "street", [[120.0, 0.0]]) == []
     assert region.decks_at(pl, "path", [[0.0, 50.0]]) == []
     assert region.decks_at(pl, "unknown", [[0.0, 0.0]]) == []
     assert region.decks_at(pl, "street", np.zeros((0, 2))) == [] and len(asked) == 1
+    # (of a cell already asked for, a road's decks wherever they are along it, over a tube or on the way to one: decks.approaches)
+    (a, b), = region.decks_of(pl, "other", [home])
+    assert (a.tolist(), b.tolist()) == (deck[1].tolist(), deck[0].tolist())
+
+
+def test_the_roads_asked_for_their_decks_and_their_cell_are_one_solve(monkeypatch):
+    # (#721: each road over a tunnel was solved with the junctions at its points before its cell was, and the cell took those
+    # heights as given: Bologna's trunk tunnel 0.27 m apart by which road was asked first)
+    solves, solve_ = [], region._solve
+    monkeypatch.setattr(region, "_solve", lambda planner, key, *a: solves.append(key) or solve_(planner, key, *a))
+    low = Member(("low", "tunnel", "0"), _line(0, -300, 0, 300), "tunnel", "primary", None, -1.0, 4.0, None, None, lane=4.0)
+    ms = [low] + [Member((f, "ground", "0"), _line(-300, y, 300, y), "ground", "residential", None, 0.0, 3.0, None, None, lane=3.0)
+                  for f, y in (("a", -150.0), ("b", 150.0))]
+    home, got = mapcells.cell_of(45.0, 7.0), []
+    for order in ((("a", -150.0), ("b", 150.0)), (("b", 150.0), ("a", -150.0)), ()):
+        linenet.reset()
+        solves.clear()
+        pl = _Planner(ms)
+        for f, y in order:
+            region.decks_at(pl, f, [[0.0, y]])
+        part, = region.solved(pl, [home])
+        assert solves == [str(home)]
+        got.append(part.prof)
+    for prof in got[1:]:
+        assert prof.keys() == got[0].keys()
+        for k, v in prof.items():
+            for x, y in zip(v, got[0][k]):
+                np.testing.assert_array_equal(x, y)
 
 
 def test_the_junctions_are_made_once_for_each_map_read(monkeypatch):
@@ -175,23 +211,23 @@ def test_roads_with_no_answer_are_solved_once_too(monkeypatch, tmp_path):
     monkeypatch.setattr(region, "_solve", none)
     pl = _Planner(_city(-800, 800))
     pl.region = (12, -3)
-    la, lo, _ = pl.frame.enu_to_geodetic(np.array([0.0]), np.array([200.0]), 0.0)
+    home = mapcells.cell_of(45.0, 7.0)
     for _ in range(3):
         with pytest.raises(solve.NotSolved, match="cannot hold together") as e:
-            region.solved_at(pl, [[0.0, 200.0]])
-    assert calls == [[[0.0, 200.0]]]
+            region.solved(pl, [home])
+    assert len(calls) == 1
     # (it names the place, in one line: the server's log says where, #210)
-    assert "round %.5f, %.5f of region (12, -3)" % (la[0], lo[0]) in str(e.value) and "\n" not in str(e.value)
+    assert region.where(pl, np.array(calls[0])) in str(e.value) and "of region (12, -3)" in str(e.value) and "\n" not in str(e.value)
     # (and through the plan cache the run's processes share: another process reads it, solves nothing)
     pl.shared, pl.region = plancache.PlanCache(str(tmp_path), "t"), (5, 6)
     pl._grade3d_parts = region._Parts()
     with pytest.raises(solve.NotSolved):
-        region.solved_at(pl, [[0.0, 500.0]])
+        region.solved(pl, [home])
     other = _Planner(pl.members)
     other.shared, other.region = plancache.PlanCache(str(tmp_path), "t"), (5, 6)
     with pytest.raises(solve.NotSolved, match="cannot hold together"):
-        region.solved_at(other, [[0.0, 500.0]])
-    assert calls == [[[0.0, 200.0]], [[0.0, 500.0]]]
+        region.solved(other, [home])
+    assert len(calls) == 2
 
 
 class _Cell:
@@ -424,7 +460,7 @@ def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_wit
                  "secondary", None, 1.0, 4.0, None, None, lane=4.0),
           Member(("hi", "deck", "0"), _line(c + 10, c + 10, c + 10, c - 300, 10.0), "deck", "secondary", None, 3.0, 4.0,
                  None, None, lane=4.0)]
-    part, = region.solved_at(_Planner(ms), [[c, c]])
+    part, = region.solved(_Planner(ms), [_cell(c, c)])
 
     def z(fid, x, along):
         q = np.array([[x, c]]) + np.outer([-1.0, 0.0, 1.0], along)
@@ -436,7 +472,7 @@ def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_wit
     assert worst["law"] == "grade" and "lo" in worst["road"] and "hi" in worst["road"]
     # (the grade it has, not a token of it; at the turn between the two crossings)
     assert worst["g"] > 0.2 and np.hypot(*(np.array(worst["at"]) - c)) < 30.0
-    assert region.solved_at(_Planner(_city(-800, 800)), [[0.0, 0.0]])[0].diagnostics["past"] == []
+    assert region.solved(_Planner(_city(-800, 800)), [_cell(0.0, 0.0)])[0].diagnostics["past"] == []
 
 
 def test_a_part_read_back_from_the_shared_cache_has_the_ends_its_junctions_left(tmp_path):

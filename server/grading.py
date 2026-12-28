@@ -4188,7 +4188,7 @@ class _Planner:
                 elif it[2] == "set" and len(it) > 5 and road in ghalf:
                     on = np.asarray(it[5], bool)
                     if on.any():            # (each deck from its own ends, as the build draws it: region.deck_lines)
-                        for dxy, dz in _g3d_region.deck_lines(xy, z, _g3d_region.decks_at(self, fid, xy[on])):
+                        for dxy, dz in _g3d_region.deck_lines(xy, z, _g3d_region.decks_of(self, fid, [key])):
                             add(dxy, dz, ghalf[road])
         return out
 
