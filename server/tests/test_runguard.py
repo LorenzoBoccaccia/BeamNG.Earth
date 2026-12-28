@@ -1,5 +1,6 @@
 """runguard (#568): a test run's crash is a line of its output, never a dialog, and no process outlives its run; the
-runner runs a heavy_run module alone; a site pool is no bigger than the free memory holds (#564)."""
+runner runs a heavy_run module alone; a site pool is no bigger than the free memory
+holds (#564), a share of it left to other programs (#1066)."""
 import os
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools"))
+import heavylock  # noqa: E402
 import runguard  # noqa: E402
 
 WIN = os.name == "nt"
@@ -109,16 +111,25 @@ class GateTest(unittest.TestCase):
 
 
 class SiteJobsTest(unittest.TestCase):
-    def test_a_site_pool_is_no_bigger_than_the_free_memory_holds(self):
+    def test_a_site_pool_leaves_the_machine_room_for_other_programs(self):
         import drivability as dv
-        per = dv.SITE_COMMIT_GB
-        for free, most, want in ((100 * per, 8, 8), (3.5 * per, 8, 3), (0.2 * per, 8, 1), (100 * per, 2, 2)):
-            with mock.patch.object(dv.heavylock, "free_gb", return_value=free):
-                self.assertEqual(dv.site_jobs(most), want, (free, most))
+        per, total = dv.SITE_COMMIT_GB, 128.0
+        left = heavylock.RESERVE * total
+        for free, most, cpus, want in ((left + 100 * per, 8, 32, 8),    # (the caller's limit)
+                                       (left + 100 * per, 64, 32, 16),  # (half the CPUs)
+                                       (left + 3.5 * per, 8, 32, 3),    # (what is free less the reserve)
+                                       (left + 0.2 * per, 8, 32, 1), (left - 5.0, 8, 32, 1), (0.0, 8, 32, 1),
+                                       (left + 100 * per, 8, 1, 1)):
+            with mock.patch.object(heavylock, "free_gb", return_value=free), \
+                    mock.patch.object(heavylock, "total_gb", return_value=total), \
+                    mock.patch.object(heavylock.os, "cpu_count", return_value=cpus):
+                n = dv.site_jobs(most)
+            self.assertEqual(n, want, (free, most, cpus))
+            self.assertTrue(n == 1 or free - n * per >= left, "the reserve is left")
 
-    def test_the_free_memory_is_read(self):
-        import heavylock
+    def test_the_memory_is_read(self):
         self.assertGreater(heavylock.free_gb(), 0.0)
+        self.assertGreater(heavylock.total_gb(), 1.0)
 
     def test_a_worker_out_of_memory_is_named(self):
         import drivability as dv

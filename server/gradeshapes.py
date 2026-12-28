@@ -565,12 +565,17 @@ def _road_of(m):
     return way_of(m)[1]
 
 
+def road_name(fid):
+    """The map road a feature id is of: a lane section's ("<road>~lanes<a>-<b>", lanesections.py) is its road's."""
+    return str(fid).partition("~lanes")[0]
+
+
 def way_of(m):
     """(family, OSM way) of member m: a track's key ("rail", kind, way, ...), a road's (way[~lanes...], ...)."""
     k = m.key
     if isinstance(k, tuple) and len(k) > 2 and k[0] == "rail":
         return "rail", str(k[2])
-    return "road", str(k[0] if isinstance(k, tuple) else k).split("~lanes")[0]
+    return "road", road_name(k[0] if isinstance(k, tuple) else k)
 
 
 def one_road(members):

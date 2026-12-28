@@ -570,6 +570,7 @@ def open_ends(network, box=None):
     return {p: tuple(sorted(v)) for p, v in out.items()}
 
 
+BOX_STEP_M = 15.0           # m: a member is looked for over the area read this often along it
 SHORT_M = 20.0              # m: a path shorter than this is counted (census)
 ENDS = ("fork or merge", "T", "dead end", "block edge", "family change", "foot way's end")
 
@@ -765,8 +766,12 @@ def build(members, network=None, box=None, cell_of=None):
     """The Network of members (one_way's of them): their Net (on the line network: the process's, or network), every
     member's joins and crossings, the members chained into paths, and its paths' open ends (box: the area the members
     were read over, open_ends; no path goes on through an end outside it, chain). cell_of (points (k, 2) -> the id of each one's map cell): the members are cut where
-    they cross a cell's edge with nothing near (cut_at_edges)."""
+    they cross a cell's edge with nothing near (cut_at_edges). Of a road there with all its lane sections (region._members) only the
+    pieces over box are laid, as wide and as fast as the whole: what its others meet was not read. Casagranda's tunnel portals a
+    km past what was read were junctions, gone with more of the map, and the tunnel between had no height (#999)."""
     members = one_way(solved(members))
+    if box is not None:
+        members = [m for m in members if box(_dense(m.line, BOX_STEP_M)).any()]
     no_chain = set()
     if cell_of is not None:
         members, no_chain = cut_at_edges(members, cell_of)

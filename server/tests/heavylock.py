@@ -11,14 +11,19 @@ whole suite. Each starts a worker per core at ~1.5 GB apiece, and two agents' ru
                     worker processes) takes it before its first test, so the wait in the queue is no test's time
     held(what)      a context: the lock taken for its body (unless this process or its starter holds it), given back
                     after it if it was taken there (drivability's measure_all / measure_guarded: whoever calls them)
-    free_gb()       GB the machine can still commit: a run holding the lock sizes its workers by it (#564)
+    free_gb()       GB the machine can still commit (#564)
+    workers(most, gb)  the workers a run holding the lock starts, gb each: what is free less a share left to the
+                    machine's other programs, on half its CPUs at most (#1066)
     room(gb, what)  a worker about to build a site waits while the machine can't commit what the site still needs
                     (#572)
+
+A script or a trial that builds sites, an agent's own too, takes it like any other run (held) and builds them in
+drivability.site_pool, one at a time (#1066).
 
 A lock and not workers bounded by the memory free when each run starts: two runs starting together read the same free
 memory, and a run's workers reach their peak minutes after it started, so the later run's reading was the earlier's
 ramp, not its peak. Once a run holds the lock, no other heavy run's workers are coming: then it sizes its own by the
-memory free (free_gb), which other programs hold too (#564). The lock is the operating system's (msvcrt.locking on Windows, flock elsewhere) on one file in the
+memory free (workers), which other programs hold too (#564). The lock is the operating system's (msvcrt.locking on Windows, flock elsewhere) on one file in the
 temporary folder: released with the process however it ends (a kill, a crash), with no holder record to go stale. The
 holder's pid, run and start time are written beside it (.who) for the waiters' message. BNGE_HEAVY_LOCK_PATH: another
 file.
@@ -39,6 +44,10 @@ ENV = "BNGE_HEAVY_LOCK"         # set while held: a process started under the ho
 MARK = "heavy_run"              # pytest: a test that builds sites in worker processes (held for its session)
 WAIT_S = 5.0                    # s between tries
 SAY_S = 60.0                    # s between the waiter's messages
+RESERVE = 1 / 8                 # of the machine's memory: left free to its other programs when a run sizes its workers (#1066:
+                                # 16 of 128 GB, several of a browser's or an editor's size; runs that took all of it
+                                # died, or made the user's programs fail, as soon as anything else asked for memory)
+CPU_SHARE = 1 / 2               # of the machine's CPUs: the most a run's workers take
 
 _held = None                    # the open lock file, kept until the process ends or release()
 
@@ -222,8 +231,18 @@ def held(what, out=sys.stderr):
 def free_gb():
     """GB of memory the machine can still give: on Windows the commit charge left under its limit (physical memory and
     the paging file; a process that cannot commit fails with "The paging file is too small", #564), elsewhere
-    /proc/meminfo's MemAvailable. A heavy run sizes its workers by it once it holds the lock (drivability.site_jobs):
-    the lock keeps other heavy runs out, not other programs."""
+    /proc/meminfo's MemAvailable. A heavy run sizes its workers by it once it holds the lock (workers): the lock keeps
+    other heavy runs out, not other programs."""
+    return _memory_gb("ullAvailPageFile", "MemAvailable")
+
+
+def total_gb():
+    """GB of the machine's physical memory."""
+    return _memory_gb("ullTotalPhys", "MemTotal")
+
+
+def _memory_gb(windows, linux):
+    """GB of one of the machine's memory figures: GlobalMemoryStatusEx's field on Windows, /proc/meminfo's line elsewhere."""
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -238,12 +257,21 @@ def free_gb():
         st.dwLength = ctypes.sizeof(st)
         if not ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx(ctypes.byref(st)):
             raise ctypes.WinError(ctypes.get_last_error())
-        return st.ullAvailPageFile / 2 ** 30
+        return getattr(st, windows) / 2 ** 30
     with open("/proc/meminfo") as f:
         for line in f:
-            if line.startswith("MemAvailable:"):
+            if line.startswith(linux + ":"):
                 return int(line.split()[1]) / 2 ** 20
-    raise OSError("/proc/meminfo has no MemAvailable")
+    raise OSError("/proc/meminfo has no " + linux)
+
+
+def workers(most, gb):
+    """The worker processes a heavy run starts, each committing gb at its peak: most at the most (its sites, the caller's
+    limit), on CPU_SHARE of the CPUs, and as many as the memory free now holds with RESERVE of the machine's memory left
+    to its other programs; one at least. Every pool that builds sites is sized by it, read under the lock, the last heavy
+    run's workers gone. (A site itself waits for its own memory only, room: a run would wait for ever for a reserve the
+    user's programs hold.)"""
+    return max(1, min(int(most), int((os.cpu_count() or 1) * CPU_SHARE), int((free_gb() - RESERVE * total_gb()) // gb)))
 
 
 def own_gb():
@@ -272,7 +300,7 @@ def own_gb():
 def room(gb, what, out=sys.stderr, held=None, deadline=None):
     """Wait while the machine can't commit what a site still needs: gb at its peak, less held, what the process that
     builds it already holds (by default this one, own_gb: a pool's worker keeps its last site's memory, which the next
-    reuses; 0 for a process yet to start). Then returns the seconds it waited. A pool is sized once, by the memory free when it starts (drivability.site_jobs); this check covers what
+    reuses; 0 for a process yet to start). Then returns the seconds it waited. A pool is sized once, by the memory free when it starts (workers); this check covers what
     others take after that (an eval build's sides, a test run beside it, another program). 047b2919's sites and a
     drivability run died of std::bad_alloc with 56-68 GB of RAM free and 5.7 GB of commit (#572). Bounded by the run's
     own time limit: with deadline (monotonic), raises RoomTimeout when it runs out instead of waiting past it."""
