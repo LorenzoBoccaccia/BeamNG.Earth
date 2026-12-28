@@ -378,7 +378,9 @@ def test_a_road_that_meets_nothing_is_cut_where_the_map_cuts_it():
             out[np.hypot(sm.xy[:, 0] - x, sm.xy[:, 1]).argmin()] = True
         return out
     net, sm, pr, _js = _posed(ms)
-    whole = junctions.Junctions(net, sm, pr, cuts=cuts(sm))
+    asked = cuts(sm)
+    whole = junctions.Junctions(net, sm, pr, cuts=asked)
+    assert (asked == cuts(sm)).all() and whole.cuts.sum() == 3         # (the caller's cuts stay as they are, #1032)
     p = _path(net, "long")
     xs = [sm.xy[sm.of(p)][a, 0] for q, a, _b in whole.cores if q == p]
     assert len(xs) == 4 and not [x for x in xs if abs(x - 2800.0) < 50.0], xs         # (2,800: 200 m from the bridge)

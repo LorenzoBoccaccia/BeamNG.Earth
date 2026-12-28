@@ -282,23 +282,18 @@ def _solve(planner, key, pts, got):
         read = got.area[0]
     reads = 0
     while True:
-        posed, more = got.area, set()
+        posed = got.area
         if posed is None or posed[0] != read:
             reads += 1
             got.area, posed = None, _posed(planner, read)
         _read, net, sm, pr = posed
         want = np.isfinite(tree.query(sm.xy, distance_upper_bound=NEAR_M)[0])
         known = (*_given(net, sm, got.parts), _cuts(planner, sm))
-
-        def inside(ask):
-            more.update(_tiles_round(planner, *_needs(net, sm, ask)) - read)
-            return not more
-        if got.area is None and inside(junctions.Junctions(net, sm, pr, *known).extent(want)):
-            got.area = posed
+        js = junctions.Junctions(net, sm, pr, *known)
+        more = _tiles_round(planner, *_needs(net, sm, js.extent(want))) - read
         if not more:
-            js = junctions.Junctions(net, sm, pr, *known)
-            if inside(js.extent(want)):
-                break
+            got.area = posed
+            break
         # (twice as far each round, a road of many km in few; another map cell only where a road asks for it)
         cells = {_cell_of(x) for x in read | more}
         read = read | more | _spread(more, 2 ** max(reads - 1, 0) - 1, sorted(cells))
