@@ -728,3 +728,53 @@ def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     assert abs(b - a - 8.0) < 0.6 and abs(d) == 4.0
     edge = np.interp([a, b], s, z[k]) + d * np.interp([a, b], s, js.lean[k])
     assert abs(edge[0] - edge[1]) < 0.03, edge
+
+
+def test_what_makes_a_junction_is_read_where_it_is():
+    # (#999: a clearance's level was the most on the whole path, a road's place in the order its path's fastest and widest and its
+    # length: with more of the map read the same junction was another)
+    here = [_m("w", _line(-600, 0, -40, 0)), _m("over", _line(-40, 0, 300, 0), "deck", level=1.0), _m("low", _line(0, -300, 0, 300)),
+            _m("e", _line(300, 0, 900, 0)), _m("ramp", np.array([[500.0, 0.0], [540.0, -4.0], [900.0, -200.0]]))]
+    more = [_m("far", _line(900, 0, 1500, 0), "deck", cls="motorway", level=3.0), _m("under", _line(1200, -300, 1200, 300), "deck", level=2.0),
+            _m("wide", _line(900, -200, 3000, -1500), cls="motorway")._replace(lane=9.0, half=9.0)]
+    got = []
+    for ms in (here, here + more):
+        linenet.reset()
+        net, sm, pr, js = _posed(ms)
+        p = _path(net, "over")
+        x = sm.xy[sm.of(p)][:, 0]
+        cores = [(round(float(x[a]), 3), round(float(x[b]), 3)) for q, a, b in js.cores if q == p and x[b] < 100.0]
+        name = [str(m.key) for m in net.members]
+        on = sorted((name[sm.member[int(sm.off[c[0]]) + c[1]]], name[sm.member[int(sm.off[c[2]]) + c[3]]]) for c in pr.couplings
+                    if c[4] == "on" and abs(sm.xy[int(sm.off[c[0]]) + c[1], 0] - 520.0) < 40.0)
+        k = [js.off[p] + int(np.abs(x - v).argmin()) for v in (0.0, 300.0)]
+        got.append((cores, on, js.level[k].tolist()))
+    assert got[0] == got[1] and got[0][1], got
+
+
+def test_a_road_that_ends_on_another_is_on_the_surface_of_the_one_that_goes_on():
+    # (#999: of two of one speed and width the longer path was first, as far as it was read; by their ids alone 12 of Popoli's 28
+    # such joins had the road that goes on laid on the one ending there)
+    for name in ("a", "z"):
+        linenet.reset()
+        net, _sm, pr, _js = _posed([_m("road", _line(-100, 0, 100, 0)), _m(name, np.array([[0.0, 0.0], [30.0, 6.0], [600.0, 300.0]]))])
+        assert {c[0] for c in pr.couplings if c[4] == "on"} == {_path(net, name)}
+
+
+def test_a_road_whose_speed_changes_beside_another_is_on_one_side_of_one_surface():
+    # (each the first in the order on its side of the change: a's sample on b's surface by a foot that is on a's)
+    on = {0: {4: (1, 4, 0.5), 5: (1, 5, 0.5)}, 1: {5: (0, 4, 0.5), 6: (0, 6, 0.0)}}
+    rank = np.r_[np.full(20, 1), np.where(np.arange(20) < 5, 0, 2)]
+    got = surfaces._one_sided(on, [0, 20, 40], rank)
+    assert got == {0: {4: (1, 4, 0.5)}, 1: {6: (0, 6, 0.0)}}
+
+
+def test_a_junction_reads_two_roads_side_by_side_as_far_as_a_join_of_theirs_counts():
+    ms = [_m("one", _line(-3000, 0, 3000, 0), "rail"), _m("two", _line(-3000, 4.5, 3000, 4.5), "rail")]
+    for k in range(-8, 9):
+        ms += _bridge(300.0 * k, "b%d" % k)
+    _net, sm, _pr, js = _posed(ms)
+    far = [float(np.abs(sm.xy[js.extent(np.hypot(*sm.xy.T) < 20.0), 0]).max())]
+    sm.sides = tuple(v[:0] for v in sm.sides)
+    far.append(float(np.abs(sm.xy[js.extent(np.hypot(*sm.xy.T) < 20.0), 0]).max()))
+    assert 0.0 <= far[1] + samples.FAR_M - far[0] < 2 * samples.STEP_M, far

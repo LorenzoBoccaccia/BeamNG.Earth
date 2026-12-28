@@ -216,7 +216,8 @@ def _spread(tiles, n, cells):
 
 def _members(planner, tiles):
     """The members over the tiles (_tiles'): each key's longest line in their map cells, a road's lane sections in place of
-    its unsplit copy (gradeshapes.one_road)."""
+    its unsplit copy (gradeshapes.one_road). A road with a part over them is there whole: its sections are one line in the
+    network (one_way), as wide and as fast as the longest of them, which is another with only some of them read (#999)."""
     byk = {}
     for c in sorted({_cell_of(x) for x in tiles}):
         for m in planner._shape_members(c):
@@ -229,7 +230,8 @@ def _members(planner, tiles):
     pts = [_along(m.line, REACH_M / 4) for m in ms]
     on = np.isin(_tiles(planner, np.concatenate(pts)), np.fromiter(tiles, np.int64, len(tiles)))
     at = np.cumsum([0] + [len(q) for q in pts])
-    return [m for m, a, b in zip(ms, at, at[1:]) if on[a:b].any()]
+    ways = {_gsh.way_of(m) for m, a, b in zip(ms, at, at[1:]) if on[a:b].any()}
+    return [m for m in ms if _gsh.way_of(m) in ways]
 
 
 def _needs(net, sm, ask):

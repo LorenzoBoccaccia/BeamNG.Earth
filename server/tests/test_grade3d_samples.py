@@ -336,3 +336,18 @@ def test_a_road_is_at_its_bridge_s_level_only_as_far_as_it_needs_to_come_down():
     s1 = net.path_s(1, float(x.max()))[1]
     assert abs(2.0 * sm.reach.eased(p, s0, 0.5 * (s0 + s1)) - 6.0) < 1.0          # (a clearance down, level at both ends)
     assert not sm.shared
+
+
+def test_two_tracks_side_by_side_are_one_pavement_as_far_from_their_join_as_an_intersection_goes():
+    # (Tamar, #999: two tracks level with each other for a join 3 km on, where it was read. 4.5 m apart: no train over the other's
+    # track, no room for a wall between)
+    net = network.build([_m("one", _line(-1500, 0, 0, 0, 151), "rail"), _m("two", np.r_[_line(-1500, 4.5, -60, 4.5, 145), [[0.0, 0.0]]], "rail"),
+                         _m("on", _line(0, 0, 400, 0, 41), "rail")])
+    sm = samples.sample(net, layers.order(net))
+    x = [float(sm.xy[int(sm.off[a]) + i, 0]) for a, i, *_c in sm.shared]
+    assert x and -samples.FAR_M - 5.0 < min(x) < -samples.FAR_M + 10.0
+    # (their lanes over each other, they are for as long as they are)
+    linenet.reset()
+    net = network.build([_m("one", _line(-1500, 0, 0, 0, 151)), _m("two", np.r_[_line(-1500, 4.5, -60, 4.5, 145), [[0.0, 0.0]]]), _m("on", _line(0, 0, 400, 0, 41))])
+    sm = samples.sample(net, layers.order(net))
+    assert min(float(sm.xy[int(sm.off[a]) + i, 0]) for a, i, *_c in sm.shared) < -1490.0

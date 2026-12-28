@@ -26,6 +26,7 @@ import gradeshapes as _gsh
 from .network import placed
 
 STEP_M = _gsh.STEP_M        # m: the target step along a path (a deck's and a dip's, as the interchange solve)
+FAR_M = 500.0               # m: the farthest an intersection decides a road's height from (the user's 500 m, 2026-12-24)
 EVENT_MERGE_M = 0.05        # m: a join or crossing this near a sample (or another) is at it
 MIN_GAP = 0.25              # of the step: a sample moved to an event keeps this far from its neighbours
 
@@ -49,6 +50,8 @@ class Samples:
     shared: list = field(default_factory=list)      # (shared_ground: the roads on the ground that are one pavement)
     runs: tuple = None      # (shared_ground's, for unstacked: every overlap of two carriageways, its stretch; the stretches that
                             # run into a join; each sample's level)
+    sides: tuple = (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, bool))    # (shared_ground's, for Junctions.extent:
+                            # the samples by another road, the stretch of each, whether the two are side by side, no lane over a lane)
 
     def of(self, p):
         """slice of path p's samples in the flat arrays."""
@@ -248,7 +251,8 @@ def shared_ground(network, sm, reach):
     Member.lane) stand on one ground, joined or not (Perth's Morley Drive roundabout and the slip lane passing it 7 m
     off, #321). Two the map joins leave their node side by side one pavement for as long as no wall fits between them
     (their lines nearer than their lanes' half widths and a wall's band, shoulders.wall_band: the stretch of their overlap
-    that runs into a join of the two, _stretches and _merging: Kawazu's forks, #410). By their lanes, not by the width
+    that runs into a join of the two, _stretches and _merging: Kawazu's forks, #410), up to FAR_M from the join (_joined: two
+    tracks at Tamar were level with each other for a join 3 km on, where it was read, #999). By their lanes, not by the width
     they are built to. At one level: both on the ground, or on decks of one level and the ground leading onto them
     (_levels). A tunnel shares its road's pavement only where it runs into a join of the two, for as long as their lanes
     overlap, whatever the levels: a road splitting into a tunnel and a ramp is one surface until the two are side by side
@@ -281,7 +285,9 @@ def shared_ground(network, sm, reach):
     level = _levels(network, sm, reach)
     key, at = np.unique(a.astype(np.int64) * len(sm.h) + pid[b], return_index=True)
     sm.runs = key, stretch[at], set(into), level
-    ok = np.where(open_[a] & open_[b], np.isin(stretch, np.fromiter(into, np.int64, len(into))), False) | (apart < lane[a] + lane[b])
+    over = apart < lane[a] + lane[b]
+    sm.sides = a, stretch, open_[a] & open_[b] & ~over
+    ok = sm.sides[2] & _joined(sm, pid, a, b, stretch, into) | over
     a, b, stretch = a[ok], b[ok], stretch[ok]
     if not len(a):
         return []
@@ -613,6 +619,20 @@ def _merging(sm, a, b, stretch):
                 if (ja, jb) not in got:
                     got.append((ja, jb))
                 break
+    return out
+
+
+def _joined(sm, pid, a, b, stretch, into):
+    """(k,) bool: the pairs of samples (a, b), on their stretch, within FAR_M along both roads of a join it runs into (into,
+    _merging's)."""
+    out, o = np.zeros(len(a), bool), np.argsort(stretch, kind="stable")
+    at = stretch[o]
+    for c, joins in into.items():
+        k = o[np.searchsorted(at, c):np.searchsorted(at, c, side="right")]
+        for ja, jb in joins:
+            for x, y in ((ja, jb), (jb, ja)):
+                out[k] |= (pid[a[k]] == pid[x]) & (pid[b[k]] == pid[y]) \
+                    & (np.maximum(np.abs(sm.s[a[k]] - sm.s[x]), np.abs(sm.s[b[k]] - sm.s[y])) <= FAR_M)
     return out
 
 
