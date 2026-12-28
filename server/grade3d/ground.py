@@ -121,7 +121,7 @@ def smooth(samples, raw, off=None, median_m=MEDIAN_M, sigma_m=SIGMA_M):
     raw = np.asarray(raw, np.float64)
     out = raw.copy()
 
-    def smoothed(v, s, even, h):            # (over the road's even steps: a sample moved to a join or put in at a fold is no step)
+    def smoothed(v, s, even, h):            # (over the road's even steps: a sample moved to a join or put in at one is no step)
         return np.interp(s, even, _grading.smooth_profile(_grading.median_profile(np.interp(even, s, v), h, median_m), h, sigma_m))
     for p, h in enumerate(samples.h):
         sl, even = samples.of(p), samples.even[p]

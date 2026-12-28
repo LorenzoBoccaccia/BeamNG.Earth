@@ -13,6 +13,13 @@ It stops at once without py-spy (`pip install py-spy`): an eval run never goes w
 
     python server/evals/earth_profile.py <out>          (the roll-up again, from the profiles a run left)
 
+The build's profile is written when its process ends or is stopped at the side limit. A run stopped from outside, with its
+whole process tree, leaves none. For a run that may be, record it in parts beside the eval, each kept once written (PowerShell;
+PID is earth_view's python process, as Get-CimInstance Win32_Process shows its command line):
+
+    $n = 0; while (Get-Process -Id PID -ErrorAction SilentlyContinue) {
+        py-spy record --pid PID --subprocesses --nonblocking --full-filenames --rate 10 --format raw --duration 60 --output ("part{0:d3}.raw" -f $n++) }
+
 A sampled second is one thread busy for a second (py-spy leaves idle threads out): they add up over the threads and
 processes, so a build's sampled seconds can exceed its wall time.
 """

@@ -35,7 +35,7 @@ def test_one_call_and_holes_filled():
 
 
 def test_a_sample_put_in_leaves_the_ground_as_it_is():
-    # (the samples round one put in are nearer each other than the step the smoothing took them for: at Popoli up to 0.54 m, #1038)
+    # (the samples round one put in are nearer each other than the step the smoothing took them for: at Popoli up to 0.54 m, #1040)
     hill = lambda xy: 12.0 * np.exp(-((xy[:, 0] - 200.0) / 25.0) ** 2)
     alone = samples.sample(network.build([_m("a", [[0, 0], [400, 0]])]))
     want = ground.smooth(alone, ground.read(hill, alone))
