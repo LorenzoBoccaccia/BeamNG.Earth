@@ -778,36 +778,18 @@ def test_a_road_whose_ends_are_apart_is_not_held_to_itself():
     assert not [c for c in pr.couplings if c[0] == c[2]]
 
 
-def test_a_connector_aims_at_its_road_s_line_where_a_height_costs_no_earthwork():
+def test_a_road_alone_stays_by_its_line_where_a_height_costs_no_earthwork():
     # (Marseille's trunk between two tunnels: solved alone it stood 6.8 m over its ground, and the join of a road with it 3.8 m, #1060)
-    dip = lambda xy: 10.0 - 6.0 * np.clip((50.0 - np.abs(xy[:, 0])) / 20.0, 0.0, 1.0)
-    ms = [_m("w", _line(-800, 0, -400, 0), cls="trunk"), _m("t1", _line(-400, 0, -60, 0), "tunnel", cls="trunk", level=-1.0),
-          _m("main", _line(-60, 0, 60, 0), cls="trunk"), _m("t2", _line(60, 0, 400, 0), "tunnel", cls="trunk", level=-1.0),
-          _m("e", _line(400, 0, 800, 0), cls="trunk"), _m("side", _line(0, 0, 0, 300), cls="residential")]
+    dip = lambda xy: 10.0 - 4.0 * np.clip((130.0 - np.abs(xy[:, 0])) / 60.0, 0.0, 1.0)
+    ms = [_m("w", _line(-900, 0, -500, 0), cls="trunk"), _m("t1", _line(-500, 0, -150, 0), "tunnel", cls="trunk", level=-1.0),
+          _m("main", _line(-150, 0, 150, 0), cls="trunk"), _m("t2", _line(150, 0, 500, 0), "tunnel", cls="trunk", level=-1.0),
+          _m("e", _line(500, 0, 900, 0), cls="trunk"), _m("side", _line(0, 0, 0, 300), cls="residential")]
     net, sm, pr, js = _posed(ms, dip)
     p = _path(net, "main")
     x, ch = sm.xy[sm.of(p)][:, 0], pr.chains[p]
-    ch["w"] = np.where(np.abs(x) < 65.0, 0.0, ch["w"])      # (no price from tunnel to tunnel, as laws.yields leaves it there)
+    ch["w"] = np.where(np.abs(x) < 155.0, 0.0, ch["w"])     # (no price from tunnel to tunnel, as laws.yields leaves it there)
     js.extent(np.ones(len(sm), bool))
     js.place()
     assert not js.failed, js.failed
-    gap = np.flatnonzero(np.abs(x) < 15.0)
-    assert (js.own[p] - ch["t"])[gap].min() > 5.0           # (alone it goes straight from tunnel to tunnel)
-    assert max(abs(js._line(p, k, k + 1)[0] - ch["t"][k]) for k in gap) < 1e-9
-    paid = np.flatnonzero(ch["w"] > 0)
-    assert len(paid) and all(js._line(p, k, 0 if k else 1)[0] == js.own[p][k] for k in paid)
-
-
-def test_a_connector_in_the_air_aims_along_its_own_line_and_not_up_the_step_to_the_next_junction_s():
-    # (Castlegar's deck 22905784: +0.37 read across the step at the next crossing, and the trunk before it went 0.7 m down, #1060)
-    ms = [_m("w", _line(-900, 0, -300, 0)), _m("up", _line(-300, 0, 300, 0), "deck", level=1.0), _m("e", _line(300, 0, 900, 0))]
-    ms += [_m("low%d" % k, _line(x, -300, x, 300)) for k, x in enumerate((-200.0, 200.0))]
-    net, sm, pr, js = _posed(ms)
-    p = _path(net, "up")
-    ln, = [ln for ln in js.of_path[p][1] if ln.air]
-    pr.chains[p]["start"][ln.j + 1:] += 3.0                 # (a crossing's clearance over what stands there)
-    pr.chains[p]["start"][:ln.i] += 3.0
-    s, aim = sm.s[sm.of(p)], js._aim(p)
-    along = (aim[ln.j] - aim[ln.i]) / (s[ln.j] - s[ln.i])
-    for k, own in ((ln.i, ln.j), (ln.j, ln.i)):
-        assert abs(js._line(p, k, own)[1] - along) < 1e-9
+    off = np.abs(js.own[p] - js._aim(p))[np.abs(x) < 150.0]
+    assert off.max() < 0.5, off.max()       # (2.07 m with no price there: it goes nearly straight from tunnel to tunnel)

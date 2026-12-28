@@ -30,7 +30,7 @@ sides at two levels: "a large jump to join unless we get them an approximate ini
   places are the map's own (region._cuts), so they are the same however much of it is read. Without them a railway that
   crosses nothing was one piece to its far end: Compiegne's read 17 km of it, over 73 map cells, for a roundabout.
 - A junction's program (solve.program) holds its cores and each connector whole, to the next core (FAR_M of it at most), where it aims at the
-  height and grade of the road alone, or of the line it is measured from where it costs no earthwork (_line): so it knows what its own end costs the road that goes on. Held to half of it, Bologna's
+  height and grade of the road alone (_roads): so it knows what its own end costs the road that goes on. Held to half of it, Bologna's
   junction at the trunk's tunnel left a ramp 7 m to climb in the 95 m to the next, 25 m too few, and it began with a 0.9 g
   crest. In the air both sides aim at one line, from the one starting height to the other (_aim).
 - Then each connector is one curve of its own, from the height, the grade and the cross slope the one junction leaves it with
@@ -102,6 +102,21 @@ def _why(r):
     y = np.abs(r.ray) if r.ray is not None else np.zeros(0)
     at = np.argsort(-y, kind="stable")
     return [g for g in (r.groups[i] for i in at[y[at] > 1e-9 * y.max(initial=0.0)]) if g is not None]
+
+
+def _on_line(ch):
+    """The chain ch with a price wherever a height costs no earthwork: its median price per m, off the line it is measured from
+    there. A road alone is where a connector aims, and nothing but its smoothness held it there: Marseille's trunk between two
+    tunnels went 6.8 m over its ground, and a join aiming at it 3.8 m (#1060). It still keeps its own grade and curve laws, as
+    that line does not: it steps where a crossing's clearance starts."""
+    w, ds = np.asarray(ch["w"], np.float64), np.asarray(ch["ds"], np.float64)
+    free = w <= 0
+    if free.any():
+        m = (np.r_[ds, 0.0] + np.r_[0.0, ds]) / 2.0
+        paid = ~free & (m > 0)
+        ch["t"] = np.where(free, ch["line"], ch["t"])
+        ch["w"] = np.where(free, m * (float(np.median(w[paid] / m[paid])) if paid.any() else 1.0), w)
+    return ch
 
 
 class Junctions:
@@ -383,9 +398,9 @@ class Junctions:
 
     def _roads(self, paths):
         """self.own {path: its heights with nothing tied to it}: of the paths with a drive law, whose terrain may not hold it, so
-        both sides of a connector aim at one road that does (where its earthwork holds it: _line)."""
+        both sides of a connector aim at one road that does."""
         paths = [p for p in sorted(paths) if p not in self.own and (np.asarray(self.pr.chains[p]["drive"]) > 0).any()]
-        chains = [self._part(p, 0, int(self.off[p + 1] - self.off[p]) - 1, n) for n, p in enumerate(paths)]
+        chains = [_on_line(self._part(p, 0, int(self.off[p + 1] - self.off[p]) - 1, n)) for n, p in enumerate(paths)]
         self.own.update((ch["path"], z) for ch, _x, z in self._solved(chains, [], [], len(chains), "road alone", None))
 
     # ---- what is asked ----
@@ -443,15 +458,12 @@ class Junctions:
         self._lone(lone)
         return self.z
 
-    def _line(self, p, k, own):
-        """(height, grade) of the line a connector of path p, from its junction's sample own to k, aims along at k: its road's alone (_roads), and where a
-        height costs no earthwork the line it is measured from (_aim). Nothing but its smoothness holds a road alone there:
-        Marseille's trunk between two tunnels went 6.8 m over its ground, and a join aiming at it 3.8 m (#1060). The grade is the
-        connector's side's: past k the next junction starts at a height of its own (problem.starts), a step in that line."""
+    def _line(self, p, k):
+        """(height, grade) of the line a connector of path p aims along (_roads, else _aim) at its sample k."""
         s, z = self.sm.s[self.sm.of(p)], self.own.get(p)
-        if z is None or self.pr.chains[p]["w"][k] <= 0:
+        if z is None:
             z = self._aim(p)
-        a, b = (k, k + 1) if k < own else (k - 1, k)
+        a, b = max(0, k - 1), min(len(s) - 1, k + 1)
         return float(z[k]), float((z[b] - z[a]) / (s[b] - s[a]))
 
     def _part(self, p, i0, i1, piece, more=(), **kw):
@@ -481,7 +493,7 @@ class Junctions:
                     if self.link[self.off[p] + i] >= 0:
                         out.setdefault(int(self.off[p]) + i, {})[n] = len(chains), i - i0
                 L, x, y = (float(s[k] - s[i0]) for k in (i1, u, v))
-                aim = [(at, *self._line(p, k, own), float(abs(s[own] - s[k]))) for ln, at, k, own in
+                aim = [(at, *self._line(p, k), float(abs(s[own] - s[k]))) for ln, at, k, own in
                        ((a, 0.0, i0, u), (b, L, i1, v)) if ln]
                 # (each connector two pieces of its curve of its own)
                 more = ([0.5 * x, x] if x >= 2.0 * KNOT_M else []) + ([y, 0.5 * (y + L)] if L - y >= 2.0 * KNOT_M else [])
