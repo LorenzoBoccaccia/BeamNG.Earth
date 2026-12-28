@@ -93,7 +93,8 @@ class OttoBridgeTest(TestCase):
             return np.array(out).reshape(a.shape)
 
         def cell(key, **kwargs):
-            return SimpleNamespace(layers={"roads": cells[str(key)]})
+            # (a road's owner can be a cell past the capture, with nothing of the road here: grading._home_members)
+            return SimpleNamespace(layers={"roads": cells.get(str(key))})
 
         # (planned in the capture's frame: its DEM samples are those the 1.7.0 planner asked for in it; the planning
         # regions' frames ask at other points)
