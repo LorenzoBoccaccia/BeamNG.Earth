@@ -86,7 +86,7 @@ def cells_for_frame_box(ev, box):
 ''' % sorted(cells), encoding="utf-8")
     (server / "tests" / "runguard.py").write_text("def crash_name(rc):\n    return None\n", encoding="utf-8")
     (server / "grade3d" / "region.py").write_text('''
-import os, time
+import logging, os, time
 CELLS = %r
 class _Panic(BaseException):
     pass
@@ -99,6 +99,7 @@ def solved(pl, cells):
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "calls.txt"), "a") as f:
         f.write(cell + "\\n")
     print("WORKER PRINT " * 20, flush=True)
+    logging.getLogger("earthd.grading").info("3D solve of %%s", cell)
     how, what = CELLS[cell]
     if how == "sleep":
         time.sleep(what)
@@ -135,7 +136,8 @@ def test_real_child_asks_the_remembered_cells_first_then_from_the_site_out(tmp_p
     assert _asked(server) == ["14/7/1", "14/9/1", "14/5/1"], "a cell not round the point is left out"
     assert [c["cell"] for c in got["solved"]] == ["cell 14/7/1", "cell 14/9/1", "cell 14/5/1"]
     text = log.read_text(encoding="utf-8")      # (what the solves print stays out of the result)
-    assert "WORKER PRINT" in text and text.count("SOLVE_CELL") == 3 and "[fetching " in text
+    assert "WORKER PRINT" in text and text.count("SOLVE_CELL") == 3
+    assert text.count("s] INFO earthd.grading: 3D solve of 14/") == 3
 
 
 def test_real_child_a_panic_is_a_failed_cell_in_both_modes(tmp_path):

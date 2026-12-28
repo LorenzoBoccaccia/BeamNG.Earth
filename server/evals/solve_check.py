@@ -17,10 +17,12 @@ checks it in the time its programs take to build. A program changed in any entry
 
 The cells are asked nearest the point first. In iteration mode (`--stop-first`, with the cells that failed last time from the
 caller's history else its baseline) those come before the others, and the first cell with no answer ends the run.
+A solve keeps the heights earlier ones gave, and a build plans its cells side by side:
+asked in another order, a junction can be posed in another cell's solve, so the build may still fail where this is ok.
 solve_check by itself asks for every cell and reports every failure. A Rust panic is a failed cell with its message.
 Each cell's time is printed (`SOLVE_CELL`) and kept in the result ("solved"), and a failed cell's key in
 "failed_cells". The child writes its result JSON to its own `--result` file, whole, after each cell: a run stopped at its
-time limit says which cells were done. Its output (each solve as it ends, build_log) goes to `--log`.
+time limit says which cells were done. Its output (each solve as it ends, build_log) goes to the log file run's caller names.
 
 The run takes the machine's heavy-run lock (server/tests/heavylock.py) for its whole length. --out writes
 {junction: {"status": ok | failed | timeout | error, "failures": [message], "cells": n, "seconds": s,
@@ -209,7 +211,7 @@ def one(name, anchor, at, aid, cache, answers=None, first="", stop=False, result
     import geodesy
     import mapcells
     from grade3d import region
-    logging.basicConfig(level=logging.WARNING)
+    logging.basicConfig(level=logging.WARNING, stream=sys.stdout)       # (run's log file; stderr is what a crash says)
     log = build_log.start()
     t0 = time.perf_counter()
     state = blockworker._State(cache, False, True, True, True, True, airports=False, sea=False)
