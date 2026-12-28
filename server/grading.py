@@ -3708,7 +3708,9 @@ class _Planner:
     def _home_members(self, k):
         """_cell_members of cell k, each road's those of the copy that is built: its owner cell's (Features.own). A road
         longer than a cell's read (pmtiles.CAP) can be cut in the copy that names its cell: the cell its cut lies in, which
-        doesn't own the road and may have nothing of it in k. k keeps its own copy then."""
+        doesn't own the road and may have nothing of it in k. k keeps its own copy then. A road is one whole, its lane
+        sections with it (gradeshapes.way_of): a cell with no lane tags has it uncut, under an id the owner's sections do not
+        have, and kept that copy (the A61's b62acf67, in six cells of nine, #999)."""
         own = self._cell_members(k)
         f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         away = [] if f is None or f.own is None else np.flatnonzero(~np.asarray(f.own, bool)).tolist()
@@ -3722,7 +3724,7 @@ class _Planner:
         def owns(c, fid):
             if c not in owned:
                 g = self.md.cell(c, layers=("roads",), kind="demand").layers.get("roads")
-                owned[c] = set() if g is None or g.own is None else {str(x) for x in np.asarray(g.ids)[np.asarray(g.own, bool)]}
+                owned[c] = set() if g is None or g.own is None else {_gsh.road_name(x) for x in np.asarray(g.ids)[np.asarray(g.own, bool)]}
             return fid in owned[c]
 
         def roads_of(c):
@@ -3733,7 +3735,7 @@ class _Planner:
             if got is None or got[0] is not ms:
                 got = ms, {}
                 for m in ms:
-                    got[1].setdefault(m.key[0], []).append(m)
+                    got[1].setdefault(_gsh.way_of(m)[1], []).append(m)
                 with self.lock:
                     if len(memo) > 256:
                         memo.clear()
@@ -3741,18 +3743,19 @@ class _Planner:
             return got[1]
         here, took, out = roads_of(k), {}, []
         for i, x, y in zip(away, ox.tolist(), oy.tolist()):
-            fid = str(f.ids[i])
-            if fid not in here:
+            fid = _gsh.road_name(f.ids[i])
+            if fid not in here or fid in took:
                 continue
             c = mapcells.CellKey(k.z, x, y)
             if owns(c, fid) and fid in roads_of(c):
                 took[fid] = list(roads_of(c)[fid])
         for m in own:
-            if m.key[0] not in took:
+            fid = _gsh.way_of(m)[1]
+            if fid not in took:
                 out.append(m)
-            elif took[m.key[0]]:
-                out += took[m.key[0]]
-                took[m.key[0]] = []
+            elif took[fid]:
+                out += took[fid]
+                took[fid] = []
         return out
 
     def _cell_members(self, k):
