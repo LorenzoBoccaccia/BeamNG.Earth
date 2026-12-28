@@ -227,7 +227,7 @@ class ForkTest(unittest.TestCase):
         np.testing.assert_allclose(surf, 1.4, atol=1e-9)
 
     def test_a_road_running_on_beside_the_point_is_not_past_the_end_of_a_short_piece_of_it(self):
-        # (#1050, Porte Maillot's f222a26e: a 1.9 m piece leaves it, nearer the point; the round end of the road in the cutting
+        # (#1052, Porte Maillot's f222a26e: a 1.9 m piece leaves it, nearer the point; the round end of the road in the cutting
         # 6.5 m lower took its shoulder)
         x = np.arange(-40.0, 0.1, 4.0)
         road = self._plan(np.c_[x, 0.0 * x], 0.0 * x + 6.5, 10.6, 6.7, 1)
