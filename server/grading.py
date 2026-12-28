@@ -3828,6 +3828,12 @@ class _Planner:
             memo[mk] = out
         return out
 
+    def _enu_line(self, ring):
+        """The lon/lat polyline ring in the frame: (k, 2) ENU."""
+        ring = np.asarray(ring, np.float64)
+        e, n, _ = self.frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
+        return np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+
     def _shape_tunnels(self, k):
         """Cell k's road tunnel parts as gradeshapes members (an underpass is a short one), made once per cell."""
         memo = self.__dict__.setdefault("_shape_tun_memo", {})
@@ -3855,8 +3861,7 @@ class _Planner:
                     ring = np.asarray(ring, np.float64)
                     if len(ring) < 2:
                         continue
-                    e, n_, _ = self.frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
-                    line = np.stack([np.asarray(e, np.float64), np.asarray(n_, np.float64)], axis=1)
+                    line = self._enu_line(ring)
                     mid = line[len(line) // 2]
                     ids, at = _piece_nodes(self._cell_nodes(k), f.ids[i], line)
                     # (its half the carriageway's and the shoulder's, as a ground road's (_cell_enu) and its open
@@ -3868,7 +3873,8 @@ class _Planner:
                                            node_xy=at, lane=roadsmod.travel_width(spec) / 2,
                                            park=roadsmod.car_park_road(line, lims),
                                            ramp=roadsmod.car_park_ramp(line, lims),
-                                           layered=n < len(tly) and bool(tly[n]), under=n < len(tun) and bool(tun[n])))
+                                           layered=n < len(tly) and bool(tly[n]),
+                                           under=tuple(self._enu_line(u) for u in tun[n]) if n < len(tun) else ()))
         with self.lock:
             if len(memo) > 256:
                 memo.clear()

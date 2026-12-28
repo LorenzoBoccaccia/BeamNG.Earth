@@ -83,15 +83,32 @@ BESIDE_M = (2.0, 5.0, 10.0, 15.0)   # m past a tunnel's edge, either side, where
                             # cut slope over a mouth (1 in 2.5) rises the depth of a tube and its roof within the last
 
 
+def _beside(xy, line):
+    """(n,) bool: which points xy (n, 2) lie beside polyline line, not past its ends."""
+    d = np.diff(line, axis=0)
+    long = (d * d).sum(1)
+    d, a, long = d[long > 0], line[:-1][long > 0], long[long > 0]
+    if not len(d):
+        return np.zeros(len(xy), bool)
+    u = ((xy[:, None] - a) * d).sum(2) / long
+    k = np.square(a + np.clip(u, 0.0, 1.0)[..., None] * d - xy[:, None]).sum(2).argmin(1)
+    u = u[np.arange(len(xy)), k]
+    return ~(((k == 0) & (u < -1e-9)) | ((k == len(d) - 1) & (u > 1.0 + 1e-9)))
+
+
 def over_tunnels(network, samples, elev, ground):
-    """(N,) the ground over each sample of a tunnel the map has under the ground (Member.under), inf elsewhere: what its
+    """(N,) the ground over each sample of a tunnel where the map has it under the ground (Member.under), inf elsewhere: what its
     roof stays under (laws.under_ground).
 
     It is the highest within BESIDE_M of the tube, on either side or along it. The heightmap over the
     line itself may read the tunnel's own cutting, its lid taken off (Vienna's Suedtiroler Platz: 5.5 m short over the line,
     0.8 m to spare beside it), and at a mouth in a hillside the ground has not risen yet."""
     over = np.full(len(samples), np.inf)
-    on = np.array([m.kind == "tunnel" and m.under for m in network.members], bool)[samples.member]
+    on = np.zeros(len(samples), bool)
+    for k, m in enumerate(network.members):
+        if m.kind == "tunnel" and m.under:
+            i = np.flatnonzero(samples.member == k)
+            on[i] = np.any([_beside(samples.xy[i], line) for line in m.under], axis=0)
     if not on.any():
         return over
     half = np.array([float(m.half) for m in network.members])[samples.member]
