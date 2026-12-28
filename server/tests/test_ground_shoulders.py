@@ -226,6 +226,19 @@ class ForkTest(unittest.TestCase):
         surf, _share = grading.lane_surface(np.array([17.0, 19.0, 19.9]), np.full(3, 6.5), grading.PlanPack([low, high]))
         np.testing.assert_allclose(surf, 1.4, atol=1e-9)
 
+    def test_a_road_running_on_beside_the_point_is_not_past_the_end_of_a_short_piece_of_it(self):
+        # (#1050, Porte Maillot's f222a26e: a 1.9 m piece leaves it, nearer the point; the round end of the road in the cutting
+        # 6.5 m lower took its shoulder)
+        x = np.arange(-40.0, 0.1, 4.0)
+        road = self._plan(np.c_[x, 0.0 * x], 0.0 * x + 6.5, 10.6, 6.7, 1)
+        cutting = self._plan(np.c_[0.0 * x - 1.0, x + 56.0], 0.0 * x, 11.6, 8.6, 2)
+        y = np.array([6.0, 6.8, 7.5, 8.5])
+        for end in ([-0.6, 1.8], [1.1, 1.5]):
+            piece = self._plan([[0.0, 0.0], end], [6.5, 6.5], 7.3, 4.3, 1)
+            for plans in itertools.permutations([road, piece, cutting]):
+                surf, _share = grading.lane_surface(np.full(4, -1.5), y, grading.PlanPack(list(plans)))
+                np.testing.assert_allclose(surf, 6.5, atol=1e-9)
+
     def test_a_road_built_narrower_than_painted_has_no_lanes_past_its_edge(self):
         # (the same two, no wall line between them: narrowed to 4 and 5 m where they face each other, 1 m of ground between)
         x = np.arange(0.0, 41.0, 4.0)

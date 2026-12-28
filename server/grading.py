@@ -8682,8 +8682,16 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # (past the line that ends its road at its nearest segment, the road has no ground there: its next segment, without a
     # line, took the lanes of the ramp 1.4 m over it at Bowker, #961)
     within = d <= hs
+    grp = np.cumsum(first) - 1
+    # (a road that runs on beside the point is not past its end there: its nearest segment is that one, not the end of a
+    # nearer piece of it. Porte Maillot's primary f222a26e runs past a 1.9 m piece of its own that leaves it: its shoulder
+    # there was read as past that piece's end and lost to the round end of the road in the cutting beside it, 6.5 m down, #1050)
+    k = np.flatnonzero(~ended)
+    k = k[np.r_[True, grp[k][1:] != grp[k][:-1]]] if len(k) else k
+    k = k[within[k]]
+    first &= ~np.isin(grp, grp[k])
+    first[k] = True
     if portal.any():
-        grp = np.cumsum(first) - 1
         beside_any = np.zeros(int(grp[-1]) + 1, bool)
         np.logical_or.at(beside_any, grp, inside)
         portal &= ~beside_any[grp]
