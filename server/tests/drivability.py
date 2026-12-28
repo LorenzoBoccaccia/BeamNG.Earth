@@ -70,6 +70,9 @@ import runguard  # noqa: E402
 BASELINE = Path(__file__).parent / "fixtures" / "drivability_baseline.json"
 MEASURED_ON = "_measured_on"    # the baseline's key for the commit its sites were measured on (not a site)
 TIMEOUT_S = 1800        # an all-site run takes minutes
+SITES_S, SLOWEST_S = 1591.0, 169.0  # s all the sites take one after another, and the slowest (vienna_suedtiroler_1083): each
+                        # site's time in one run at 6 workers, 294 s in all (3627b93, 2026-12-28, #1074)
+SITES_MARGIN = 1.15     # of sites_s over what was measured
 SITE_COMMIT_GB = 2.6    # GB a site's worker commits at its peak: the largest site's, vienna_a23_1083 2.55 GB (#564,
                         # 2026-12-14: each of the 33 sites in a fresh worker, 8 at once, PeakPagefileUsage; median 1.82,
                         # p90 1.98), any worker may build it
@@ -265,6 +268,13 @@ def site_jobs(most):
     return heavylock.workers(most, SITE_COMMIT_GB)
 
 
+def sites_s(workers):
+    """The seconds a run of all the sites may take on that many workers: the longest a pool takes that hands a worker the next
+    site as soon as it is free (while the last site to end runs alone, the others' work was shared by all the workers), at
+    the sites' measured times and SITES_MARGIN."""
+    return SITES_MARGIN * (SITES_S / workers + SLOWEST_S * (1 - 1 / workers))
+
+
 def _out_of_memory(e):
     """True when e is a worker's failure to get memory: a MemoryError, or Windows' commit limit (ERROR_COMMITMENT_LIMIT,
     1455: "The paging file is too small", a DLL that could not load)."""
@@ -288,12 +298,13 @@ def measure_all(names, jobs=None):
 def measure_guarded(names, jobs=None, timeout=None):
     """(name, measurement, error) of each site in the order they finish, each in its own process: error is None, or
     what the site raised (a crashed process: BrokenProcessPool; "out of memory: ..." when it could not get memory), or
-    that the run passed `timeout` seconds, when the sites still measuring are stopped. Every site is yielded exactly
-    once. Up to `jobs` sites at once, as many as the machine has room for (site_jobs)."""
+    that the run passed `timeout` seconds (a number, or a function of the workers the pool starts), counted from when it has
+    the lock, when the sites still measuring are stopped. Every site is yielded exactly once. Up to `jobs` sites at once, as many as the machine has room for (site_jobs)."""
     names = list(names)
     jobs = min(len(names), jobs or int(os.environ.get("BNE_DRIVE_JOBS") or 0) or os.cpu_count() or 1)
     with heavylock.held("drivability measure_guarded: %d sites, %s" % (len(names), _caller())):
-        yield from _guarded(names, site_jobs(jobs), timeout)
+        workers = site_jobs(jobs)
+        yield from _guarded(names, workers, timeout(workers) if callable(timeout) else timeout)
 
 
 @contextlib.contextmanager
