@@ -49,6 +49,7 @@ class Samples:
     shared: list = field(default_factory=list)      # (shared_ground: the roads on the ground that are one pavement)
     runs: tuple = None      # (shared_ground's, for unstacked: every overlap of two carriageways, its stretch; the stretches that
                             # run into a join; each sample's level)
+    even: list = field(default_factory=list)        # (each path's arc lengths at its parts' even steps, no sample moved or put in: grid)
 
     def of(self, p):
         """slice of path p's samples in the flat arrays."""
@@ -156,10 +157,11 @@ def sample(network, layers=()):
         for i, si in ((x.a, x.sa), (x.b, x.sb)):
             p, sp = network.path_s(i, si)
             events[p].append(sp)
-    xys, ss, mems, hs, off = [], [], [], [], [0]
+    xys, ss, mems, hs, off, even = [], [], [], [], [0], []
     for path, ev in zip(network.paths, events):
         h = min(float(path.length), STEP_M)
         s = grid(path.length, ev, starts=path.start[1:])
+        even.append(grid(path.length, (), starts=path.start[1:]))
         xy, mem = _along(net, path, s)
         xys.append(placed(xy))
         ss.append(s)
@@ -175,7 +177,7 @@ def sample(network, layers=()):
         crossings.append(locate(network, ss, x.a, x.sa) + locate(network, ss, x.b, x.sb) + (x,))
     cat = (lambda v, w: np.concatenate(v) if v else np.zeros(w))
     sm = Samples(cat(xys, (0, 2)).reshape(-1, 2), np.asarray(off, np.int64), cat(ss, 0), h,
-                 cat(mems, 0).astype(np.int64), joins, crossings)
+                 cat(mems, 0).astype(np.int64), joins, crossings, even=even)
     from dataclasses import replace
     from . import layers as _layers
     sm.shared = shared_ground(network, sm, _layers.Reach(network))

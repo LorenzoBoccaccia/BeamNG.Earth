@@ -121,12 +121,12 @@ def smooth(samples, raw, off=None, median_m=MEDIAN_M, sigma_m=SIGMA_M):
     raw = np.asarray(raw, np.float64)
     out = raw.copy()
 
-    def smoothed(v, h):
-        return _grading.smooth_profile(_grading.median_profile(v, h, median_m), h, sigma_m)
+    def smoothed(v, s, even, h):            # (over the road's even steps: a sample moved to a join or put in at one is no step)
+        return np.interp(s, even, _grading.smooth_profile(_grading.median_profile(np.interp(even, s, v), h, median_m), h, sigma_m))
     for p, h in enumerate(samples.h):
-        sl = samples.of(p)
-        if sl.stop - sl.start >= 5 and h > 0:
-            out[sl] = smoothed(raw[sl], h)
+        sl, even = samples.of(p), samples.even[p]
+        if len(even) >= 5 and h > 0:
+            out[sl] = smoothed(raw[sl], samples.s[sl], even, h)
             on = np.zeros(0, bool) if off is None else ~off[sl]
             if on.any() and not on.all():
                 s, z = samples.s[sl], raw[sl]
@@ -135,5 +135,5 @@ def smooth(samples, raw, off=None, median_m=MEDIAN_M, sigma_m=SIGMA_M):
                 far = on & (np.abs(s[:, None] - mouth).min(1) > FACE_M)
                 if far.any():
                     z = np.where(on & ~far, np.minimum(z, np.interp(s, s[far], z[far])), z)
-                out[sl] = np.where(on, smoothed(np.interp(s, s[on], z[on]), h), out[sl])
+                out[sl] = np.where(on, smoothed(np.interp(s, s[on], z[on]), s, even, h), out[sl])
     return out
