@@ -855,7 +855,7 @@ def test_a_road_whose_ends_are_apart_is_not_held_to_itself():
 def test_a_ring_has_the_corners_its_line_has_and_stays_on_its_ground_wherever_its_ways_are_cut():
     # (read off samples 4 m apart, a smooth ring of 24 points had 2 corners or 7 as its ways were cut, and their ties lifted it 1.2 m, #1038. The
     # place it closes at is one of its corners like the others)
-    for n, corners, off in ((48, 0, 0.15), (24, 0, 0.15), (12, 12, 0.2), (4, 4, 0.25)):
+    for n, corners, off, cut in ((48, 0, 0.15, 0.05), (24, 0, 0.15, 0.055), (12, 12, 0.2, 0.05), (4, 4, 0.25, 0.2)):
         heights = []
         for cuts in ((), (n // 3, 2 * n // 3), (n // 4, n // 2, 3 * n // 4)):
             linenet.reset()
@@ -868,5 +868,14 @@ def test_a_ring_has_the_corners_its_line_has_and_stays_on_its_ground_wherever_it
                 edge = [np.interp(v, sm.s[k], z[k]) + d * np.interp(v, sm.s[k], js.lean[k]) for v in (a, b)]
                 assert abs(edge[0] - edge[1]) < 0.03, (n, cuts, a, b, edge)
             heights.append(np.interp(np.linspace(0.0, 1.0, 400) * sm.s[k][-1], sm.s[k], z[k]))
-        # (not to the last bit: a road's samples and its curve's breakpoints start anew at each of its ways)
-        assert np.ptp(heights, axis=0).max() < 0.2, (n, np.ptp(heights, axis=0).max())
+        # (cut: what a road's samples and its curve's breakpoints, starting anew at each of its ways, change; to come down with #1055)
+        assert np.ptp(heights, axis=0).max() < cut, (n, np.ptp(heights, axis=0).max())
+
+
+def test_a_road_s_direction_at_a_bend_is_the_same_however_near_the_next_sample_is():
+    # (Popoli's 51b05e80: a sample put in 0.28 m past a bend turned it by 33 degrees at its join there, and the road joining it was
+    # laid 1.8 m down in its ground, #1038)
+    leg = np.array([np.cos(np.radians(66.0)), np.sin(np.radians(66.0))])
+    half = np.array([np.cos(np.radians(33.0)), np.sin(np.radians(33.0))])
+    for near in (4.0, 0.28):
+        assert np.abs(surfaces._way(np.array([[-4.0, 0.0], [0.0, 0.0], near * leg, 8.0 * leg]), 1) - half).max() < 1e-9, near
