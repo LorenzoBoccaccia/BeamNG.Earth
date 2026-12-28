@@ -302,6 +302,20 @@ def test_a_street_s_one_sample_solved_earlier_is_where_its_connector_starts():
     assert np.isfinite(np.where(np.isfinite(known[0]), known[0], z2)).all()
 
 
+def test_a_road_of_one_sample_is_read_back_the_way_its_road_runs():
+    # (Perth, the primary's bridge 1b45ffde: 2 m of it before the ramp's bridge goes on, one sample. Read back it had no height, and the
+    # connector it is in, solved whole, was solved again, up to 0.56 m off)
+    ms = [_m("in", _line(-200, 0, 0, 0)), _m("bit", [(0, 0), (2.2, 0)], "deck", level=1.0), _m("on", _line(2.2, 0, 200, 0), "deck", level=1.0),
+          _m("lane", [(-300, 0), (-297.8, 0)]), _m("past", _line(-297.8, 0, -200, 0))]
+    net, sm, _pr, _js = _posed(ms)
+    keys = [str(m.key) for m in net.members]
+    assert {"bit", "lane"} <= {k for i, k in enumerate(keys) if (sm.member == i).sum() == 1}
+    z, lean = 5.0 + 0.02 * sm.xy[:, 0], np.full(len(sm), 0.03)
+    part = region.Part({}, region._segments(outputs.profiles(net, sm, z)), 0.0, {}, leans=region._leans(net, sm, z, lean))
+    got, leans, _grades = region._given(net, sm, [part])
+    assert np.abs(got - z).max() < 1e-9 and np.abs(leans[sm.member == keys.index("lane")] - 0.03).max() < 1e-9
+
+
 def test_a_road_s_far_end_is_not_a_second_height_where_its_junction_leaves_it():
     # (Vienna, the S1 at Rautenweg: the motorway runs 530 m to a fork and on into a tunnel. Its one sample in the fork's
     # junction was kept at two heights, the fork's and its far end's; the tunnel, solved later, began at the far end's)
