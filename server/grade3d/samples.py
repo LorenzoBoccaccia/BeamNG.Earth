@@ -50,7 +50,9 @@ class Samples:
     shared: list = field(default_factory=list)      # (shared_ground: the roads on the ground that are one pavement)
     runs: tuple = None      # (shared_ground's, for unstacked: every overlap of two carriageways, its stretch; the stretches that
                             # run into a join; each sample's level)
-    folds: list = field(default_factory=list)       # (folds.read's of each path)
+    folds: list = field(default_factory=list)       # (folds.read's of each path; one over the place where a loop ends and begins
+                                                    # has its first station after its second)
+    loops: set = field(default_factory=set)         # (the paths whose line ends on its own first point, joined there)
     even: list = field(default_factory=list)        # (each path's arc lengths at its parts' even steps, no sample moved or put in: grid)
     heading: np.ndarray = None                      # ((N,) rad: the road's own, folds.headings; 0 on a path with no fold)
 
@@ -108,15 +110,35 @@ def line(net, path):
     return placed(xy[keep]), s[keep]
 
 
-def _fold(network, path):
-    """(folds.read's of the path, its folds.headings) off its own line."""
+def _loops(network):
+    """The paths whose two ends are one place of the map, joined to each other there."""
+    out = set()
+    for a, sa, b, sb in network.joins:
+        (p, s), (q, t) = network.path_s(a, sa), network.path_s(b, sb)
+        if p == q and min(s, t) <= EVENT_MERGE_M and max(s, t) >= float(network.paths[p].length) - EVENT_MERGE_M:
+            xy, _arc = line(network.net, network.paths[p])
+            if len(xy) > 3 and np.hypot(*(xy[0] - xy[-1])) <= _gsh.NODE_EPS_M:
+                out.add(p)
+    return out
+
+
+def _fold(network, path, loop):
+    """(folds.read's of the path, its folds.headings) off its own line; loop: the line goes on over its first point."""
     xy, arc = line(network.net, path)
     k = [np.clip(np.searchsorted(path.start, arc, side) - 1, 0, len(path.parts) - 1) for side in ("left", "right")]
     ms = [network.members[i] for i, _forward in path.parts]     # (a vertex between two parts has one either side)
     ground = np.array([m.kind == "ground" for m in ms])
     if len(xy) < 3 or not ground.any():
         return [], None
-    got = _folds.read(xy, arc, np.array([float(m.lane) for m in ms])[k[1]], ground[k[0]] & ground[k[1]])
+    half, ground = np.array([float(m.lane) for m in ms])[k[1]], ground[k[0]] & ground[k[1]]
+    if loop:                            # (once round before it and once after: each vertex has its own two pieces)
+        ground[0] &= ground[-1]
+        L, once = float(arc[-1]), slice(0, -1)
+        xy, arc = np.r_[xy[once], xy[once], xy], np.r_[arc[once] - L, arc[once], arc + L]
+        half, ground = np.r_[half[once], half[once], half], np.r_[ground[once], ground[once], ground[once], ground[0]]
+        got = [(a, b - L if b > L else b, d) for a, b, d in _folds.read(xy, arc, half, ground) if 0.0 <= a < L]
+    else:
+        got = _folds.read(xy, arc, half, ground)
     return got, _folds.headings(xy, arc) if got else None
 
 
@@ -183,9 +205,10 @@ def sample(network, layers=()):
             p, sp = network.path_s(i, si)
             events[p].append(sp)
     xys, ss, mems, hs, off, folds, ways, even = [], [], [], [], [0], [], [], []
-    for path, ev in zip(network.paths, events):
+    loops = _loops(network)
+    for p, (path, ev) in enumerate(zip(network.paths, events)):
         h = min(float(path.length), STEP_M)
-        got, way = _fold(network, path)
+        got, way = _fold(network, path, p in loops)
         folds.append(got)
         ev += [v for a, b, _d in got for v in (a, b)]
         s = grid(path.length, ev, starts=path.start[1:])
@@ -206,7 +229,7 @@ def sample(network, layers=()):
         crossings.append(locate(network, ss, x.a, x.sa) + locate(network, ss, x.b, x.sb) + (x,))
     cat = (lambda v, w: np.concatenate(v) if v else np.zeros(w))
     sm = Samples(cat(xys, (0, 2)).reshape(-1, 2), np.asarray(off, np.int64), cat(ss, 0), h,
-                 cat(mems, 0).astype(np.int64), joins, crossings, folds=folds, even=even, heading=cat(ways, 0))
+                 cat(mems, 0).astype(np.int64), joins, crossings, folds=folds, loops=loops, even=even, heading=cat(ways, 0))
     from dataclasses import replace
     from . import layers as _layers
     sm.shared = shared_ground(network, sm, _layers.Reach(network))

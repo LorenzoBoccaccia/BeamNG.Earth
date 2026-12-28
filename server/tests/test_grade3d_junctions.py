@@ -806,3 +806,67 @@ def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     assert abs(b - a - 8.0) < 0.6 and abs(d) == 4.0
     edge = np.interp([a, b], s, z[k]) + d * np.interp([a, b], s, js.lean[k])
     assert abs(edge[0] - edge[1]) < 0.03, edge
+
+
+def _loop(turn, cuts=(), cls="residential"):
+    """A ring of 40 m radius through the places turn (degrees, the first where it closes), in ways of its own between the cuts."""
+    at = (0, *cuts, len(turn) - 1)
+    ring = 40.0 * np.stack([np.cos(np.radians(turn)), np.sin(np.radians(turn))], axis=1)
+    return [_m("ring%d" % k, ring[a:b + 1], cls=cls) for k, (a, b) in enumerate(zip(at, at[1:]))]
+
+
+def _seam(net, sm, js, z):
+    """((height, grade, cross slope) of the ring at its first sample, at its last, m between the two)."""
+    k = sm.of(_path(net, "ring0"))
+    grade = np.gradient(z[k], sm.s[k], edge_order=2)
+    return (*(np.array([z[k][i], grade[i], js.lean[k][i]]) for i in (0, -1)), float(np.hypot(*(sm.xy[k][0] - sm.xy[k][-1]))))
+
+
+def _hill(xy):
+    return 10.0 + 0.05 * xy[:, 0] + 0.03 * xy[:, 1] + 1.0 * np.sin(xy[:, 1] / 15.0)
+
+
+def test_a_road_that_ends_where_it_begins_is_one_surface_there():
+    # (Popoli's service ring, 0.10 m between its two ends, #1045)
+    even, square = np.linspace(0.0, 360.0, 49), np.linspace(0.0, 360.0, 5)
+    for turn, cuts in ((even, ()), (even, (20,)), (even, (12, 24, 36)), (square, ()), (square, (2,))):
+        linenet.reset()
+        net, sm, pr, js, z = _solve(_loop(turn, cuts), _hill)
+        first, last, apart = _seam(net, sm, js, z)
+        assert apart < 0.01 and abs(first[0] - last[0]) < 1e-6 and abs(first[2] - last[2]) < 5e-3, (len(turn), cuts, first, last)
+        # (within a corner the grade turns with the road from one sample to the next: too fast to read it off them)
+        assert abs(first[1] - last[1]) < (5e-3 if turn is even else 0.1), (len(turn), cuts, first, last)
+        assert np.abs(z - _hill(sm.xy)).max() < 0.7, (len(turn), cuts, np.abs(z - _hill(sm.xy)).max())
+
+
+def test_a_ring_that_closes_where_another_road_joins_it_is_on_one_surface_with_it():
+    for turn, cuts in ((np.linspace(0.0, 360.0, 49), (20,)), (np.linspace(0.0, 360.0, 5), ())):
+        linenet.reset()
+        net, sm, pr, js, z = _solve(_loop(turn, cuts) + [_m("street", _line(40, -300, 40, 300), cls="tertiary")], _hill)
+        first, last, _apart = _seam(net, sm, js, z)
+        assert abs(first[0] - last[0]) < 1e-3, (first, last)
+
+
+def test_a_road_whose_ends_are_apart_is_not_held_to_itself():
+    net, sm, pr, _js = _posed(_loop(np.linspace(0.0, 345.0, 24)), _hill)
+    assert not [c for c in pr.couplings if c[0] == c[2]]
+
+
+def test_a_ring_has_the_corners_its_line_has_and_stays_on_its_ground_wherever_its_ways_are_cut():
+    # (read off samples 4 m apart, a smooth ring of 24 points had 2 corners or 7 as its ways were cut, and their ties lifted it 1.2 m, #1038. The
+    # place it closes at is one of its corners like the others)
+    for n, corners, off in ((48, 0, 0.15), (24, 0, 0.15), (12, 12, 0.2), (4, 4, 0.25)):
+        heights = []
+        for cuts in ((), (n // 3, 2 * n // 3), (n // 4, n // 2, 3 * n // 4)):
+            linenet.reset()
+            net, sm, pr, js, z = _solve(_loop(np.linspace(0.0, 360.0, n + 1), cuts), _hill)
+            p = _path(net, "ring0")
+            k, got = sm.of(p), pr.chains[p]["corners"]
+            assert len(got) == corners, (n, cuts, got)
+            assert np.abs(z[k] - _hill(sm.xy[k])).max() < off, (n, cuts, np.abs(z[k] - _hill(sm.xy[k])).max())
+            for a, b, d in got:             # (one height at the inside edge, the closing corner's too)
+                edge = [np.interp(v, sm.s[k], z[k]) + d * np.interp(v, sm.s[k], js.lean[k]) for v in (a, b)]
+                assert abs(edge[0] - edge[1]) < 0.03, (n, cuts, a, b, edge)
+            heights.append(np.interp(np.linspace(0.0, 1.0, 400) * sm.s[k][-1], sm.s[k], z[k]))
+        # (not to the last bit: a road's samples and its curve's breakpoints start anew at each of its ways)
+        assert np.ptp(heights, axis=0).max() < 0.2, (n, np.ptp(heights, axis=0).max())

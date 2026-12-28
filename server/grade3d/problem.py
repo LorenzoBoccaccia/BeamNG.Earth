@@ -262,7 +262,7 @@ def part(ch, i0, i1):
     out.update(s=s[i0:i1 + 1] - s[i0], ds=ch["ds"][i0:i1], glim=ch["glim"][i0:i1], step=ch["step"],
                line=None if ch["line"] is None else ch["line"][i0:i1 + 1])
     for k in ("folds", "corners"):
-        out[k] = [(a - s[i0], b - s[i0], d) for a, b, d in ch[k] if a >= s[i0] and b <= s[i1]]
+        out[k] = [(a - s[i0], b - s[i0], d) for a, b, d in ch[k] if min(a, b) >= s[i0] and max(a, b) <= s[i1]]
     for k in ("starts", "mouths", "events", "must"):
         v = np.asarray(ch[k], np.float64)
         out[k] = v[(v >= s[i0]) & (v <= s[i1])] - s[i0]
@@ -402,6 +402,8 @@ def pose(network, samples, laws, lines=None):
         pr.why.append(why)
     for k, (pa, ia, pb, ib) in enumerate(samples.joins):
         add((pa, ia, pb, ib, "eq", 0.0), ("join", k))
+        if pa == pb and {ia, ib} == {0, samples.of(pa).stop - samples.of(pa).start - 1}:
+            continue                    # (a road that ends where it begins: one surface there, its grade that surface's, surfaces)
         for (p, i, q, j) in ((pa, ia, pb, ib), (pb, ib, pa, ia)):
             n = samples.of(p).stop - samples.of(p).start
             if i % n in (0, n - 1) and n > 1:

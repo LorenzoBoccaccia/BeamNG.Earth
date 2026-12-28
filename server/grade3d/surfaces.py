@@ -15,6 +15,9 @@ Inside a corner tighter than its own lanes a road is over itself: a point there 
 two are at one height at the inside edge of its lanes (folds; solve._corner_rows, _fold_rows): a car's inside wheel climbed 0.11 to
 0.18 m from the one to the other in a metre at Tamar, Silistra and Vienna's Kennedybruecke.
 
+A road that ends where it begins is one surface with itself there: its last sample is on its first's (_closing, #1045), and a
+fold may go on over that place (samples.loops).
+
 The chains get folds [(station, station, m to the left)], each station a sample's, corners, those of them on its own surface alone, and, one value a sample: heading (rad, the road's own), tilt (whether the cross slope is an unknown there), bank0 (what it is measured from: the
 road's own superelevation, grading.bank), leans (the most it may be, inf where the surface it is on decides), ease (the most
 it changes a metre to the next sample), lane (its lanes' half width); and must, the stations its curve has breakpoints at."""
@@ -143,8 +146,11 @@ def lay(network, samples, chains, held):
         own[list(on.get(p, ()))] = False
         s = np.asarray(c["s"], np.float64)
         ends = [(int(np.abs(s - a).argmin()), int(np.abs(s - b).argmin()), d) for a, b, d in samples.folds[p]]
-        c["folds"] = [(float(s[i]), float(s[j]), d) for i, j, d in ends if i < j]
-        c["corners"] = [(float(s[i]), float(s[j]), d) for i, j, d in ends if i < j and own[i:j + 1].all()]
+        # (one over the place where a road ends and begins has its first station after its second: two folds, one corner)
+        last, over = len(s) - 1, {k for k, (a, b, _d) in enumerate(samples.folds[p]) if a > b}
+        runs = [[(i, last), (0, j)] if k in over else [(i, j)] for k, (i, j, _d) in enumerate(ends)]
+        c["folds"] = sorted((float(s[i]), float(s[j]), d) for run, (_i, _j, d) in zip(runs, ends) for i, j in run if i < j)
+        c["corners"] = [(float(s[i]), float(s[j]), d) for run, (i, j, d) in zip(runs, ends) if i != j and all(own[u:v + 1].all() for u, v in run)]
         c["heading"] = samples.heading[samples.of(p)]
         # (its curve has breakpoints of its own at a fold's ends and half way)
         c["must"] = np.unique([v for a, b, _d in c["folds"] for v in (a, (a + b) / 2.0, b)])
@@ -183,7 +189,27 @@ def lay(network, samples, chains, held):
             level = pb in joined.get((pa, i), ()) and abs(d) < 0.01       # (the map's own join holds the two at one height)
             out.append((pa, i, pb, j, "on", d, float(t), (float(u @ v), float(u[0] * v[1] - u[1] * v[0])), not level,
                         i in tangent))
-    _slopes(samples, chains, road, on, out)
+    ends = _closing(samples, on)
+    for p, i, j in ends:
+        xy = samples.xy[samples.of(p)]
+        u, v = _unit(xy, i - 1, i + 1), _unit(xy, j, j + 1)
+        # (a line that closes is one line there, as at any other place of it: what it turns is in its fold, solve._turns)
+        turn = (1.0, 0.0) if p in samples.loops else (float(u @ v), float(u[0] * v[1] - u[1] * v[0]))
+        out.append((p, i, p, j, "on", 0.0, 0.0, turn, False, True))
+    _slopes(samples, chains, road, {p: {*on.get(p, ()), *(i for q, i, _j in ends if q == p)} for p in {*on, *(e[0] for e in ends)}}, out)
+    return out
+
+
+def _closing(samples, on):
+    """[(path, its end's sample, the other's)] of the joins of a path's two ends to each other: the first is on the second's surface.
+    None where another road's surface has both; where it has one, the other is on that one's."""
+    out = []
+    for pa, ia, pb, ib in samples.joins:
+        last = int(samples.off[pa + 1] - samples.off[pa]) - 1
+        if pa == pb and {ia, ib} == {0, last}:
+            free = [i for i in (last, 0) if i not in on.get(pa, ())]
+            if free:
+                out.append((pa, free[0], last - free[0]))
     return out
 
 
