@@ -119,7 +119,7 @@ def basis(curve, s, d=0):
         second = curve.__dict__["_second_rows"] = _curvature_rows(curve) @ D
     if d == 1:
         return _cancelled(curve, s, exact(_design(s, u[1:-1], 2) @ D), second)
-    if d == 2:
+    if d == 2:                  # (a control's term here passes through 0 between breakpoints: a row at such a station can have one near 0)
         return exact(_design(s, u[2:-2], 1) @ second)
     raise ValueError("d is 0, 1 or 2: %r" % (d,))
 
@@ -128,10 +128,8 @@ def _cancelled(curve, s, G, second):
     """The grade's rows G at stations s, a term the grid of places (network.PLACE_M) alone keeps from 0 at 0. At a breakpoint between equal
     spans the middle control's term is 0; the grid leaves such spans up to a step apart and the term at 1e-8, and HiGHS's dual
     simplex did not end on sixteen of them (Zurich's Duttweilerbruecke, #1026).
-    The bound: with a and b the lengths of the grade's two coefficients (grade_rows' denominators) and h, k the spans on either
-    side, the term is 3 (k / a - h / b) / (h + k). Each of its five breakpoints is off by PLACE_M / 2 at most, which moves it by
-    3 PLACE_M (1 / a + 1 / b) / (h + k) at most: PLACE_M / 2 times the same control's term in z''. So a term is 0 where its zero is
-    within half a step of the station.
+    The bound: each breakpoint is off by PLACE_M / 2 at most, which moves the term by PLACE_M / 2 times the same control's term in
+    z'' at most (z'' is the grade's slope): a term is 0 where its zero is within half a step of the station.
     What it was goes to the two controls beside it, by their distances: a level road's grade stays 0 and a straight slope's its
     slope. On a bend the grade is read as if half a step away at most: PLACE_M / 2 times z'', 3e-8 on a curve of 15 m."""
     from .network import PLACE_M
