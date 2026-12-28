@@ -401,6 +401,8 @@ def pose(network, samples, laws, lines=None):
         pr.why.append(why)
     for k, (pa, ia, pb, ib) in enumerate(samples.joins):
         add((pa, ia, pb, ib, "eq", 0.0), ("join", k))
+        if pa == pb and {ia, ib} == {0, samples.of(pa).stop - samples.of(pa).start - 1}:
+            continue                    # (a road that ends where it begins: one surface there, its grade that surface's, surfaces)
         for (p, i, q, j) in ((pa, ia, pb, ib), (pb, ib, pa, ia)):
             n = samples.of(p).stop - samples.of(p).start
             if i % n in (0, n - 1) and n > 1:

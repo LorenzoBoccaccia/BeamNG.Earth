@@ -728,3 +728,51 @@ def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():
     assert abs(b - a - 8.0) < 0.6 and abs(d) == 4.0
     edge = np.interp([a, b], s, z[k]) + d * np.interp([a, b], s, js.lean[k])
     assert abs(edge[0] - edge[1]) < 0.03, edge
+
+
+def _loop(turn, cuts=(), cls="residential"):
+    """A ring of 40 m radius through the places turn (degrees, the first where it closes), in ways of its own between the cuts."""
+    at = (0, *cuts, len(turn) - 1)
+    ring = 40.0 * np.stack([np.cos(np.radians(turn)), np.sin(np.radians(turn))], axis=1)
+    return [_m("ring%d" % k, ring[a:b + 1], cls=cls) for k, (a, b) in enumerate(zip(at, at[1:]))]
+
+
+def _seam(net, sm, js, z):
+    """((height, slope (2,)) of the ring's surface at its first sample, at its last, m between the two)."""
+    p = _path(net, "ring0")
+    xy, z, lean = (v[sm.of(p)] for v in (sm.xy, z, js.lean))
+    grade = np.gradient(z, sm.s[sm.of(p)], edge_order=2)
+    out = []
+    for i, j, k in ((0, 0, 1), (-1, -2, -1)):
+        way = xy[k] - xy[j]
+        ds = np.hypot(*way)
+        out.append((z[i], grade[i] * way / ds + lean[i] * np.array([-way[1], way[0]]) / ds))
+    return (*out, float(np.hypot(*(xy[0] - xy[-1]))))
+
+
+def _hill(xy):
+    return 10.0 + 0.05 * xy[:, 0] + 0.03 * xy[:, 1] + 1.0 * np.sin(xy[:, 1] / 15.0)
+
+
+def test_a_road_that_ends_where_it_begins_is_one_surface_there():
+    # (Popoli's service ring, 0.10 m between its two ends, #1045)
+    even, square = np.linspace(0.0, 360.0, 49), np.linspace(0.0, 360.0, 5)
+    for turn, cuts in ((even, ()), (even, (20,)), (even, (12, 24, 36)), (square, ()), (square, (2,))):
+        linenet.reset()
+        net, sm, pr, js, z = _solve(_loop(turn, cuts), _hill)
+        (h0, slope0), (h1, slope1), apart = _seam(net, sm, js, z)
+        assert apart < 0.01 and abs(h0 - h1) < 1e-6 and np.abs(slope0 - slope1).max() < 5e-3, (len(turn), cuts, h1 - h0, slope0, slope1)
+        assert np.abs(z - _hill(sm.xy)).max() < 0.7, (len(turn), cuts, np.abs(z - _hill(sm.xy)).max())
+
+
+def test_a_ring_that_closes_where_another_road_joins_it_is_on_one_surface_with_it():
+    for turn, cuts in ((np.linspace(0.0, 360.0, 49), (20,)), (np.linspace(0.0, 360.0, 5), ())):
+        linenet.reset()
+        net, sm, pr, js, z = _solve(_loop(turn, cuts) + [_m("street", _line(40, -300, 40, 300), cls="tertiary")], _hill)
+        (h0, slope0), (h1, slope1), _apart = _seam(net, sm, js, z)
+        assert abs(h0 - h1) < 1e-3 and np.abs(slope0 - slope1).max() < 5e-3, (h1 - h0, slope0, slope1)
+
+
+def test_a_road_whose_ends_are_apart_is_not_held_to_itself():
+    net, sm, pr, _js = _posed(_loop(np.linspace(0.0, 345.0, 24)), _hill)
+    assert not [c for c in pr.couplings if c[0] == c[2]]
