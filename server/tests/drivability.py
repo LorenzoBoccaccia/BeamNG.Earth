@@ -222,13 +222,26 @@ def _hook_cells(site, md, name):
     """Each replayed roads cell as MapData.cell hands it to the game (mapdata._decoded_layer): its eight neighbours
     (neighbours.neighbours_hook: lane flow, a road's home cell, regional classes). Without them a replay planned other roads than the game builds (2026-11-12: S1 Rautenweg 176.9
     against the game's 212.6). The cell id (_bnge_cell: roads._FACTS_MEM keeps a cell's facts by it) names the site and
-    its kept radius: a pool process measures one site after another."""
+    its roads (_roads_digest): a process may replay one site after another, or a site again with other roads."""
     import mapcells
     import neighbours
-    tag = f"drivability:{name}:{KEEP_M_SITE.get(name, KEEP_M)}"
+    tag = f"drivability:{name}:{_roads_digest(site.cells)}"
     for key, f in site.cells.items():
         k = mapcells.CellKey(*(int(v) for v in key.split("/")))
         f.__dict__.update(_bnge_cell=(key, "roads", tag), _bnge_neighbours=neighbours.neighbours_hook(md, k))
+
+
+def _roads_digest(cells):
+    """A name for the roads of all the cells ({key: Features}): the same for the same roads, another where anything of any
+    cell's differs (a cell's facts read its neighbours' roads too). Named by the site alone, a second replay of Maillot
+    with other lines in one process took the first one's facts: a road 1.76 m off (#1053)."""
+    h = hashlib.sha256()
+    for key in sorted(cells):
+        for name, a in sorted(cells[key].to_arrays("").items()):
+            a = np.asarray(a)
+            h.update(repr((str(key), name, a.dtype.str, a.shape)).encode())
+            h.update(repr(a.tolist()).encode() if a.dtype.hasobject else a.tobytes())
+    return h.hexdigest()
 
 
 APPROACH_HALF_M = 150.0  # m: the square graded first round an approach point
