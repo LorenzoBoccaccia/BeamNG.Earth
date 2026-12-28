@@ -97,6 +97,12 @@ def _pieces(s, a, b):
     return a, b
 
 
+def _whole(folds, a, b):
+    """The core a .. b with every fold [(first sample, last)] of its road it starts or ends within: a fold is one program's, or
+    nothing holds its two ends (Popoli's 60dfe0e9: its inside edge 0.3 m apart at a corner a core of one sample stood on)."""
+    return min([a] + [i for i, j in folds if i < a < j]), max([b] + [j for i, j in folds if i < b < j])
+
+
 def _why(r):
     """The groups of the rows that contradict each other in a program with no answer, the heaviest first."""
     y = np.abs(r.ray) if r.ray is not None else np.zeros(0)
@@ -184,6 +190,7 @@ class Junctions:
             for p in range(len(off) - 1):
                 o, s = int(off[p]), self.sm.s[self.sm.of(p)]
                 last, runs = len(s) - 1, []
+                folds = [np.searchsorted(s, [u, v]).tolist() for u, v, _d in self.pr.chains[p]["folds"]]
                 met = np.flatnonzero(tied[o:off[p + 1]])
                 cut = np.flatnonzero(self.cuts[o:off[p + 1]] & ~self.pr.off[o:off[p + 1]] & ~self.deck[o:off[p + 1]])
                 if len(cut) and len(met):
@@ -200,8 +207,9 @@ class Junctions:
                 mine = []
                 for a, b in runs:
                     seg = not firm[o + a:o + b + 1].any()       # (a street at its ground under a bridge or over a tunnel)
+                    a, b = _whole(folds, a, b)
                     if not seg:
-                        a, b = _pieces(s, a, b)
+                        a, b = _whole(folds, *_pieces(s, a, b))
                     else:
                         a, b = 0 if s[a] < KNOT_M else a, last if s[last] - s[b] < KNOT_M else b
                         if a == b and last > 0:                 # (two samples at least: its end has a grade)

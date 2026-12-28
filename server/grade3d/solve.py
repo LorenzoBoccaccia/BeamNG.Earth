@@ -644,7 +644,7 @@ def _profile(chains, joined, off, coff, N, Z):
     return out
 
 
-def _law_rows(chains, coff, N, bp_at, Dd, span):
+def _law_rows(chains, off, coff, N, bp_at, Dd, span, E, bank0):
     """The rows of the laws that may give way (the user, 2026-12-23, #555), lo - excess <= row x controls <= hi + excess, the
     excess in g: {M csr (k, N), lim (k,) the larger of |lo| and hi, lo (k,), hi (k,): the class's own limit either way, and its
     terrain's the way its terrain goes alone (AGENTS.md 3), a grade no steeper than its ground is there: tau rings where its
@@ -654,6 +654,8 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
     - z'' at each breakpoint, by its vertical curve law and by its drive law, a row each: v^2 |z''| / g, v the speed the
       law is read at. The curve law's is the road's own there (the chain's "v", laws.driven), so a fast road resists by
       itself; the drive law's is the speed it is written at, its class's (laws.drive_radius);
+      Within a fold it is the grade's change beyond a plane's, over the road between two samples (_turns): "add" (k,), what
+      the road's own superelevation is of it;
     - the grade's coefficients and the segments of _grade_span: the grade is the g along the road, times (v / REF)^2."""
     from . import laws as _laws
     M, lim, lows, highs, g, m, group, where = [], [], [], [], [], [], [], []
@@ -686,30 +688,50 @@ def _law_rows(chains, coff, N, bp_at, Dd, span):
         m.append(np.r_[den[on] / 3.0, seg] * (_speed(c, at) * 3.6 / _laws.REF_KMH) ** 2)
         group += [("grade", p)] * len(at)
         where.append(at)
-    k0 = 0
+    k0, adds = 0, [np.zeros(sum(len(v) for v in m))]
     for p, u in bp_at:
         c = chains[p]
         rows = np.arange(k0, k0 + len(u))
         k0 += len(u)
+        turns, free = list(_turns(c)), ~np.any([(u > a + 1e-9) & (u < b - 1e-9) for a, b, _d in c.get("folds", ())] or [np.zeros(len(u), bool)], axis=0)
         b, own = _bounds(c, u), _bounds({**c, "land": np.zeros(len(c["s"]), bool)}, u)["curve"]
         bend = np.asarray(_curves.basis(c["curve"], u, 2) @ np.asarray(c["tau"], np.float64)).ravel()
         cv, dr = np.where(b["curve"] > 0, b["curve"], np.inf), np.where(b["drive"] > 0, b["drive"], np.inf)
         # (the drive law's radius is V^2 / (DRIVE_LIFT_G g), V its class's speed: V^2 / g is DRIVE_LIFT_G times it)
         for law, least, per in (("curve", cv, _speed(c, u) ** 2 / _laws.DRIVE_G),
                                 ("drive", dr, _laws.DRIVE_LIFT_G * _limit(c, u, "drive"))):
-            on = np.flatnonzero(np.isfinite(least))
+            on = np.flatnonzero(np.isfinite(least) & free)
             if len(on):
+                adds.append(np.zeros(len(on)))
                 M.append(Dd[rows[on]])
                 sided(least[on], own[on] if law == "curve" else least[on], bend[on], bend[on])
                 g.append(per[on])
                 m.append(span[rows[on]])
                 where.append(np.asarray(u, np.float64)[on])
                 group += [(law, p)] * len(on)
+        for i, cos, sin, ds in turns:
+            s = np.asarray(c["s"], np.float64)
+            mid, o = np.array([(s[i] + s[i + 1]) / 2.0]), int(off[p]) + i
+            G = sp.csr_matrix(_curves.basis(c["curve"], s[[i, i + 1]], 1))
+            row = (cos * _shift(G[1] - G[0], int(coff[p]), N) - sin * (E[o] + E[o + 1])) / ds
+            b, own = _bounds(c, mid), _bounds({**c, "land": np.zeros(len(s), bool)}, mid)["curve"]
+            bend = np.atleast_1d(cos * float(((G[1] - G[0]) @ np.asarray(c["tau"], np.float64))[0]) / ds)
+            for law, per in (("curve", _speed(c, mid) ** 2 / _laws.DRIVE_G), ("drive", _laws.DRIVE_LIFT_G * _limit(c, mid, "drive"))):
+                if 0.0 < b[law][0] < np.inf:
+                    add = np.array([-sin * (bank0[o] + bank0[o + 1]) / ds])
+                    M.append(row)
+                    sided(b[law], own if law == "curve" else b[law], bend, bend)
+                    lows[-1], highs[-1] = lows[-1] - add, highs[-1] - add
+                    adds.append(add)
+                    g.append(per)
+                    m.append(np.array([ds]))
+                    where.append(mid)
+                    group.append((law, p))
     if not M:
         return dict(M=sp.csr_matrix((0, N)), lim=np.zeros(0), lo=np.zeros(0), hi=np.zeros(0), g=np.zeros(0),
-                    m=np.zeros(0), group=[], at=np.zeros(0))
+                    m=np.zeros(0), group=[], at=np.zeros(0), add=np.zeros(0))
     return dict(M=sp.vstack(M, format="csr"), lim=np.concatenate(lim), lo=np.concatenate(lows), hi=np.concatenate(highs),
-                g=np.concatenate(g), m=np.concatenate(m), group=group, at=np.concatenate(where))
+                g=np.concatenate(g), m=np.concatenate(m), group=group, at=np.concatenate(where), add=np.concatenate(adds))
 
 
 def _tie_rows(couplings, off, ab, Z, chains, sl):
@@ -747,7 +769,7 @@ def past(problem, lp, x):
     laws, base = lp.lay["laws"], lp.lay["base"]
     k = len(laws["lim"])
     e = np.asarray(x[base:base + 4 * k], np.float64).reshape(4, k).sum(axis=0)
-    total = np.abs(laws["M"] @ np.asarray(x[:lp.lay["N"]], np.float64)) * laws["g"]
+    total = np.abs(laws["M"] @ np.asarray(x[:lp.lay["N"]], np.float64) + laws["add"]) * laws["g"]
     most = {}
     for i in np.flatnonzero(e > PAST_G).tolist():
         g = laws["group"][i]
@@ -843,17 +865,52 @@ def _surface_rows(problem, off, coff, N, Z, E, bank0):
     return _curves.exact(sp.vstack(M, format="csr")), np.asarray(rhs), who
 
 
+def _turns(c):
+    """(i, cos, sin, ds) of each two samples i and i + 1 of chain c within one of its folds, ds m apart: of half the angle the
+    road turns left between them. Seen from its heading half way round, the slope of the surface (grade g, cross slope e)
+    changes from the one to the other, beyond a plane's, by
+        cos (e' - e) + sin (g + g')   across, and   cos (g' - g) - sin (e + e')   along (#1038)."""
+    s = np.asarray(c["s"], np.float64)
+    for a, b, _d in c.get("folds", ()):
+        for i in range(int(np.searchsorted(s, a - 1e-9)), int(np.searchsorted(s, b - 1e-9))):
+            half = float(c["heading"][i + 1] - c["heading"][i]) / 2.0
+            yield i, float(np.cos(half)), float(np.sin(half)), float(s[i + 1] - s[i])
+
+
+def _fold_rows(chains, off, coff, N, E, bank0):
+    """{as _near_rows'}: within a fold, _ease_rows' law of what the cross slope changes beyond a plane's (_turns). A lane at
+    Popoli, 9 % down a turn of 29.5 degrees, stood 0.84 m over its ground: held to the easing alone, only its going level
+    there kept its inside edge at one height (#1038). Where both samples are on another road's surface, that decides."""
+    M, lo, hi, m, k = [], [], [], [], []
+    for p, c in enumerate(chains):
+        for i, cos, sin, ds in _turns(c):
+            if np.isinf(c["leans"][i]) and np.isinf(c["leans"][i + 1]):
+                continue
+            edge, o, at = float(c["lane"][i]), int(off[p]) + i, [float(c["s"][i]), float(c["s"][i + 1])]
+            G = sp.csr_matrix(_curves.basis(c["curve"], at, 1))
+            M.append(edge * (cos * (E[o + 1] - E[o]) + sin * _shift(G[0] + G[1], int(coff[p]), N)))
+            own, most = edge * cos * (bank0[o + 1] - bank0[o]), edge * float(c["ease"][i]) * ds
+            lo.append(-most - own)
+            hi.append(most - own)
+            m.append(ds)
+            k.append(-1 - p)
+    return dict(M=M, lo=lo, hi=hi, m=m, k=k)
+
+
 def _ease_rows(chains, off, E):
     """{as _tie_rows'}, its "k" the chain p as -1 - p: the height of a carriageway's
     edge over its line changes by what it may ease to the next sample (surfaces), to a road level across where the unknowns
-    stop. It gives way where two surfaces the road joins are nearer each other than that takes."""
+    stop. It gives way where two surfaces the road joins are nearer each other than that takes. Within a fold: _fold_rows."""
     M, lim, m, k = [], [], [], []
     for p, c in enumerate(chains):
         on = np.asarray(c.get("tilt", ()), bool)
         if not on.any():
             continue
         s, given, o = np.asarray(c["s"], np.float64), on & ~np.isfinite(np.asarray(c["leans"], np.float64)), int(off[p])
+        fold = {i for i, *_t in _turns(c)}
         for i in np.flatnonzero((on[:-1] | on[1:]) & ~(given[:-1] & given[1:])).tolist():      # (both on a surface: it decides)
+            if i in fold:
+                continue
             edge, ds = float(c["lane"][i]), float(s[i + 1] - s[i])
             M.append(edge * (E[o + i + 1] - E[o + i]))
             lim.append(edge * float(c["ease"][i]) * ds)
@@ -887,7 +944,7 @@ def _near_rows(chains, off, Z, E, bank0, sl, under):
 
 def _corner_rows(chains, off, coff, N, E, bank0, unit):
     """{as _near_rows', "cost" what a m of its excess costs}: the two legs of a corner tighter than its lanes at one height at their inside edge
-    (surfaces.corners). A step there is a metre of road bent by so much, and is weighed against the earth as a vertical
+    (folds). A step there is a metre of road bent by so much, and is weighed against the earth as a vertical
     curve is (CURVE_SHARE of LAW_W up to LAW_KNEE_G, all of it past that), not before it (m 0: _tie_rows' order): before it, 3 cm
     at a kink of Compiegne's ring lifted a primary 0.9 m."""
     M, lo, hi, cost, k = [], [], [], [], []
@@ -965,7 +1022,7 @@ def program(problem):
     tubes = _profile(chains, joined, off, coff, N, Z)
     Rt = _curves.exact(sp.vstack([r for _p, r, _w in tubes], format="csr")) if tubes else sp.csr_matrix((0, N))
     kt = Rt.shape[0]
-    laws = _law_rows(chains, coff, N, bp_at, Dd, span)
+    laws = _law_rows(chains, off, coff, N, bp_at, Dd, span, E, bank0)
     kl = len(laws["lim"])
     lifts = _lifts(chains, couplings, ab, np.asarray(Z @ tau).ravel(), off)
     ku = len(lifts)
@@ -973,6 +1030,9 @@ def program(problem):
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
     under = _under(chains, couplings)
     ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
+    fold = _fold_rows(chains, off, coff, N, E, bank0)
+    for name, more in fold.items():
+        near[name] = near[name] + more
     corner = _corner_rows(chains, off, coff, N, E, bank0, unit)
     price = corner.pop("cost")
     for name, more in corner.items():

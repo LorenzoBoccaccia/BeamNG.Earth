@@ -1,9 +1,10 @@
 """grade3d.junctions: which stretch of each road an intersection holds, and the heights where it hands a road over (#791)."""
 import numpy as np
 
+import grading
 import linenet
 from gradeshapes import Member, TRAIN_HALF_M
-from grade3d import curves, ground, junctions, laws, layers, network, outputs, problem, region, samples, surfaces
+from grade3d import curves, folds, ground, junctions, laws, layers, network, outputs, problem, region, samples, surfaces
 
 
 def _line(x0, y0, x1, y1, step=10.0):
@@ -643,12 +644,56 @@ def test_a_corner_is_where_the_lanes_fold_however_the_line_is_drawn_and_wherever
             assert d == 4.0 and abs(a - (100.0 + edge)) < 0.3 and abs(s[-1] - b - (100.0 + edge)) < 0.3, (name, got)
 
 
+def test_a_corner_beside_a_straight_line_s_vertex_is_a_corner_whichever_way_that_one_is_rounded():
+    # (a vertex that turns by round-off alone made one curve of itself and the corner after it, 10 m of road)
+    for off in (-1e-7, 0.0, 1e-7):
+        linenet.reset()
+        line = np.array([[-100.0, 0.0], [-20.0, 0.0], [-10.0, off], [0.0, 0.0], [8.7, 4.93], [87.0, 49.3]])
+        net, _sm, pr, _js = _posed([_m("bend", line, cls="residential")])
+        assert len(pr.chains[_path(net, "bend")]["corners"]) == 1, off
+
+
 def test_a_line_that_jogs_aside_folds_its_lanes_at_both_turns():
     # (Prague's Jizni spojka as captured: 25 degrees aside and back in 4 m, and each edge folds over 3 m of the road, #1029)
     linenet.reset()
     net, _sm, pr, _js = _posed([_m("jog", np.concatenate([_line(-100, 0, 0, 0)[:-1], np.array([[0.0, 0.0]]), _line(3.6, 1.7, 100, 1.7)]), cls="residential")])
     got = pr.chains[_path(net, "jog")]["corners"]
-    assert sorted(d for _a, _b, d in got) == [-4.0, 4.0] and all(b - a > 2.0 * surfaces.FOLD_M and 90.0 < a < b < 114.0 for a, b, _d in got), got
+    assert sorted(d for _a, _b, d in got) == [-4.0, 4.0] and all(b - a > 2.0 * folds.FOLD_M and 90.0 < a < b < 114.0 for a, b, _d in got), got
+
+
+def _kinked(turn, slope):
+    """(road's heights less the ground's, its samples' (x, y), its inside edge's step at the fold, its cross slopes, the fold's
+    samples) of a lane that turns left by turn (degrees) at the origin, on a plane that falls by slope along its way half round."""
+    linenet.reset()
+    way = lambda deg: np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))])
+    legs = np.concatenate([np.linspace(-120.0, 0.0, 13)[:, None] * way(0.0), np.linspace(10.0, 120.0, 12)[:, None] * way(turn)])
+    plane = lambda xy: 50.0 - slope * (xy @ way(turn / 2.0))
+    net, sm, pr, js, z = _solve([_m("lane", legs, cls="residential")], plane)
+    p, k = _path(net, "lane"), sm.of(_path(net, "lane"))
+    (a, b, d), = pr.chains[p]["corners"]
+    i, j = np.searchsorted(sm.s[k], [a, b])
+    edge = z[k] + d * js.lean[k]
+    return z[k] - plane(sm.xy[k]), sm.xy[k], edge[j] - edge[i], js.lean[k], (i, j)
+
+
+def test_a_road_turns_a_corner_on_a_plane_as_the_plane_does():
+    # (Popoli's lane f92bb9d5: 9 % down a turn of 29.5 degrees, 0.84 m over its ground to keep its inside edge at one height, #1038)
+    off, _xy, step, lean, (i, j) = _kinked(29.5, 0.09)
+    assert np.abs(off).max() < 0.08 and abs(step) < 0.01
+    # (its cross slope is the plane's on either leg, down to its left before the turn, to its right after it)
+    want = 0.09 * np.sin(np.radians(29.5 / 2.0))
+    assert abs(lean[i] + want) < 0.012 and abs(lean[j] - want) < 0.012, (lean[i], lean[j], want)
+
+
+def test_a_road_that_turns_a_corner_on_level_ground_is_level():
+    off, _xy, step, lean, _at = _kinked(29.5, 0.0)
+    assert np.abs(off).max() < 1e-3 and abs(step) < 1e-3 and np.abs(lean).max() < 1e-3
+
+
+def test_where_a_corner_asks_more_cross_slope_than_a_road_may_have_its_height_does_the_rest():
+    off, _xy, step, lean, (i, j) = _kinked(100.0, 0.17)
+    assert np.abs(lean).max() <= grading.BANK_E_MAX + 1e-6 and min(abs(lean[i]), abs(lean[j])) > 0.9 * grading.BANK_E_MAX
+    assert np.abs(off).max() > 0.2 and abs(step) < 0.1, (np.abs(off).max(), step)
 
 
 def test_a_corner_tighter_than_its_lanes_is_one_height_at_its_inside_edge():

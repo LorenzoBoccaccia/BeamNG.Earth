@@ -34,6 +34,22 @@ def test_one_call_and_holes_filled():
     assert np.allclose(raw, sm.xy[:, 0] * 0.05, atol=1e-9)
 
 
+def test_a_sample_put_in_leaves_the_ground_as_it_is():
+    # (the samples round one put in are nearer each other than the step the smoothing took them for: at Popoli up to 0.54 m, #1038)
+    hill = lambda xy: 12.0 * np.exp(-((xy[:, 0] - 200.0) / 25.0) ** 2)
+    alone = samples.sample(network.build([_m("a", [[0, 0], [400, 0]])]))
+    want = ground.smooth(alone, ground.read(hill, alone))
+    linenet.reset()
+    at = (169.4, 170.0, 170.6, 185.7, 214.3, 230.6)
+    ms = [_m("a", [[x, 0] for x in (0, *at, 400)])] + [_m("side%d" % k, [[x, 0], [x, 80]]) for k, x in enumerate(at)]
+    net = network.build(ms)
+    sm = samples.sample(net)
+    k = sm.of(next(p for p, path in enumerate(net.paths) if path.length > 300.0))
+    assert k.stop - k.start > len(alone)
+    got = ground.smooth(sm, ground.read(hill, sm))[k]
+    assert np.abs(got - np.interp(sm.s[k], alone.s, want)).max() < 0.05
+
+
 def test_a_spike_is_taken_out_and_the_ends_kept():
     sm = _sm()
     raw = ground.read(lambda xy: np.where(np.abs(xy[:, 0] - 200) < 3, 30.0, xy[:, 0] * 0.02), sm)

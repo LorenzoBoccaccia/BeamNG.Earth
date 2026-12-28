@@ -12,10 +12,10 @@ between its samples j and j + 1 at t of the way, d m to b's left of it, the angl
 - always: a's cross slope is the surface's slope across a (roads on the ground alone).
 
 Inside a corner tighter than its own lanes a road is over itself: a point there is as near to the one leg as to the other. The
-two are at one height at the inside edge of its lanes (corners; solve._corner_rows): a car's inside wheel climbed 0.11 to
+two are at one height at the inside edge of its lanes (folds; solve._corner_rows, _fold_rows): a car's inside wheel climbed 0.11 to
 0.18 m from the one to the other in a metre at Tamar, Silistra and Vienna's Kennedybruecke.
 
-The chains get corners [(station, station, m to the left)], and, one value a sample: tilt (whether the cross slope is an unknown there), bank0 (what it is measured from: the
+The chains get folds [(station, station, m to the left)], each station a sample's, corners, those of them on its own surface alone, and, one value a sample: heading (rad, the road's own), tilt (whether the cross slope is an unknown there), bank0 (what it is measured from: the
 road's own superelevation, grading.bank), leans (the most it may be, inf where the surface it is on decides), ease (the most
 it changes a metre to the next sample), lane (its lanes' half width); and must, the stations its curve has breakpoints at."""
 from types import SimpleNamespace
@@ -24,12 +24,7 @@ import numpy as np
 
 import grading as _grading
 
-from .samples import line as _line
-
 FREE_KNOTS = 2              # breakpoints in the link after a join: its height and tangent there and its bend are its own
-FOLD_M = 0.5                # m of road from a corner to where its inside edge stops being over itself, at least: less is no step
-FOLD_STEP_M = 0.25          # m: what that is read to
-DRAWN_M = 0.5               # m: a line drawn for a curve lies this near it at most, else its vertices are corners
 STEEPEST = 0.20             # the steepest cross slope a road can be asked for by a surface it joins (its road's grade)
 # The edge of a carriageway climbs this much more than its line at most as the road leans over (AASHTO's Green Book, table
 # 3-15, maximum relative gradients), by the speed it is driven at (km/h).
@@ -51,6 +46,15 @@ def _unit(xy, i, j):
     d = xy[min(j, len(xy) - 1)] - xy[max(min(i, len(xy) - 2), 0)]
     n = float(np.hypot(*d))
     return d / n if n > 0 else np.zeros(2)
+
+
+def _way(xy, i):
+    """The road's direction at the sample i of its line xy: half way between its two segments' there, however long each is. The
+    chord from the sample before to the one after leans to the longer: a sample put in 0.3 m from a bend turned Popoli's
+    51b05e80 by 33 degrees at its join, and the road joining it there left it 1.8 m down in its ground (#1038)."""
+    a, b = _unit(xy, max(i - 1, 0), max(i, 1)), _unit(xy, i, i + 1)
+    n = float(np.hypot(*(a + b)))
+    return (a + b) / n if n > 1e-9 else b
 
 
 def _closed(xy):
@@ -82,68 +86,6 @@ def _foot_on_pass(xy, j, reach, q):
             on.insert(0 if way < 0 else len(on), (on[end] + way) % n)
     foot = _foot(xy[[*on, on[-1] + 1]], q, not loop)
     return None if foot is None else (on[foot[0]], foot[1])
-
-
-def corners(xy, arc, s, lane, ground):
-    """[(s1, s2, d)] of the road whose own line is xy, its vertices at the arc lengths arc (samples.line), and whose samples are at s
-    (its lanes' half width lane and whether it is a road on the ground on its own surface, one a sample): the two stations of
-    each place where the inside edge of its lanes, d m to the left of the line, crosses itself. It does where the road turns
-    (_headings) tighter than its lanes, at one vertex or along a curve. Read on the chords between samples 4 m apart, every
-    curve was a row of corners: Popoli's SR17, 3.3 m to a side on a curve of 13 m, had 15 where nothing folds (#1029)."""
-    if len(xy) < 3 or len(s) < 3:
-        return []
-    at, (where, way) = arc[1:-1], _headings(xy, arc)
-    turned = np.interp(at + FOLD_M, where, way) - np.interp(at - FOLD_M, where, way)
-    # (the samples either side of each vertex, the one at it left out)
-    i0, i1 = np.searchsorted(s, at - 1e-6, side="left") - 1, np.searchsorted(s, at + 1e-6, side="right")
-    off = np.r_[0, np.cumsum(~np.asarray(ground, bool))]
-    own = (i0 >= 0) & (i1 < len(s))
-    own &= off[np.minimum(i1, len(s) - 1) + 1] == off[np.maximum(i0, 0)]
-    half = np.asarray(lane, np.float64)[np.clip(np.searchsorted(s, at, side="right") - 1, 0, len(s) - 1)]
-    bent = np.flatnonzero(own & (half * np.tan(np.minimum(np.abs(turned), 3.0) / 2.0) > FOLD_M))
-    out = []
-    for run in np.split(bent, np.flatnonzero((np.diff(at[bent]) > FOLD_M) | (np.diff(np.sign(turned[bent])) != 0)) + 1):
-        if not len(run):
-            continue
-        d = float(np.sign(turned[run[0]]) * half[run].max())
-        a, b = max(at[run[0]] - 3.0 * abs(d), s[0]), min(at[run[-1]] + 3.0 * abs(d), s[-1])
-        q = np.linspace(a, b, int(np.ceil((b - a) / FOLD_STEP_M)) + 1)
-        h = np.interp(q, where, way)
-        edge = np.column_stack([np.interp(q, arc, xy[:, 0]) - d * np.sin(h), np.interp(q, arc, xy[:, 1]) + d * np.cos(h)])
-        for x, y in _crossed(q, edge):  # (the corners of one bend: the widest)
-            if y - x > 2.0 * FOLD_M and x < at[run[-1]] and y > at[run[0]] and all(y <= p or x >= r for p, r, _d in out):
-                out.append((x, y, d))
-    return sorted(out)
-
-
-def _headings(xy, arc):
-    """(places, headings (rad)) of the road the line xy, its vertices at arc, is drawn for, straight between them: along a
-    curve it turns evenly from the middle of one piece to the middle of the next, however few vertices the curve has; at a
-    vertex by itself, all at once. Two vertices one after the other are on one curve where both turn the same way and the
-    piece between them leaves that curve by DRAWN_M at most."""
-    d = np.diff(xy, axis=0)
-    way = np.unwrap(np.arctan2(d[:, 1], d[:, 0]))
-    at, piece, turn = arc[1:-1], np.diff(arc), np.diff(way)
-    curve = np.r_[False, (turn[:-1] * turn[1:] > 0.0) & (piece[1:-1] * np.abs(turn[:-1] + turn[1:]) / 16.0 <= DRAWN_M), False]
-    before, after = np.where(curve[:-1], piece[:-1] / 2.0, 0.0), np.where(curve[1:], piece[1:] / 2.0, 0.0)
-    share = np.where(before + after > 0.0, before / np.maximum(before + after, 1e-12), 0.5)
-    where = np.column_stack([at - np.maximum(before, 1e-6), at, at + np.maximum(after, 1e-6)]).ravel()
-    return (np.maximum.accumulate(np.r_[arc[0], where, arc[-1]]),
-            np.r_[way[0], np.column_stack([way[:-1], way[:-1] + share * turn, way[1:]]).ravel(), way[-1]])
-
-
-def _crossed(q, line):
-    """[(q1, q2)] where the line, read at the places q along it, crosses itself, the farthest apart first."""
-    p, r = line[:-1], np.diff(line, axis=0)
-    w = p[None] - p[:, None]            # ([i, j]: from piece i's start to piece j's)
-    cross = r[:, None, 0] * r[None, :, 1] - r[:, None, 1] * r[None, :, 0]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        t = (w[..., 0] * r[None, :, 1] - w[..., 1] * r[None, :, 0]) / cross
-        u = (w[..., 0] * r[:, None, 1] - w[..., 1] * r[:, None, 0]) / cross
-        i, j = np.nonzero(np.triu((t >= 0.0) & (t < 1.0) & (u >= 0.0) & (u < 1.0), 2))
-    step = np.diff(q)
-    got = [(float(q[m] + t[m, n] * step[m]), float(q[n] + u[m, n] * step[n])) for m, n in zip(i.tolist(), j.tolist())]
-    return sorted(got, key=lambda g: (g[0] - g[1], g))
 
 
 def _own_bank(network, samples, p, ground):
@@ -190,7 +132,7 @@ def lay(network, samples, chains, held):
         if rank[pb] > rank[pa] or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
             continue
         xa, xb = samples.xy[samples.of(pa)], samples.xy[samples.of(pb)]
-        cos = float(_unit(xa, ia - 1, ia + 1) @ _unit(xb, jb, jb + 1))
+        cos = float(_way(xa, ia) @ _unit(xb, jb, jb + 1))
         if d >= chains[pb]["lane"][jb] + chains[pa]["lane"][ia] * abs(cos):
             continue                        # (no part of a's width there is on b)
         got = on.setdefault(pa, {}).get(ia)
@@ -199,8 +141,13 @@ def lay(network, samples, chains, held):
     for p, c in enumerate(chains):          # (a corner on another road's surface: that road's surface decides there)
         own = road[samples.member[samples.of(p)]]
         own[list(on.get(p, ()))] = False
-        c["corners"] = corners(*_line(network.net, network.paths[p]), np.asarray(c["s"], np.float64), c["lane"], own) if len(own) > 2 else []
-        c["must"] = _corner_knots(c)
+        s = np.asarray(c["s"], np.float64)
+        ends = [(int(np.abs(s - a).argmin()), int(np.abs(s - b).argmin()), d) for a, b, d in samples.folds[p]]
+        c["folds"] = [(float(s[i]), float(s[j]), d) for i, j, d in ends if i < j]
+        c["corners"] = [(float(s[i]), float(s[j]), d) for i, j, d in ends if i < j and own[i:j + 1].all()]
+        c["heading"] = samples.heading[samples.of(p)]
+        # (its curve has breakpoints of its own at a fold's ends and half way)
+        c["must"] = np.unique([v for a, b, _d in c["folds"] for v in (a, (a + b) / 2.0, b)])
     out = []
     for pa in sorted(on):
         at, xa = on[pa], samples.xy[samples.of(pa)]
@@ -230,7 +177,7 @@ def lay(network, samples, chains, held):
         for i in own:
             pb, j, t = at[i]
             xb = samples.xy[samples.of(pb)]
-            u, v = _unit(xa, i - 1, i + 1), _unit(xb, j, j + 1)
+            u, v = _way(xa, i), _unit(xb, j, j + 1)
             foot = xb[j] + t * (xb[min(j + 1, len(xb) - 1)] - xb[j])
             d = float((xa[i] - foot) @ np.array([-v[1], v[0]]))
             level = pb in joined.get((pa, i), ()) and abs(d) < 0.01       # (the map's own join holds the two at one height)
@@ -238,13 +185,6 @@ def lay(network, samples, chains, held):
                         i in tangent))
     _slopes(samples, chains, road, on, out)
     return out
-
-
-def _corner_knots(c):
-    """The samples of chain c nearest its corners' stations and between them: its curve has breakpoints of its own there."""
-    s = np.asarray(c["s"], np.float64)
-    on = [np.abs(s - v).argmin() for a, b, _d in c["corners"] for v in (a, (a + b) / 2.0, b)]
-    return s[np.unique(np.array(on, np.int64))]
 
 
 def _slopes(samples, chains, road, on, rows):
@@ -258,7 +198,7 @@ def _slopes(samples, chains, road, on, rows):
         own |= under
     for p, c in enumerate(chains):
         s = np.asarray(c["s"], np.float64)
-        for a, b, _d in c["corners"]:
+        for a, b, _d in c["folds"]:
             seeds[p].update(range(max(0, int(np.searchsorted(s, a)) - 1), min(len(s), int(np.searchsorted(s, b)) + 1)))
         if not seeds[p]:
             continue

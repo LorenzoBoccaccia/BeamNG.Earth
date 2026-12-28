@@ -783,7 +783,10 @@ def build(members, network=None, box=None, cell_of=None):
     for i, j, kind, si, sj, q in rel:
         if kind == "join":
             if (i, j) in inside and _end(net, i, si) is not None and _end(net, j, sj) is not None:
-                continue
+                # (at one place of the path; a ring's last end meets its first a whole path away, and is held to it. Left out with
+                # the others, nothing held Popoli's ring 9c266663 together: 1.6 m apart where it closes, #1038)
+                if abs(out.path_s(i, si)[1] - out.path_s(j, sj)[1]) <= 2.0 * _gsh.JOIN_M or len(paths[at[i][0]].parts) < 2:
+                    continue
             joins.append((i, si, j, sj))
             continue
         if kind == "touch":

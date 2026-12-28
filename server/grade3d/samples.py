@@ -4,7 +4,7 @@
 
 Each part of a path, L m of one member, has the fewest even intervals of STEP_M at most, its samples on that member (a
 deck's samples are the deck's) and at the same places of it however much of the map the path is chained over, with a sample
-exactly at each join and crossing (grid: the nearest moved there, or one put in; the spacing is uneven, the kernel's ds). A
+exactly at each join and crossing and at both ends of each fold (folds; grid: the nearest moved there, or one put in; the spacing is uneven, the kernel's ds). A
 sample's arc length and its point are placed (network.placed): the same to the last bit whatever else its path runs over. A join or a crossing
 is that sample of each path; a crossing's samples carry its Layer. The samples of every path are also one flat array (off[p]: path p's first), as the ground is read for
 them in one call.
@@ -23,6 +23,7 @@ import bisect
 import numpy as np
 
 import gradeshapes as _gsh
+from . import folds as _folds
 from .network import placed
 
 STEP_M = _gsh.STEP_M        # m: the target step along a path (a deck's and a dip's, as the interchange solve)
@@ -49,6 +50,9 @@ class Samples:
     shared: list = field(default_factory=list)      # (shared_ground: the roads on the ground that are one pavement)
     runs: tuple = None      # (shared_ground's, for unstacked: every overlap of two carriageways, its stretch; the stretches that
                             # run into a join; each sample's level)
+    folds: list = field(default_factory=list)       # (folds.read's of each path)
+    even: list = field(default_factory=list)        # (each path's arc lengths at its parts' even steps, no sample moved or put in: grid)
+    heading: np.ndarray = None                      # ((N,) rad: the road's own, folds.headings; 0 on a path with no fold)
 
     def of(self, p):
         """slice of path p's samples in the flat arrays."""
@@ -104,6 +108,18 @@ def line(net, path):
     return placed(xy[keep]), s[keep]
 
 
+def _fold(network, path):
+    """(folds.read's of the path, its folds.headings) off its own line."""
+    xy, arc = line(network.net, path)
+    k = [np.clip(np.searchsorted(path.start, arc, side) - 1, 0, len(path.parts) - 1) for side in ("left", "right")]
+    ms = [network.members[i] for i, _forward in path.parts]     # (a vertex between two parts has one either side)
+    ground = np.array([m.kind == "ground" for m in ms])
+    if len(xy) < 3 or not ground.any():
+        return [], None
+    got = _folds.read(xy, arc, np.array([float(m.lane) for m in ms])[k[1]], ground[k[0]] & ground[k[1]])
+    return got, _folds.headings(xy, arc) if got else None
+
+
 def locate(network, path_s, i, s):
     """(path, sample index) nearest member i's arc length s (path_s: each path's samples' arc lengths)."""
     p, sp = network.path_s(i, s)
@@ -154,7 +170,7 @@ def grid(length, events, step=STEP_M, starts=()):
 
 def sample(network, layers=()):
     """The Samples of the network's paths (step 1) and its crossings' Layers (step 2; their order is the network's
-    crossings'), a sample exactly at each join and crossing, and at each part start (a portal, a bridge end, a level
+    crossings'), a sample exactly at each join and crossing, at both ends of each fold, and at each part start (a portal, a bridge end, a level
     change: the first sample of the part that starts there; a breakpoint and a tunnel entrance's row are read there, #755)."""
     net = network.net
     events = [[float(x) for x in path.start[1:]] for path in network.paths]
@@ -166,13 +182,18 @@ def sample(network, layers=()):
         for i, si in ((x.a, x.sa), (x.b, x.sb)):
             p, sp = network.path_s(i, si)
             events[p].append(sp)
-    xys, ss, mems, hs, off = [], [], [], [], [0]
+    xys, ss, mems, hs, off, folds, ways, even = [], [], [], [], [0], [], [], []
     for path, ev in zip(network.paths, events):
         h = min(float(path.length), STEP_M)
+        got, way = _fold(network, path)
+        folds.append(got)
+        ev += [v for a, b, _d in got for v in (a, b)]
         s = grid(path.length, ev, starts=path.start[1:])
+        even.append(grid(path.length, (), starts=path.start[1:]))
         xy, mem = _along(net, path, s)
         xys.append(placed(xy))
         ss.append(s)
+        ways.append(np.zeros(len(s)) if way is None else np.interp(s, *way))
         mems.append(mem)
         hs.append(h)
         off.append(off[-1] + len(s))
@@ -185,7 +206,7 @@ def sample(network, layers=()):
         crossings.append(locate(network, ss, x.a, x.sa) + locate(network, ss, x.b, x.sb) + (x,))
     cat = (lambda v, w: np.concatenate(v) if v else np.zeros(w))
     sm = Samples(cat(xys, (0, 2)).reshape(-1, 2), np.asarray(off, np.int64), cat(ss, 0), h,
-                 cat(mems, 0).astype(np.int64), joins, crossings)
+                 cat(mems, 0).astype(np.int64), joins, crossings, folds=folds, even=even, heading=cat(ways, 0))
     from dataclasses import replace
     from . import layers as _layers
     sm.shared = shared_ground(network, sm, _layers.Reach(network))
