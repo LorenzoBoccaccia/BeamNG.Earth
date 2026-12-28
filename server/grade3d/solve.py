@@ -577,9 +577,8 @@ def _lifts(chains, couplings, ab, at_tau, off):
 
 def _portals(chains):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
-    on the ground, whether its earthwork costs anything or not (within a crossing's reach it costs nothing, laws.yields: at
-    Vienna's Rautenweg and Bologna's underpass the entrances beside a crossing were left out, and stood 3 to 8 m under
-    their approaches' line, #1056): the station of the member boundary between the two samples, the
+    on the ground, whether its earthwork costs anything or not (within a crossing's reach it costs nothing, laws.yields: left
+    out, Vienna's Rautenweg's entrances stood 3 m under their approaches' line, #1064): the station of the member boundary between the two samples, the
     approach's terrain at its sample; and each end of a tunnel joined to nothing (chain "mouths"), at the ground there."""
     out = []
     for p, c in enumerate(chains):

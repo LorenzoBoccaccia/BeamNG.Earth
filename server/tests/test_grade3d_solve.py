@@ -526,7 +526,7 @@ def test_a_tunnel_into_a_hill_or_in_a_cutting_the_heightmap_shows_keeps_its_entr
 
 
 def test_a_tunnel_s_entrances_hold_where_a_street_crosses_near_them():
-    # (#1056, Vienna's Rautenweg: a street over the tunnel takes the price off the approaches' earthwork within its reach
+    # (#1064, Vienna's Rautenweg: a street over the tunnel takes the price off the approaches' earthwork within its reach
     # (laws.yields), and an entrance whose approach cost nothing was not held: a bowl cost no more than a level road, and the
     # entrance stood 3.7 m under its approach, 4 m more than the street asked. The heightmap shows the road's cutting)
     def elev(xy):
@@ -546,7 +546,7 @@ def test_a_tunnel_s_entrances_hold_where_a_street_crosses_near_them():
 
 
 def test_a_street_over_a_tunnel_in_a_hillside_keeps_its_ground_and_the_entrances_go_down():
-    # (#1056, Popoli's SR17: the ground over the tunnel is read off the hillside beside it, 3 m over the street's own, and the
+    # (#1064, Popoli's SR17: the ground over the tunnel is read off the hillside beside it, 3 m over the street's own, and the
     # street was let up to it for nothing: 2 m over its ground once the entrances were held. The street's ground has no dip
     # there: it is no cutting the heightmap reads)
     elev = lambda xy: np.where((np.abs(xy[:, 1]) > 6.0) & (np.abs(xy[:, 1]) < 24.0) & (np.abs(xy[:, 0]) > 6.0) & (np.abs(xy[:, 0]) < 30.0), 13.0, 10.0)
