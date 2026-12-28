@@ -525,6 +525,26 @@ def test_a_tunnel_into_a_hill_or_in_a_cutting_the_heightmap_shows_keeps_its_entr
         assert np.allclose(sol.z, _alone_in_a_tunnel(elev, under=False)[2].z, atol=0.02)
 
 
+def test_a_tunnel_s_entrances_hold_where_a_street_crosses_near_them():
+    # (#1056, Vienna's Rautenweg: a street over the tunnel takes the price off the approaches' earthwork within its reach
+    # (laws.yields), and an entrance whose approach cost nothing was not held: a bowl cost no more than a level road, and the
+    # entrance stood 3.7 m under its approach, 4 m more than the street asked. The heightmap shows the road's cutting)
+    def elev(xy):
+        x, y = np.abs(xy[:, 0]), np.abs(xy[:, 1])
+        return np.where((y < 9.0) & (x > 8.0), 10.0 + 0.04 * np.clip(x - 30.0, 0.0, 150.0), 16.0)
+    ms = [_m("tube", _line(-30, 0, 30, 0, 13), "tunnel", level=-1.0), _m("w", _line(-430, 0, -30, 0, 41)),
+          _m("e", _line(30, 0, 430, 0, 41)), _m("street", _line(0, -300, 0, 300))]
+    net, sm, lw, pr, sol, got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    asked = solve._portals(pr.chains)
+    assert len(asked) == 2 and all(9.9 < h < 10.3 for _p, _s, h in asked), asked
+    for p, s, h in asked:
+        off = np.abs(sm.s[sm.of(p)] - s)
+        assert (np.asarray(lw.w)[sm.of(p)][off < 15.0] == 0).all(), "the approach's earthwork costs nothing there"
+        assert abs(sol.z[sm.of(p)][off.argmin()] - h) < 2 * solve.PORTAL_HOLD_M
+
+
 def _viaduct(ms, elev):
     """(net, sm, pr, sol, got) of a solved network whose laws and joins hold."""
     net, sm, _lw, pr, sol, got = _run(ms, elev)

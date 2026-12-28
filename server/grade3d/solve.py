@@ -559,9 +559,11 @@ def _lifts(chains, couplings, ab, at_tau, off):
     return out
 
 
-def _portals(chains, wm):
+def _portals(chains):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
-    on the ground whose earthwork costs something: the station of the member boundary between the two samples, the
+    on the ground, whether its earthwork costs anything or not (within a crossing's reach it costs nothing, laws.yields: at
+    Vienna's Rautenweg and Bologna's underpass the entrances beside a crossing were left out, and stood 3 to 8 m under
+    their approaches' line, #1056): the station of the member boundary between the two samples, the
     approach's terrain at its sample; and each end of a tunnel joined to nothing (chain "mouths"), at the ground there."""
     out = []
     for p, c in enumerate(chains):
@@ -570,9 +572,6 @@ def _portals(chains, wm):
         for i in np.flatnonzero(tube[:-1] != tube[1:]).tolist():
             a, b = (i, i + 1) if not tube[i] else (i + 1, i)           # (the approach's sample, the tube's)
             if not on[a]:
-                continue
-            near = wm[p][max(0, a - 5):a + 6]
-            if not (near > 0).any():
                 continue
             st = np.asarray(c["starts"], np.float64)
             at = st[(st > min(s[a], s[b]) - 1e-9) & (st <= max(s[a], s[b]) + 1e-9)]
@@ -956,8 +955,7 @@ def program(problem):
         if bp_at else sp.csr_matrix((0, N))
     K = Dd.shape[0]
     span = np.concatenate([(np.r_[u[1:], u[-1]] - np.r_[u[0], u[:-1]]) / 2.0 for _p, u in bp_at]) if bp_at else np.zeros(0)
-    wm = [per_m[off[p]:off[p + 1]] for p in range(len(chains))]
-    portals = _portals(chains, wm)
+    portals = _portals(chains)
     kp = len(portals)
     Zp = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), N) for p, s, _h in portals],
                    format="csr") if kp else sp.csr_matrix((0, N))
