@@ -252,20 +252,21 @@ def _forest(ab, ks):
     return out
 
 
-def _joined(chains, couplings, ab):
+def _joined(couplings, ab):
     """The joins (coupling indices) whose two samples the program holds at one height: _forest's, of the joins but those of two
     places apart that lie on one surface (the one on the other's, or both on a third road's). A road's place on another's surface has its
     height from it (_surface_rows: that road's, and what it leans over the way between their lines); a row for the join too, of
-    a mouth 5.7 m to the side, held the road level across there (#1049). Two ends at one place keep their row."""
-    on = {int(ab[k, 0]): c[2] for k, c in enumerate(couplings) if c[4] == "on" and c[8]}
+    a mouth 5.7 m to the side, held the road level across there (#1049). Two ends at one place keep their row: the members' own
+    ends, not the samples, one of which stands for both ends of the members its path goes on over (Compiegne's ring, whose sample
+    at a node was 2.1 m off it, at the exit its path goes on into: the ring stood 0.18 m apart there)."""
+    on = {int(ab[k, 0]): c[2] for k, c in enumerate(couplings) if c[4] == "on"}
     ks = []
     for k, c in enumerate(couplings):
         if c[4] != "eq":
             continue
         a, b = (on.get(int(v)) for v in ab[k])
         if a == c[2] or b == c[0] or (a is not None and a == b):
-            q, r = (np.asarray(chains[p]["xy"], np.float64)[i % len(chains[p]["t"])][:2] for p, i in (c[:2], c[2:4]))
-            if float(np.hypot(*(q - r))) >= _surfaces.ONE_PLACE_M:
+            if c[6] >= _surfaces.ONE_PLACE_M:
                 continue
         ks.append(k)
     return _forest(ab, ks)
@@ -1012,7 +1013,7 @@ def program(problem):
 
     def sample_rows(ia, ib):
         return Zc[ia] - Zc[ib]
-    eq = _joined(chains, couplings, ab)
+    eq = _joined(couplings, ab)
     if eq:
         e = np.asarray(eq)
         rows.eq(sample_rows(ab[e, 0], ab[e, 1]), 0.0, [why[k] for k in eq])
@@ -1345,7 +1346,7 @@ def measure(problem, sol):
             out.append(float(max(0.0, np.max(zz[on] - lim[on], initial=0.0))))
     moved = np.concatenate(moved) if moved else np.zeros(1)
     gap, ggap, short, n_short, lean_x = 0.0, 0.0, 0.0, 0, 0.0
-    one = set(_joined(chains, problem.couplings, _flat(chains, problem.couplings)[1]))
+    one = set(_joined(problem.couplings, _flat(chains, problem.couplings)[1]))
     for k, (c, (what, _k)) in enumerate(zip(problem.couplings, problem.why)):
         pa, ia, pb, ib = c[:4]
         if c[4] == "lean":

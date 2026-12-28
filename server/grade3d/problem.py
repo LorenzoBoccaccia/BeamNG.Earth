@@ -31,6 +31,7 @@ import heapq
 import numpy as np
 
 import grading as _grading
+import gradeshapes as _gsh
 
 from . import curves as _curves, landings as _landings, surfaces as _surfaces
 
@@ -48,7 +49,7 @@ MERGE_DEG = 30.0          # a join whose end meets the other's line this near st
 @dataclass
 class Problem:
     """chains: [dict] one per path (laws.chain, and ground, starts, mouths; curve, tau, ref once shaped); couplings: [(chain a, sample i, chain b,
-    sample j, kind, value)], kind "eq" (z_a = z_b), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
+    sample j, kind, value)], kind "eq" (z_a = z_b; and how far apart, m, the two members' own places of the join lie), "ge" (z_a - z_b >= value) or "grade" (the grade of a at its sample is
     value times b's: a road going on into another); off: (N,) bool, the samples held off their ground (starts); under:
     (len(couplings),) bool, the clearances of a bridge over a road at its ground; along: (len(couplings),) bool, those of two
     roads that run along each other there (parallels); why: [(what, index)] one per coupling: ("join", k) of
@@ -400,7 +401,9 @@ def pose(network, samples, laws, lines=None):
         pr.couplings.append(c)
         pr.why.append(why)
     for k, (pa, ia, pb, ib) in enumerate(samples.joins):
-        add((pa, ia, pb, ib, "eq", 0.0), ("join", k))
+        i, si, j, sj = network.joins[k]
+        u, v = _gsh.at_s(network.net.lines[i], network.net.s[i], si), _gsh.at_s(network.net.lines[j], network.net.s[j], sj)
+        add((pa, ia, pb, ib, "eq", 0.0, float(np.hypot(*(u[:2] - v[:2])))), ("join", k))
         for (p, i, q, j) in ((pa, ia, pb, ib), (pb, ib, pa, ia)):
             n = samples.of(p).stop - samples.of(p).start
             if i % n in (0, n - 1) and n > 1:

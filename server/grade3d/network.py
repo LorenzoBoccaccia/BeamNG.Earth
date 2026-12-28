@@ -409,13 +409,7 @@ def _end(net, i, s):
 
 THROUGH_COS = np.cos(np.radians(30.0))     # two ends at a fork this near straight on are one road going on through
 END_LOOK_M = 10.0           # m into a member its direction at an end is read over
-
-
-def _beside(net, i, si, j, sj):
-    """Whether the join of member i at arc length si to j at sj is of two places side by side (gradeshapes._mouth: an end laid
-    in another lane of the road it meets), past the joins' reach: one node, but no one line goes on from the one to the other."""
-    a, b = _gsh.at_s(net.lines[i], net.s[i], si), _gsh.at_s(net.lines[j], net.s[j], sj)
-    return float(np.hypot(*(a[:2] - b[:2]))) > _gsh.JOIN_M
+ASIDE_M = 0.5               # m across the road: two ends at a node further apart than this are in two lanes
 
 
 def _out(net, e):
@@ -428,6 +422,16 @@ def _out(net, e):
     d = ln[k] - ln[0]
     n = float(np.hypot(*d))
     return d / n if n > 0 else None
+
+
+def _beside(net, e, f):
+    """Whether the joined ends e and f (as _out's) lie side by side (gradeshapes._mouth: an end laid in another lane of the road it
+    meets): one node, but ASIDE_M or more apart across either's direction, so no one line goes on from the one to the other. As one
+    path the two places had one sample, one height: the road into Compiegne's ring, its end laid 2 m out from the node, met the
+    ring 0.19 m under it there. Ends apart along the road are one road going on."""
+    a, b = (np.asarray(net.lines[k // 2][-1 if k % 2 else 0][:2], np.float64) for k in (e, f))
+    ways = [d for d in (_out(net, e), _out(net, f)) if d is not None]
+    return bool(ways) and min(abs(float((b[0] - a[0]) * d[1] - (b[1] - a[1]) * d[0])) for d in ways) >= ASIDE_M
 
 
 def through(net, ends, beside=()):
@@ -493,7 +497,7 @@ def chain(net, rel, no_chain=(), box=None):
             a, b = root(2 * i + ei), root(2 * j + ej)
             if a != b:
                 par[max(a, b)] = min(a, b)
-            if _beside(net, i, si, j, sj):
+            if _beside(net, 2 * i + ei, 2 * j + ej):
                 beside |= {(2 * i + ei, 2 * j + ej), (2 * j + ej, 2 * i + ei)}
             if family(net.m[i].kind) != family(net.m[j].kind):
                 busy |= {2 * i + ei, 2 * j + ej}
