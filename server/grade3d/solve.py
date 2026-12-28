@@ -568,26 +568,35 @@ def _bridged(chains, couplings, ab, off, tau, at):
 
 
 def _lifts(chains, couplings, ab, at_tau, off):
-    """[(flat samples (k,), the most height of each (k,))], one group a price in the first solve, where a tunnel has no room at
-    its entrances' height:
-    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,));
-      across a cutting the heightmap reads under the line too (_bridged), no higher than the tunnel at its own most needs;
+    """[(flat samples (k,), the most height of each (k,))] of the tunnels, one group a price in the first solve,
+    where a tunnel has no room at its entrances' height:
+    - under a line on the ground: the tunnel's samples under it (the clearance's), at most that clearance under the line's own
+      ground (at_tau (N,); across a cutting the heightmap reads under the line too, _bridged, no higher than the tunnel at its own
+      most needs). A crossing at the tunnel's mouth asks for the clearance over the open approach too: that is the tunnel's
+      way under the line as well, or the line went up for nothing over it (Vienna's Breitenleer, 2.5 m);
     - under the ground over it (the chain's "most", laws.under_ground): the tunnel's own stretch, at most that.
-    So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left."""
+    So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left. A line that
+    stands over its ground for another reason, the tunnel far under it, pays nothing here (Vienna's Kennedybruecke, whose streets
+    also cross the railway's cutting beside the tunnel)."""
     tubes = [_tubes(c) for c in chains]
-    over = {}
-    asks = [(k, c, c[3] % len(chains[c[2]]["t"])) for k, c in enumerate(couplings)
-            if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])]]
-    asks = [(k, c, j) for k, c, j in asks if chains[c[2]]["tube"][j]]
-    own = _bridged(chains, couplings, ab, off, at_tau, ab[[k for k, _c, _j in asks], 0]) if asks else at_tau
-    for k, c, j in asks:
-        top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
-        most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
-        z = max(at_tau[u], min(own[u], most + float(c[5]))) + _curves.FIT_TOL_M
-        if z - float(c[5]) < top:
-            lines = over.setdefault((c[0], c[2]), {})
-            lines[u] = max(z, lines.get(u, -np.inf))
-    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(over.items())]
+    asks, under = {}, {}
+    for k, c in enumerate(couplings):
+        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])]:
+            asks.setdefault((c[0], c[2]), []).append(k)
+    asks = {(p, q): ks for (p, q), ks in asks.items()
+            if any(chains[q]["tube"][couplings[k][3] % len(chains[q]["t"])] for k in ks)}
+    own = _bridged(chains, couplings, ab, off, at_tau, ab[[k for ks in asks.values() for k in ks], 0]) if asks else at_tau
+    for ks in asks.values():
+        for k in ks:
+            c = couplings[k]
+            j, need = c[3] % len(chains[c[2]]["t"]), float(c[5])
+            top = next((h for a, b, h in tubes[c[2]] if a <= j < b), float(chains[c[2]]["t"][j]))   # (the approach's, its own ground)
+            most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
+            room = max(at_tau[u], min(own[u], most + need)) - need
+            if room < top:
+                rows, low = under.setdefault((c[0], c[2]), {}), int(ab[k, 1])
+                rows[low] = min(room, rows.get(low, np.inf))
+    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(under.items())]
     for p, c in enumerate(chains):
         most = np.asarray(c["most"], np.float64)
         for a, b, top in tubes[p]:
@@ -597,9 +606,10 @@ def _lifts(chains, couplings, ab, at_tau, off):
     return out
 
 
-def _portals(chains, wm):
+def _portals(chains):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
-    on the ground whose earthwork costs something: the station of the member boundary between the two samples, the
+    on the ground, whether its earthwork costs anything or not (within a crossing's reach it costs nothing, laws.yields: left
+    out, Vienna's Rautenweg's entrances stood 3 m under their approaches' line, #1064): the station of the member boundary between the two samples, the
     approach's terrain at its sample; and each end of a tunnel joined to nothing (chain "mouths"), at the ground there."""
     out = []
     for p, c in enumerate(chains):
@@ -608,9 +618,6 @@ def _portals(chains, wm):
         for i in np.flatnonzero(tube[:-1] != tube[1:]).tolist():
             a, b = (i, i + 1) if not tube[i] else (i + 1, i)           # (the approach's sample, the tube's)
             if not on[a]:
-                continue
-            near = wm[p][max(0, a - 5):a + 6]
-            if not (near > 0).any():
                 continue
             st = np.asarray(c["starts"], np.float64)
             at = st[(st > min(s[a], s[b]) - 1e-9) & (st <= max(s[a], s[b]) + 1e-9)]
@@ -994,8 +1001,7 @@ def program(problem):
         if bp_at else sp.csr_matrix((0, N))
     K = Dd.shape[0]
     span = np.concatenate([(np.r_[u[1:], u[-1]] - np.r_[u[0], u[:-1]]) / 2.0 for _p, u in bp_at]) if bp_at else np.zeros(0)
-    wm = [per_m[off[p]:off[p + 1]] for p in range(len(chains))]
-    portals = _portals(chains, wm)
+    portals = _portals(chains)
     kp = len(portals)
     Zp = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), N) for p, s, _h in portals],
                    format="csr") if kp else sp.csr_matrix((0, N))
