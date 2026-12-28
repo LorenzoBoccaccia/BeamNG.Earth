@@ -461,7 +461,7 @@ def test_iteration_solves_blocks_first_and_stops_at_a_new_no_answer(tmp_path, mo
         name = js[0][0]
         solved.append(name)
         if name == "b":
-            return {name: {"status": "failed", "failures": ["NotSolved: block (1, 2) of region (3, 4): no answer"],
+            return {name: {"status": "failed", "failures": ["cell 14/8936/5681: NotSolved: no answer"],
                            "seconds": 0.1}}
         return _ok_solve(js, cache, timeout, answers, log)
 
@@ -478,14 +478,14 @@ def test_iteration_solves_blocks_first_and_stops_at_a_new_no_answer(tmp_path, mo
                                             "--history", str(hist)]))
     out = capsys.readouterr().out
     assert rc == 1 and solved == ["a", "b"] and built == [], "stopped solving before any mesh was built"
-    assert "stage solve" in out and "failed (worse than main)" in out and "block (1, 2)" in out
+    assert "stage solve" in out and "failed (worse than main)" in out and "cell 14/8936/5681" in out
     assert "not run: a, c" in out
     h = json.loads(hist.read_text(encoding="utf-8"))
     assert h["b"]["worse"] and h["b"]["red"] and "a" not in h, "the solve failure is written to history"
-    assert h["b"]["failed_blocks"] == ["block 1,2 of region 3,4"], "the failed block's id is kept in history"
+    assert h["b"]["failed_cells"] == ["cell 14/8936/5681"], "the failed cell is kept in history"
 
 
-def test_iteration_orders_failed_blocks_from_history_else_solve_baseline(tmp_path, monkeypatch):
+def test_iteration_orders_failed_cells_from_history_else_solve_baseline(tmp_path, monkeypatch):
     import solve_check
     seen = []
 
@@ -500,30 +500,30 @@ def test_iteration_orders_failed_blocks_from_history_else_solve_baseline(tmp_pat
     base.write_text(json.dumps({"junctions": [_base_entry("a")]}), encoding="utf-8")
     solve_base = tmp_path / "solve.json"
     solve_base.write_text(json.dumps({"a": {"status": "failed", "failures": [
-        "NotSolved: block (2, -6) of region (519, 349) has no answer"]}}), encoding="utf-8")
+        "cell 14/8937/5682: NotSolved: no answer"]}}), encoding="utf-8")
     hist = tmp_path / "hist.json"
     hist.write_text(json.dumps({"a": {"red": True, "worse": False, "s": 3.0,
-                                      "label": "failed (fails on main too): block (8, -7) of region (519, 349)"}}),
+                                      "label": "failed (fails on main too): cell 14/8936/5681: NotSolved"}}),
                     encoding="utf-8")
     ee.run_iteration(_iter_ns(tmp_path, base, solve_file=solve_base, hist=hist), [{"name": "a", "at": [1.0, 2.0]}],
                      lambda m: None)
-    assert seen[-1] == ["block 8,-7 of region 519,349"], "the history's failed block first"
+    assert seen[-1] == ["cell 14/8936/5681"], "the history's failed cell first"
     seen.clear()
     ee.run_iteration(_iter_ns(tmp_path, base, solve_file=solve_base, hist=None), [{"name": "a", "at": [1.0, 2.0]}],
                      lambda m: None)
-    assert seen[-1] == ["block 2,-6 of region 519,349"], "else the solve baseline's"
+    assert seen[-1] == ["cell 14/8937/5682"], "else the solve baseline's"
 
 
-def test_iteration_a_solve_failure_with_no_build_left_names_stage_solve_and_stores_the_block(tmp_path, monkeypatch):
+def test_iteration_a_solve_failure_with_no_build_left_names_stage_solve_and_stores_the_cell(tmp_path, monkeypatch):
     import solve_check
-    fail = {"status": "failed", "failures": ["NotSolved: block (8, -7) of region (519, 349): no answer"],
-            "failed_blocks": ["block 8,-7 of region 519,349"], "seconds": 1.0}
+    fail = {"status": "failed", "failures": ["cell 14/8936/5681: NotSolved: no answer"],
+            "failed_cells": ["cell 14/8936/5681"], "seconds": 1.0}
     monkeypatch.setattr(solve_check, "run", lambda js, cache, timeout, answers, log: {"a": dict(fail)})
     base = tmp_path / "base.json"
     base.write_text(json.dumps({"junctions": []}), encoding="utf-8")
     solve_base = tmp_path / "solve.json"
     solve_base.write_text(json.dumps({"a": {"status": "failed", "failures": [
-        "NotSolved: block (8, -7) of region (519, 349): no answer"]}}), encoding="utf-8")
+        "cell 14/8936/5681: NotSolved: no answer"]}}), encoding="utf-8")
     monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
     monkeypatch.setattr(ee, "run_junction", lambda j, a, log: (_ for _ in ()).throw(AssertionError("no build")))
     hist = tmp_path / "hist.json"
@@ -533,7 +533,7 @@ def test_iteration_a_solve_failure_with_no_build_left_names_stage_solve_and_stor
     text = "\n".join(out)
     assert rc == 1 and "stage reached: solve" in text and "not run: none" in text
     h = json.loads(hist.read_text(encoding="utf-8"))
-    assert h["a"]["failed_blocks"] == ["block 8,-7 of region 519,349"]
+    assert h["a"]["failed_cells"] == ["cell 14/8936/5681"]
     assert h["a"]["red"] and not h["a"]["worse"]
 
 
@@ -900,7 +900,7 @@ def test_an_iteration_cut_waiting_for_memory_says_so_and_writes_no_history(tmp_p
 
 def _iter_ns(tmp, base_file, solve_file=None, hist=None, limit=60.0):
     import types
-    return types.SimpleNamespace(iteration_limit=limit, baseline=str(base_file),
+    return types.SimpleNamespace(iteration_limit=limit, baseline=str(base_file), out=str(tmp),
                                  solve_baseline=str(solve_file) if solve_file else None,
                                  history=str(hist) if hist else None, reuse=False, cache=None, solve_answers="off",
                                  sides=["before", "after"], side_limit=600.0, iteration=True, search_conflict=False,
