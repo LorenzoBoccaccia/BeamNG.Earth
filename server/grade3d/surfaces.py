@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import grading as _grading
+import gradeshapes as _gsh
 
 ONE_PLACE_M = 0.01          # m: a road's sample nearer than this to another's line is on it
 FREE_KNOTS = 2              # breakpoints in the link after a join: its height and tangent there and its bend are its own
@@ -112,13 +113,18 @@ def corners(xy, s, lane, ground):
 def _own_bank(network, samples, p, ground):
     """(k,) the superelevation of path p's bends (grading.bank), 0 off the ground and on a mapped roundabout's ring
     (grading.RING_LEVEL_ON). A path closed on itself goes on over its first point: a road's loop the map calls no roundabout
-    leans into its turn as any bend of its class."""
+    leans into its turn as any bend of its class. The bends are the road's, not each member's: a motorway drawn in two pieces
+    leant 1 % at the one's end and nothing at the other's start, 0.6 m on, and the slip road leaving it there, on its surface, had
+    4 cm to climb in that 0.6 m: to ease it the solve raised the motorway 4.4 m (the A61, #1057). How far the map was read past a
+    sample does not change its lean: that comes from the road within 190 m of it (BANK_STENCIL_M, half BANK_RUNOFF_M, 3
+    BANK_SIGMA_M), and a road solved is read 259 m on (region._needs, cornerspeed.SLOW_M)."""
     member, xy = samples.member[samples.of(p)], samples.xy[samples.of(p)]
     out = np.zeros(len(xy))
     if len(xy) < 3:
         return out
     loop = _closed(xy)
-    cut = np.flatnonzero(np.diff(np.where(ground, member, -1))) + 1
+    law = [(bool(g), network.members[m].cls, bool(network.members[m].ring)) if g else None for m, g in zip(member.tolist(), ground)]
+    cut = [k for k in range(1, len(law)) if law[k] != law[k - 1]]
     for k in np.split(np.arange(len(xy)), cut):
         of = network.members[member[k[0]]]
         cls = str(of.cls)
@@ -128,7 +134,8 @@ def _own_bank(network, samples, p, ground):
         spec = SimpleNamespace(kind="paved", cls=cls.partition("_")[0], link=cls.endswith("_link"))
         more = (loop or k[0] > 0, loop or k[-1] + 1 < len(xy))
         on = (more[0] and ground[k[0] - 1], more[1] and ground[(k[-1] + 1) % len(xy)])
-        b = _grading.bank(xy[k], spec, (more[0] and not on[0], more[1] and not on[1]), (int(on[0]), int(on[1])))
+        b = _grading.bank(xy[k], spec, (more[0] and not on[0], more[1] and not on[1]), (int(on[0]), int(on[1])),
+                          _gsh.STEP_M)
         if b is not None:
             out[k] = b
     return out
