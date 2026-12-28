@@ -589,7 +589,7 @@ def _lifts(chains, couplings, ab, at_tau, off):
             j, need = c[3] % len(chains[c[2]]["t"]), float(c[5])
             top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
             most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
-            room = max(at_tau[u] + _curves.FIT_TOL_M, min(own[u], most + need) if np.isfinite(most) else -np.inf) - need
+            room = max(at_tau[u] + _curves.FIT_TOL_M, min(own[u], most + need)) - need
             if room < top:
                 rows, low = under.setdefault((c[0], c[2]), {}), int(ab[k, 1])
                 rows[low] = min(room, rows.get(low, np.inf))
