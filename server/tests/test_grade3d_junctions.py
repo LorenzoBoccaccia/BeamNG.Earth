@@ -345,6 +345,89 @@ def test_a_connector_starts_where_the_heights_of_a_junction_solved_earlier_end()
     assert abs(got[o + ln.i - 1] - z[o + ln.i - 1]) < 1e-6
 
 
+def _left(js, z):
+    """(heights, cross slopes, grades) the junctions js leave behind, as the next asking is given them (region._given)."""
+    grades = np.full(len(z), np.nan)
+    for (q, end), (_h, grade, _lean) in js.ends.items():
+        p, first, last = js.cores[q]
+        grades[js.off[p] + (last if end else first)] = grade
+    return z.copy(), np.where(np.isfinite(z), js.lean, np.nan), grades
+
+
+def test_a_road_whose_core_is_shorter_than_what_was_solved_of_it_starts_where_that_ends():
+    # (Perth, a ramp of the Tonkin Highway, #1035: more of the map read, the road it joins was laid on it and no more it on that road, and
+    # its core was its last sample alone, not the four solved before: no grade there, "a junction with no answer")
+    net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0))] + _bridge(-300.0, "a") + _bridge(300.0, "b"))
+    ln = next(ln for ln in js.all if ln.path == _path(net, "street"))
+    o, x = int(js.off[ln.path]), sm.xy[sm.of(ln.path)][:, 0]
+    for side, own in ((1, ln.a), (0, ln.b)):
+        first = junctions.Junctions(net, sm, pr)
+        first.extent((first.core >= 0) & (first.of[first.core] == first.of[own]))
+        given = first.place()
+        given, leans, grades = _left(first, given)
+        end = o + (ln.i if side else ln.j)
+        assert np.isfinite(given[end] + grades[end])
+        # (what is solved goes 3 samples further than the core is now, and the next is read at its end's height)
+        more = np.arange(end, end + 4) if side else np.arange(end - 3, end + 1)
+        given[more], leans[more] = z[more], js.lean[more]
+        far = more[-1] if side else more[0]
+        given[far + (1 if side else -1)] = given[far]
+        grades[end], grades[far] = np.nan, 0.0123
+        later = junctions.Junctions(net, sm, pr, given, leans, grades)
+        now = next(k for k in later.all if k.path == ln.path)
+        assert o + (now.i if side else now.j) == far
+        assert (later.home[more] == own).all() and (later.core[more] == own).all() and (later.link[more] == -1).all()
+        assert later._end(own, side) == (given[far], 0.0123, leans[far])
+        later.extent(np.ones(len(sm), bool))
+        got = later.place()
+        assert not later.failed and np.isfinite(np.where(np.isfinite(given), given, got)).all()
+        assert got[far] == given[far] and np.isnan(got[more[1:-1]]).all()     # (what is solved is not solved again)
+        s = sm.s[sm.of(ln.path)]
+        v = far - o
+        step = (got[far + 1] - got[far]) / (s[v + 1] - s[v]) if side else (got[far] - got[far - 1]) / (s[v] - s[v - 1])
+        assert abs(step - 0.0123) < 5e-3 and x[v] == sm.xy[far][0]
+
+
+def test_two_junctions_and_the_road_solved_between_them_stay_two():
+    net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0))] + _bridge(-300.0, "a") + _bridge(300.0, "b"))
+    given, leans, grades = _left(js, z)
+    later = junctions.Junctions(net, sm, pr, given, leans, grades)
+    assert [(k.i, k.j, k.a, k.b) for k in later.all] == [(k.i, k.j, k.a, k.b) for k in js.all] and later.cores == js.cores
+
+
+def test_a_road_a_junction_solved_before_left_no_height_says_so():
+    # (#1035: it said "a junction with no answer", of one that had its answer)
+    net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0))] + _bridge(-300.0, "a") + _bridge(300.0, "b"))
+    ln = next(ln for ln in js.all if ln.path == _path(net, "street"))
+    given, o = np.where((js.core >= 0) & (js.of[js.core] == js.of[ln.a]), z, np.nan), int(js.off[ln.path])
+    given[sm.of(ln.path)] = np.nan
+    later = junctions.Junctions(net, sm, pr, given)
+    later.extent(np.ones(len(sm), bool))
+    later.place()
+    (why,) = {w for at, w in later.failed if o + ln.i + 1 in at}
+    assert "solved before" in why and "(%.1f, %.1f)" % tuple(sm.xy[o + ln.i]) in why, why
+
+
+def test_a_place_with_a_road_on_either_side_has_one_height_and_grade_for_both():
+    # (a cut's one sample, a connector before it and one after: each starts from what the place was left with)
+    net, sm, pr, _js = _posed([_m("long", _line(0, 0, 4000, 0))] + _bridge(3500.0, "a") + _bridge(500.0, "b"))
+    p = _path(net, "long")
+    o, x = int(sm.off[p]), sm.xy[sm.of(p)][:, 0]
+    at, cuts = o + int(np.abs(x - 2000.0).argmin()), np.zeros(len(sm), bool)
+    cuts[at] = True
+    first = junctions.Junctions(net, sm, pr, cuts=cuts.copy())
+    q = int(first.core[at])
+    assert first.cores[q] == (p, at - o, at - o)
+    first.extent(np.arange(len(sm)) == at)
+    given, leans, grades = _left(first, first.place())
+    assert first.ends[q, 0] == first.ends[q, 1] and np.isfinite(given[on := sm.of(p)]).sum() == 1
+    later = junctions.Junctions(net, sm, pr, given, leans, grades, cuts.copy())
+    assert later.cores[q] == (p, at - o, at - o) and later._end(q, 0) == later._end(q, 1) == first.ends[q, 0]
+    later.extent(np.ones(len(sm), bool))
+    got = later.place()
+    assert not later.failed and got[at] == given[at] and np.isfinite(got[on]).all()
+
+
 def test_a_road_solved_through_a_place_it_is_cut_at_later_goes_on_from_there():
     # (Popoli, the A25: solved up to a cut's one sample and on past it, then asked before it: one sample has no grade of
     # its own, and the road before it had no end to start from, "a junction with no answer")
