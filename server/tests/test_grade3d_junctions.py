@@ -776,3 +776,23 @@ def test_a_ring_that_closes_where_another_road_joins_it_is_on_one_surface_with_i
 def test_a_road_whose_ends_are_apart_is_not_held_to_itself():
     net, sm, pr, _js = _posed(_loop(np.linspace(0.0, 345.0, 24)), _hill)
     assert not [c for c in pr.couplings if c[0] == c[2]]
+
+
+def test_a_connector_aims_at_its_road_s_line_where_a_height_costs_no_earthwork():
+    # (Marseille's trunk between two tunnels: solved alone it stood 6.8 m over its ground, and the join of a road with it 3.8 m, #1060)
+    dip = lambda xy: 10.0 - 6.0 * np.clip((130.0 - np.abs(xy[:, 0])) / 100.0, 0.0, 1.0)
+    ms = [_m("w", _line(-800, 0, -300, 0), cls="trunk"), _m("t1", _line(-300, 0, -30, 0), "tunnel", cls="trunk", level=-1.0),
+          _m("main", _line(-30, 0, 30, 0), cls="trunk"), _m("t2", _line(30, 0, 300, 0), "tunnel", cls="trunk", level=-1.0),
+          _m("e", _line(300, 0, 800, 0), cls="trunk"), _m("side", _line(0, 0, 0, 300), cls="residential")]
+    net, sm, pr, js = _posed(ms, dip)
+    p = _path(net, "main")
+    x, ch = sm.xy[sm.of(p)][:, 0], pr.chains[p]
+    ch["w"] = np.where(np.abs(x) < 35.0, 0.0, ch["w"])      # (no price from tunnel to tunnel, as laws.yields leaves it there)
+    js.extent(np.ones(len(sm), bool))
+    js.place()
+    assert not js.failed, js.failed
+    gap = np.flatnonzero(np.abs(x) < 25.0)
+    assert (js.own[p] - ch["t"])[gap].min() > 5.0           # (alone it goes straight from tunnel to tunnel)
+    assert max(abs(js._line(p, k)[0] - ch["t"][k]) for k in gap) < 1e-9
+    paid = np.flatnonzero(ch["w"] > 0)
+    assert len(paid) and all(js._line(p, k)[0] == js.own[p][k] for k in paid)
