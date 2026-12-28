@@ -318,19 +318,39 @@ def _solve(planner, key, pts, got):
     return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, _leans(net, sm, z, js.lean), _ends(net, sm, js))
 
 
-def _known(planner, pts, parts):
-    """Whether the parts have the heights of every road within NEAR_M of the points pts."""
+def _held(planner, pts):
+    """(member, points q along its line, which of q are within NEAR_M of the points pts) of each member the solve has there."""
     from scipy.spatial import cKDTree
     if not len(pts):
-        return True
+        return
     tree = cKDTree(pts)
     for m in network.solved(_members(planner, set(_tiles(planner, pts).tolist()))):
         q = _along(m.line, NEAR_M)
         near = np.isfinite(tree.query(q, distance_upper_bound=NEAR_M)[0])
-        # (read along its whole line: a single point near has no direction to be read by)
-        if near.any() and np.isnan(heights(parts, outputs.fid_of(m), outputs.MODE[m.kind], q)[near]).any():
-            return False
-    return True
+        if near.any():
+            yield m, q, near
+
+
+def _known(planner, pts, parts):
+    """Whether the parts have the heights of every road within NEAR_M of the points pts."""
+    # (read along its whole line: a single point near has no direction to be read by)
+    return not any(np.isnan(heights(parts, outputs.fid_of(m), outputs.MODE[m.kind], q)[near]).any()
+                   for m, q, near in _held(planner, pts))
+
+
+def _over_tubes(planner, fid, pts):
+    """Those of the points pts (k, 2) where the solve has both a tube and road fid on the ground: where it can make the road a
+    deck (decks.spans). The map has it cross tunnels the solve has nothing of (a footway's, an underground line's): 95 % of
+    those the build asked for at Vienna's Suedtiroler Platz, each posing its neighbourhood (#721)."""
+    from scipy.spatial import cKDTree
+    road, tube = np.zeros(len(pts), bool), np.zeros(len(pts), bool)
+    for m, q, _near in _held(planner, pts):
+        on = np.isfinite(cKDTree(q).query(pts, distance_upper_bound=NEAR_M)[0])
+        if m.kind in decks.UPPER and outputs.fid_of(m) == fid:
+            road |= on
+        elif decks._in_tube(m):
+            tube |= on
+    return pts[road & tube]
 
 
 def _given(net, sm, parts):
@@ -540,9 +560,11 @@ def _tangents(xy):
 
 
 def decks_at(planner, fid, pts):
-    """[(xy_a, xy_b)] of road fid's decks (decks.find) at the points pts (n, 2: where it crosses a tube), solved there if they
-    are not yet."""
-    pts = np.asarray(pts, np.float64).reshape(-1, 2)
+    """[(xy_a, xy_b)] of road fid's decks (decks.find) at the points pts (n, 2: where the map has it cross a tunnel), solved
+    there if they are not yet; none where the solve has not both (_over_tubes)."""
+    import roads as _roads
+    with _roads.map_only():         # (the solve's own roads: _claimed)
+        pts = _over_tubes(planner, fid, np.asarray(pts, np.float64).reshape(-1, 2))
     if not len(pts):
         return []
     return [(a, b) for part in solved_at(planner, pts) for f, a, b in part.decks if f == fid]

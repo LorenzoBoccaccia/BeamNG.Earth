@@ -114,6 +114,24 @@ def test_a_cell_is_solved_once(monkeypatch):
     assert region.solved_at(pl, [[0.0, 0.0]])[0] is a and solves == [str(home)]
 
 
+def test_a_deck_is_asked_only_where_the_solve_has_the_road_and_the_tunnel(monkeypatch):
+    # (#721: a street over a road's tunnel is asked of the solve; over a tunnel the solve has nothing of, on foot over one, or
+    # where another street is over it, not)
+    asked = []
+    deck = np.array([[-5.0, 0.0], [5.0, 0.0]])
+    monkeypatch.setattr(region, "solved_at", lambda pl, pts: asked.append(np.asarray(pts).tolist()) or [
+        SimpleNamespace(decks=[("street", deck[0], deck[1]), ("other", deck[1], deck[0])])])
+    pl = _Planner([Member(("street", "ground", "0"), _line(-200, 0, 200, 0), "ground", "residential", None, 0.0, 3.0, None, None, lane=3.0),
+                   Member(("path", "ground", "0"), _line(-200, 50, 200, 50), "ground", "footway", None, 0.0, 1.0, None, None, lane=1.0),
+                   Member(("low", "tunnel", "0"), _line(0, -200, 0, 200), "tunnel", "primary", None, -1.0, 4.0, None, None, lane=4.0)])
+    (a, b), = region.decks_at(pl, "street", [[0.0, 0.0], [120.0, 0.0]])
+    assert asked == [[[0.0, 0.0]]] and (a.tolist(), b.tolist()) == (deck[0].tolist(), deck[1].tolist())
+    assert region.decks_at(pl, "street", [[120.0, 0.0]]) == []
+    assert region.decks_at(pl, "path", [[0.0, 50.0]]) == []
+    assert region.decks_at(pl, "unknown", [[0.0, 0.0]]) == []
+    assert region.decks_at(pl, "street", np.zeros((0, 2))) == [] and len(asked) == 1
+
+
 def test_the_junctions_are_made_once_for_each_map_read(monkeypatch):
     # (#1032: once to see how far they reach and again to be solved, 12 of the 54 at Vienna's Suedtiroler Platz)
     made, posed, init, pose = [], [], junctions.Junctions.__init__, region._posed
