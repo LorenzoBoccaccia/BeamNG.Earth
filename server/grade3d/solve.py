@@ -531,21 +531,37 @@ def _tubes(c):
     return [(a, b, max(t[max(a - 1, 0)], t[min(b, len(t) - 1)])) for a, b in zip(edge[::2].tolist(), edge[1::2].tolist())]
 
 
+def _bridged(c, tau, at):
+    """(k,) the ground of chain c at its samples at (k,), over a tunnel: the straight line between its ground (tau (n,)) at
+    either side of them, as far past them as the ground over a tunnel is read (ground.BESIDE_M)."""
+    from . import ground as _ground
+    s = np.asarray(c["s"], np.float64)
+    a = max(0, int(np.searchsorted(s, s[at].min() - _ground.BESIDE_M[-1], side="right")) - 1)
+    b = min(len(s) - 1, int(np.searchsorted(s, s[at].max() + _ground.BESIDE_M[-1])))
+    return np.interp(s[at], s[[a, b]], np.asarray(tau, np.float64)[[a, b]])
+
+
 def _lifts(chains, couplings, ab, at_tau, off):
     """[(flat samples (k,), the most height of each (k,))], one group a price in the first solve, where a tunnel has no room at
     its entrances' height:
-    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,)), or as
-      high as the tunnel at its own most needs them (the heightmap may read the tunnel's cutting under the line too);
+    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,)). Where the
+      heightmap reads the tunnel's cutting under the line too, its ground is the line from the one side of it to the other
+      (_bridged), no higher than the tunnel at its own most needs;
     - under the ground over it (the chain's "most", laws.under_ground): the tunnel's own stretch, at most that.
     So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left."""
     tubes = [_tubes(c) for c in chains]
-    over = {}
+    asks, over = {}, {}
     for k, c in enumerate(couplings):
-        j = c[3] % len(chains[c[2]]["t"])
-        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])] and chains[c[2]]["tube"][j]:
+        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])] and chains[c[2]]["tube"][c[3] % len(chains[c[2]]["t"])]:
+            asks.setdefault((c[0], c[2]), []).append(k)
+    for (p, _q), ks in asks.items():
+        at = _bridged(chains[p], at_tau[off[p]:off[p + 1]], ab[ks, 0] - int(off[p]))
+        for k, ground in zip(ks, at.tolist()):
+            c = couplings[k]
+            j = c[3] % len(chains[c[2]]["t"])
             top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
             most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
-            z = max(at_tau[u] + _curves.FIT_TOL_M, most + float(c[5]) if np.isfinite(most) else -np.inf)
+            z = max(at_tau[u] + _curves.FIT_TOL_M, min(ground, most + float(c[5])) if np.isfinite(most) else -np.inf)
             if z - float(c[5]) < top:
                 lines = over.setdefault((c[0], c[2]), {})
                 lines[u] = max(z, lines.get(u, -np.inf))
