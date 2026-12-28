@@ -109,7 +109,7 @@ class Junctions:
         n = len(samples)
         self.net, self.sm, self.pr = network, samples, problem
         self.given = np.full(n, np.nan) if given is None else np.asarray(given, np.float64)
-        self.cuts = np.zeros(n, bool) if cuts is None else np.asarray(cuts, bool)
+        self.cuts = np.zeros(n, bool) if cuts is None else np.array(cuts, bool)      # (its own: _cores drops some)
         self.grades = np.full(n, np.nan) if grades is None else np.asarray(grades, np.float64)
         self.off = np.asarray(samples.off, np.int64)
         self.pid = np.repeat(np.arange(len(self.off) - 1), np.diff(self.off))
@@ -153,7 +153,9 @@ class Junctions:
             if len(c) > 6 and c[6] > 0:     # (a foot between two samples is on both)
                 ties.append((a, min(b + 1, int(off[c[2] + 1]) - 1)))
             k = len(ties) - len(hard)
-            hard, along, low = hard + [c[4] != "ge"] * k, along + [x] * k, low + [u] * k
+            hard += [c[4] != "ge"] * k
+            along += [x] * k
+            low += [u] * k
         t, hard, along = np.array(ties, np.int64).reshape(-1, 2), np.array(hard, bool), np.array(along, bool)
         side = t[along & ~np.array(low, bool)]
         t, hard, sides = t[~along], hard[~along], t[along]
