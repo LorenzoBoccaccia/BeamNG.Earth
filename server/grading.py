@@ -1683,8 +1683,9 @@ def dirt_bank(xy, spec, ext=(0, 0), step=PROFILE_STEP):
     return out
 
 
-def bank(xy, spec, abut=(False, False), ext=(0, 0)):
-    """(n,) the cross slope of a road part's centreline xy (n, 2) (m per m toward its left), or None (not banked)."""
+def bank(xy, spec, abut=(False, False), ext=(0, 0), step=None):
+    """(n,) the cross slope of a road part's centreline xy (n, 2) (m per m toward its left), or None (not banked). step: how far
+    apart its points are (m); without it, their median distance."""
     if spec.kind not in roadsmod.BUILT:
         return dirt_bank(xy, spec, ext)
     if not BANK_ON or spec.cls not in BANK_DESIGN or len(xy) < 3:
@@ -1697,7 +1698,8 @@ def bank(xy, spec, abut=(False, False), ext=(0, 0)):
     b = np.asarray(fast._ef.bank_profile(np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]), float(BANK_E_MAX),
                                          float(r_min), float(BANK_STENCIL_M), float(BANK_RUNOFF_M),
                                          float(fade[0]), float(fade[1])), np.float64)
-    step = float(np.median(dnp.norm(np.diff(np.asarray(xy)[:, :2], axis=0), axis=1)))
+    if step is None:
+        step = float(np.median(dnp.norm(np.diff(np.asarray(xy)[:, :2], axis=0), axis=1)))
     if step > 0.0:
         b = smooth_profile(b, step, BANK_SIGMA_M)  # pinned ends keep bridge abutments level
     if fade[0]:

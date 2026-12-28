@@ -1022,6 +1022,22 @@ def test_a_road_leans_into_its_bends_the_same_however_many_pieces_it_is_drawn_in
     assert np.abs(lean(xy[:26], xy[25:]) - one).max() < 1e-3
 
 
+def test_a_road_s_lean_does_not_depend_on_how_far_it_was_read():
+    # (a solved road is read 259 m on, its lean comes from 190 m: #999's bound)
+    turn = np.cumsum(np.repeat([0.0, 1.0, 0.0, -1.0, 0.0, 1.0], 40) * 4.0 / 400.0)      # (160 m each: bends of 400 m radius)
+    xy = np.r_[[[0.0, 0.0]], 4.0 * np.cumsum(np.c_[np.cos(turn), np.sin(turn)], axis=0)]
+
+    def lean(line):
+        linenet.reset()
+        _net, _sm, _lw, pr = _pose([_m("a", line, cls="motorway")])
+        return pr.chains[0]["bank0"]
+    whole = lean(xy)
+    for n in (120, 150, 185):
+        k = n - int(np.ceil(190.0 / 4.0))
+        assert np.abs(whole[:k]).max() > 0.03
+        assert np.abs(lean(xy[:n + 1])[:k] - whole[:k]).max() < 1e-12
+
+
 def test_a_contradiction_is_named_from_the_solver_s_own_certificate():
     # (#709: a block with no answer is named by the rows of HiGHS's infeasibility certificate, its dual ray, in the one
     # solve: Vienna's block (0, 6) with a 2 m clearance put between two samples the map joins, 62k rows, was named in
