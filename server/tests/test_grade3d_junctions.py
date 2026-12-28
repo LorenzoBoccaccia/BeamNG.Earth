@@ -643,6 +643,15 @@ def test_a_corner_is_where_the_lanes_fold_however_the_line_is_drawn_and_wherever
             assert d == 4.0 and abs(a - (100.0 + edge)) < 0.3 and abs(s[-1] - b - (100.0 + edge)) < 0.3, (name, got)
 
 
+def test_a_corner_beside_a_straight_line_s_vertex_is_a_corner_whichever_way_that_one_is_rounded():
+    # (a vertex that turns by round-off alone made one curve of itself and the corner after it, 10 m of road)
+    for off in (-1e-7, 0.0, 1e-7):
+        linenet.reset()
+        line = np.array([[-100.0, 0.0], [-20.0, 0.0], [-10.0, off], [0.0, 0.0], [8.7, 4.93], [87.0, 49.3]])
+        net, _sm, pr, _js = _posed([_m("bend", line, cls="residential")])
+        assert len(pr.chains[_path(net, "bend")]["corners"]) == 1, off
+
+
 def test_a_line_that_jogs_aside_folds_its_lanes_at_both_turns():
     # (Prague's Jizni spojka as captured: 25 degrees aside and back in 4 m, and each edge folds over 3 m of the road, #1029)
     linenet.reset()

@@ -30,6 +30,7 @@ FREE_KNOTS = 2              # breakpoints in the link after a join: its height a
 FOLD_M = 0.5                # m of road from a corner to where its inside edge stops being over itself, at least: less is no step
 FOLD_STEP_M = 0.25          # m: what that is read to
 DRAWN_M = 0.5               # m: a line drawn for a curve lies this near it at most, else its vertices are corners
+STRAIGHT = 1.0e-3          # rad: a straight line's vertex turns by less: the map's centimetre over 10 m
 STEEPEST = 0.20             # the steepest cross slope a road can be asked for by a surface it joins (its road's grade)
 # The edge of a carriageway climbs this much more than its line at most as the road leans over (AASHTO's Green Book, table
 # 3-15, maximum relative gradients), by the speed it is driven at (km/h).
@@ -119,12 +120,13 @@ def corners(xy, arc, s, lane, ground):
 def _headings(xy, arc):
     """(places, headings (rad)) of the road the line xy, its vertices at arc, is drawn for, straight between them: along a
     curve it turns evenly from the middle of one piece to the middle of the next, however few vertices the curve has; at a
-    vertex by itself, all at once. Two vertices one after the other are on one curve where both turn the same way and the
-    piece between them leaves that curve by DRAWN_M at most."""
+    vertex by itself, all at once. Two vertices one after the other are on one curve where both turn the same way (STRAIGHT) and
+    neither is cut by more than DRAWN_M as the curve goes past it, from the middle of the piece between them."""
     d = np.diff(xy, axis=0)
     way = np.unwrap(np.arctan2(d[:, 1], d[:, 0]))
     at, piece, turn = arc[1:-1], np.diff(arc), np.diff(way)
-    curve = np.r_[False, (turn[:-1] * turn[1:] > 0.0) & (piece[1:-1] * np.abs(turn[:-1] + turn[1:]) / 16.0 <= DRAWN_M), False]
+    sharp = np.abs(turn[:-1]), np.abs(turn[1:])
+    curve = np.r_[False, (turn[:-1] * turn[1:] > 0.0) & (np.minimum(*sharp) > STRAIGHT) & (piece[1:-1] * np.maximum(*sharp) / 8.0 <= DRAWN_M), False]
     before, after = np.where(curve[:-1], piece[:-1] / 2.0, 0.0), np.where(curve[1:], piece[1:] / 2.0, 0.0)
     share = np.where(before + after > 0.0, before / np.maximum(before + after, 1e-12), 0.5)
     where = np.column_stack([at - np.maximum(before, 1e-6), at, at + np.maximum(after, 1e-6)]).ravel()
