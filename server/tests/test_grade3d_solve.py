@@ -1008,15 +1008,18 @@ def test_the_map_s_joins_are_posed_as_a_forest_one_height_per_joined_set():
 
 def test_a_join_a_surface_holds_is_not_held_level_too():
     # (#1049: a mouth d m to the side is d x the road's cross slope over its line; the join's own row besides made that 0)
-    def on(pa, ia, pb, jb, t, height=True):
-        return (pa, ia, pb, jb, "on", 5.7, t, (1.0, 0.0), height, True)
+    def on(pa, ia, pb, jb, height=True):
+        return (pa, ia, pb, jb, "on", 5.7, 0.0, (1.0, 0.0), height, True)
     joins = [(1, 0, 0, 3, "eq", 0.0), (2, 0, 0, 3, "eq", 0.0), (2, 0, 1, 0, "eq", 0.0)]
-    chains = [dict(t=np.zeros(5))] * 3
-    held = lambda cps: solve._joined(cps, solve._flat(chains, cps)[1])
-    assert held(joins) == [0, 1]
-    assert held(joins + [on(1, 0, 0, 3, 0.0), on(2, 0, 0, 2, 1.0)]) == []       # (both mouths on road 0, their feet its sample 3)
-    assert held(joins + [on(1, 0, 0, 3, 0.0)]) == [1]
-    assert held(joins + [on(1, 0, 0, 3, 0.0, height=False)]) == [0, 1]          # (its tangent alone)
+
+    def held(cps, second):
+        chains = [dict(t=np.zeros(5), xy=np.c_[4.0 * np.arange(5) + x, np.full(5, y)]) for x, y in ((0.0, 0.0), (12.0, 5.7), second)]
+        return solve._joined(chains, cps, solve._flat(chains, cps)[1])
+    assert held(joins, (12.0, 4.0)) == [0, 1]
+    assert held(joins + [on(1, 0, 0, 3), on(2, 0, 0, 3)], (12.0, 4.0)) == []     # (two mouths on road 0, 1.7 m apart)
+    assert held(joins + [on(1, 0, 0, 3), on(2, 0, 0, 3)], (12.0, 5.7)) == [2]    # (at one place: one height, both 5.7 m out)
+    assert held(joins + [on(1, 0, 0, 3)], (12.0, 4.0)) == [1, 2]
+    assert held(joins + [on(1, 0, 0, 3, height=False)], (12.0, 4.0)) == [0, 1]   # (its tangent alone)
 
 
 def test_a_contradiction_is_named_from_the_solver_s_own_certificate():
