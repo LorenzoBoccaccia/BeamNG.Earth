@@ -3,8 +3,9 @@
     lay(network, samples, chains, held) -> [coupling]     the joining roads' rows; each chain's cross slope unknowns set on it
 
 A sample of a road inside another's pavement is on that road's surface: a plane across the road that goes along its line,
-leaning by its cross slope (m per m toward its left). Each sample is on one road's surface at most, the first in one fixed
-order of the roads (order), so the roads round a node never contradict each other. A coupling
+leaning by its cross slope (m per m toward its left). Each sample is on one road's surface at most, the first in one order of
+the ways there (order), so the roads round a node never contradict each other: read where they meet, not of the whole paths,
+which go on as far as the map is read (#999). A coupling
 (path a, sample i, path b, sample j, "on", d, t, (cos, sin), height, tangent) says of a's sample i, with its foot on b's line
 between its samples j and j + 1 at t of the way, d m to b's left of it, the angle from a's direction to b's (cos, sin):
 - height: z_a = z_b + d x b's cross slope;
@@ -37,13 +38,50 @@ EASE_KMH = (20.0, 40.0, 60.0, 80.0, 100.0, 130.0)
 EASE_GRADE = (0.0080, 0.0070, 0.0060, 0.0050, 0.0044, 0.0035)
 
 
-def order(samples, chains):
-    """(paths,) each path's place in the order of the roads: the faster (posted, whatever its corners) first, then the wider, then the longer."""
-    key = [(-float(np.max(c["kmh"], initial=0.0)), -float(np.max(c["lane"], initial=0.0)), -float(c["s"][-1]), p)
-           for p, c in enumerate(chains)]
-    out = np.zeros(len(chains), np.int64)
-    out[[k[-1] for k in sorted(key)]] = np.arange(len(chains))
+def order(network, samples, chains):
+    """(N,) each sample's place in the order of the ways: the faster there (posted, whatever its corners) first, then one that
+    goes on before one that ends there (_ending: a wide road's stub on a narrower one took the one that goes on with it,
+    Marseille), then the wider, then by their ids."""
+    if not len(samples):
+        return np.zeros(0, np.int64)
+    ms = network.members
+    ids = np.zeros(len(ms), np.int64)
+    ids[sorted(range(len(ms)), key=lambda i: (_gsh.way_of(ms[i]), str(ms[i].key), i))] = np.arange(len(ms))
+    key = np.c_[-np.concatenate([np.asarray(c["kmh"], np.float64) for c in chains]),
+                _ending(network, samples), -np.concatenate([np.asarray(c["lane"], np.float64) for c in chains]), ids[samples.member]]
+    return np.unique(key, axis=0, return_inverse=True)[1].ravel()
+
+
+def _ending(network, samples):
+    """(N,) bool: the samples of a road beside one it ends on (network.road_ends) and that goes on past there, from its end to
+    where the two part."""
+    out, off = np.zeros(len(samples), bool), np.asarray(samples.off, np.int64).tolist()
+    by = {}                                 # {(path, another): {the one's sample: where it is along the other, in samples}}
+    for pa, ia, pb, jb, t, *_r in samples.shared:
+        by.setdefault((pa, pb), {})[ia] = jb + t
+        for j in (jb, jb + 1) if t > 0 else (jb,):
+            by.setdefault((pb, pa), {}).setdefault(j, ia)
+    for (pa, pb), at in by.items():
+        n, m = off[pa + 1] - off[pa], off[pb + 1] - off[pb]
+        for end, i, way in ((0, 0, 1), (1, n - 1, -1)):
+            if (pa, end) in network.ends and i in at \
+                    and (0 < at[i] < m - 1 or (pb, int(at[i] > 0)) not in network.ends):
+                while i in at:
+                    out[off[pa] + i] = True
+                    i += way
     return out
+
+
+def _one_sided(on, off, rank):
+    """on without the feet that go both ways (a road's sample on another's surface, and that one's by its foot on the first's):
+    where a road's law changes beside another the first in the order is one on the one side of the change and the other past
+    it. The surface of the first there of the two stays."""
+    drop = [(pa, i) for pa, at in on.items() for i, (pb, j, _t) in at.items() for k in (j, j + 1)
+            if (back := on.get(pb, {}).get(k)) is not None and back[0] == pa and back[1] - 1 <= i <= back[1] + 2
+            and rank[off[pa] + back[1]] < rank[off[pb] + j]]
+    for pa, i in drop:
+        on[pa].pop(i, None)
+    return {p: at for p, at in on.items() if at}
 
 
 def _unit(xy, i, j):
@@ -151,22 +189,23 @@ def lay(network, samples, chains, held):
         c.update(lane=lane[m], must=np.zeros(0))
         n = len(m)
         c.update(tilt=np.zeros(n, bool), leans=np.full(n, _grading.BANK_E_MAX), ease=np.zeros(n), bank0=_own_bank(network, samples, p, road[m]))
-    rank = order(samples, chains)
+    rank, off = order(network, samples, chains), np.asarray(samples.off, np.int64).tolist()
     joined = {}
     for pa, ia, pb, ib in samples.joins:
         joined.setdefault((pa, ia % len(chains[pa]["s"])), set()).add(pb)
         joined.setdefault((pb, ib % len(chains[pb]["s"])), set()).add(pa)
     on = {}                                 # {path: {its sample: (the road whose surface it is on, j, t)}}
     for pa, ia, pb, jb, t, d, _c in samples.shared:
-        if rank[pb] > rank[pa] or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
+        if rank[off[pb] + jb] > rank[off[pa] + ia] or (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held):
             continue
         xa, xb = samples.xy[samples.of(pa)], samples.xy[samples.of(pb)]
         cos = float(_unit(xa, ia - 1, ia + 1) @ _unit(xb, jb, jb + 1))
         if d >= chains[pb]["lane"][jb] + chains[pa]["lane"][ia] * abs(cos):
             continue                        # (no part of a's width there is on b)
         got = on.setdefault(pa, {}).get(ia)
-        if got is None or rank[pb] < rank[got[0]]:
+        if got is None or rank[off[pb] + jb] < rank[off[got[0]] + got[1]]:
             on[pa][ia] = (pb, jb, t)
+    on = _one_sided(on, off, rank)
     for p, c in enumerate(chains):          # (a corner on another road's surface: that road's surface decides there)
         own = road[samples.member[samples.of(p)]]
         own[list(on.get(p, ()))] = False

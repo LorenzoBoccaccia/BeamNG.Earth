@@ -776,3 +776,69 @@ def test_a_ring_that_closes_where_another_road_joins_it_is_on_one_surface_with_i
 def test_a_road_whose_ends_are_apart_is_not_held_to_itself():
     net, sm, pr, _js = _posed(_loop(np.linspace(0.0, 345.0, 24)), _hill)
     assert not [c for c in pr.couplings if c[0] == c[2]]
+
+
+def _laid(ms, box=None):
+    """{key of a road laid on another's surface} of the members ms, read over box."""
+    linenet.reset()
+    net = network.build(ms, box=box)
+    sm = samples.sample(net, layers.order(net))
+    pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(_hills, sm)), None, None))
+    return {str(net.members[int(sm.member[int(sm.off[c[0]]) + c[1]])].key).split("~")[0] for c in pr.couplings if c[4] == "on"}
+
+
+def test_a_road_that_ends_on_another_is_on_the_surface_of_the_one_that_goes_on():
+    # (#999: of two of one speed and width the longer path was first, as far as it was read; by their ids alone 12 of Popoli's 28
+    # such joins had the road that goes on laid on the one ending there)
+    for name in ("a", "z"):
+        linenet.reset()
+        net, _sm, pr, _js = _posed([_m("road", _line(-100, 0, 100, 0)), _m(name, np.array([[0.0, 0.0], [30.0, 6.0], [600.0, 300.0]]))])
+        assert {c[0] for c in pr.couplings if c[4] == "on"} == {_path(net, name)}
+
+
+def test_a_road_that_goes_on_past_where_its_way_ends_is_no_road_ending_there():
+    # (the coordinator, #999: "ends" is the road itself at that map node. Then the id decides, whichever way: "a" before "b" before "z")
+    road, side = _m("b", _line(-100, 0, 100, 0)), np.array([[0.0, 0.0], [30.0, 6.0], [600.0, 300.0]])
+    for name in ("a", "z"):
+        first = name == "a"                 # (then b is laid on it, else it is on b)
+        assert _laid([road, _m(name, side)]) == {name}, "it ends there"
+        assert ("b" in _laid([road, _m(name, side), _m(name + "2", -side)])) == first, "another way of it goes on"
+        assert ("b" in _laid([road, _m(name + "~lanes0-5", side), _m(name + "~lanes5-10", np.array([[0.0, 0.0], [10.0, -30.0], [40.0, -300.0]]))])) == first, "a lane section"
+        assert ("b" in _laid([road, _m(name, side)], lambda q: np.asarray(q)[:, 0] > 5.0)) == first, "the edge of what was read"
+
+
+def test_a_way_that_turns_onto_its_own_bridge_at_a_road_does_not_end_there():
+    net = network.build([_m("b", _line(-100, 0, 100, 0)), _m(("a", "ground", "0"), _line(0, 0, 300, 150)),
+                         _m(("a", "deck", "0"), np.array([[0.0, 0.0], [10.0, -30.0], [40.0, -300.0]]), "deck", level=1.0)])
+    p, q = net.at[1][0], net.at[2][0]
+    assert p != q and len([e for e in net.ends if e[0] in (p, q)]) == 2, net.ends
+
+
+def test_a_roundabout_of_one_way_ends_nowhere():
+    turn = np.radians(np.linspace(0.0, 360.0, 49))
+    net = network.build([_m("ring", 25.0 * np.stack([np.cos(turn), np.sin(turn)], axis=1)), _m("in", _line(200, 0, 25, 0))])
+    assert net.ends == {(_path(net, "in"), 0), (_path(net, "in"), 1)}
+
+
+def test_a_road_whose_speed_changes_beside_another_is_on_one_side_of_one_surface():
+    # (each the first in the order on its side of the change: a's sample on b's surface by a foot that is on a's)
+    on = {0: {4: (1, 4, 0.5), 5: (1, 5, 0.5)}, 1: {5: (0, 4, 0.5), 6: (0, 6, 0.0)}}
+    rank = np.r_[np.full(20, 1), np.where(np.arange(20) < 5, 0, 2)]
+    got = surfaces._one_sided(on, [0, 20, 40], rank)
+    assert got == {0: {4: (1, 4, 0.5)}, 1: {6: (0, 6, 0.0)}}
+
+
+def test_which_of_two_roads_lies_on_the_other_is_the_same_however_far_each_is_read():
+    # (#999: a road's place in the order was its path's fastest and widest and its length, as far as it was read: at the A61 the
+    # motorway was 4 m a side over the 2984 m of one read and 6 m over the 6702 m of another, and the two roads there changed places)
+    road, side = [_m("m", _line(-300, 0, 300, 0))], [_m("k", np.array([[0.0, 0.0], [30.0, 6.0], [400.0, 200.0]]))]
+    road_on = [_m("m2", _line(300, 0, 3000, 0), cls="motorway")._replace(lane=9.0, half=9.0)]
+    side_on = [_m("k2", _line(400, 200, 4000, 2147), cls="motorway")._replace(lane=9.0, half=9.0)]
+    got = [_laid(road + side + a + b) for a in ([], road_on) for b in ([], side_on)]
+    assert got == [{"k"}] * 4, got
+
+
+def test_a_wide_road_that_ends_on_a_narrower_one_is_on_its_surface():
+    # (Marseille, #999: an 11 m stub, 2.5 m a side, on a street of 1.5 m that goes on)
+    side = _m("a", np.array([[0.0, 0.0], [30.0, 6.0], [600.0, 300.0]]))._replace(lane=4.0, half=4.0)
+    assert _laid([_m("road", _line(-100, 0, 100, 0))._replace(lane=2.5, half=2.5), side]) == {"a"}
