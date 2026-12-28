@@ -534,13 +534,9 @@ def _tubes(c):
     return [(a, b, max(t[max(a - 1, 0)], t[min(b, len(t) - 1)])) for a, b in zip(edge[::2].tolist(), edge[1::2].tolist())]
 
 
-def _bridged(chains, couplings, ab, off, tau, at):
-    """(N,) the ground of every line on the ground, tau, but where a tunnel is under it (flat samples at): there, and along
-    the roads joined to it as far past them as the ground over a tunnel is read (ground.BESIDE_M), the straight line
-    between the ground at either side. The roads and tracks are followed through their joints: a roundabout or a slip road
-    over a cutting is several short pieces, of which one may end in it. Pieces that nowhere come out of it keep tau."""
-    from . import ground as _ground
-    N = len(tau)
+def _along(chains, couplings, ab, off):
+    """(a, b, d): the flat samples next to each other along the lines on the ground, through their joints too, and the metres
+    between them."""
     on = np.concatenate([np.asarray(c["ground"], bool) for c in chains])
     i = np.concatenate([np.arange(a, b - 1) for a, b in zip(off[:-1], off[1:])]).astype(np.int64)
     ds = np.concatenate([np.diff(np.asarray(c["s"], np.float64)) for c in chains])
@@ -550,7 +546,17 @@ def _bridged(chains, couplings, ab, off, tau, at):
     keep = on[a] & on[b] & (a != b)
     a, b, d = a[keep], b[keep], d[keep]
     ends, first = np.unique(np.sort(np.c_[a, b], axis=1), axis=0, return_index=True)
-    (a, b), d = ends.T, d[first]
+    return ends[:, 0], ends[:, 1], d[first]
+
+
+def _bridged(chains, couplings, ab, off, tau, at):
+    """(N,) the ground of every line on the ground, tau, but where a tunnel is under it (flat samples at): there, and along
+    the roads joined to it as far past them as the ground over a tunnel is read (ground.BESIDE_M), the straight line
+    between the ground at either side. The roads and tracks are followed through their joints: a roundabout or a slip road
+    over a cutting is several short pieces, of which one may end in it. Pieces that nowhere come out of it keep tau."""
+    from . import ground as _ground
+    N = len(tau)
+    a, b, d = _along(chains, couplings, ab, off)
     graph = sp.csr_matrix((d, (a, b)), (N, N))
     near = csgraph.dijkstra(graph, directed=False, indices=np.unique(at), min_only=True, limit=_ground.BESIDE_M[-1])
     hole = np.isfinite(near)
@@ -567,40 +573,73 @@ def _bridged(chains, couplings, ab, off, tau, at):
     return out
 
 
+def _approaches(chains, couplings, ab, off, tau):
+    """[(flat sample (1,), its ground (1,), its share)] of the roads on the ground outside a tunnel's entrances, as far along
+    them as the way takes, at its grade and curve limits, to come up from a tunnel's depth and be level: the room of a
+    road and the cover over it at its steepest grade, and a curve from level to that grade at either end. A
+    metre of lift all along there is a metre. An entrance is not held at its approach's height by a hill of earth outside it: a tunnel that
+    climbs to it at 10 % sent a flat approach 10 m up beyond it."""
+    import gradeshapes as _gsh
+    N = len(tau)
+    share = np.zeros(N)
+    graph = None
+    for p, c in enumerate(chains):
+        tube, on = np.asarray(c["tube"], bool), np.asarray(c["ground"], bool)
+        i = np.flatnonzero(tube[1:] != tube[:-1])
+        out = np.where(tube[i], i + 1, i)               # (the approach's sample)
+        out = out[on[out]]
+        if not len(out):
+            continue
+        g = float(np.asarray(c["glim"], np.float64)[np.minimum(out, len(c["glim"]) - 1)].max())     # (its laws at the entrances)
+        reach = (_gsh.HEADROOM_M + _gsh.HEADROOM_MARGIN_M + _gsh.COVER_M) / g + 2.0 * g * float(np.asarray(c["R"], np.float64)[out].max())
+        if graph is None:
+            a, b, d = _along(chains, couplings, ab, off)
+            graph = sp.csr_matrix((d, (a, b)), (N, N))
+            long = (np.bincount(a, d, N) + np.bincount(b, d, N)) / 2.0
+        near = np.isfinite(csgraph.dijkstra(graph, directed=False, indices=int(off[p]) + out, min_only=True, limit=reach))
+        share[near] = np.maximum(share[near], long[near] / reach)
+    return [(np.array([i], np.int64), np.array([tau[i]]), share[i]) for i in np.flatnonzero(share > 0).tolist()]
+
+
 def _lifts(chains, couplings, ab, at_tau, off):
-    """[(flat samples (k,), the most height of each (k,))] of the tunnels, one group a price in the first solve, where a tunnel
-    has no room at its entrances' height:
+    """[(flat samples (k,), the most height of each (k,), the group's share)] of the tunnels, one group a price in the first solve,
+    where a tunnel has no room at its entrances' height:
     - under a line on the ground: the tunnel's samples under it (the clearance's), at most that clearance under the line's own
       ground (at_tau (N,); across a cutting the heightmap reads under the line too, _bridged, no higher than the tunnel at its own
-      most needs);
-    - under the ground over it (the chain's "most", laws.under_ground): the tunnel's own stretch, at most that.
+      most needs). A crossing at the tunnel's mouth asks for the clearance over the open approach too: that is the tunnel's
+      way under the line as well, or the line went up for nothing over it (Vienna's Breitenleer, 2.5 m);
+    - under the ground over it (the chain's "most", laws.under_ground): the tunnel's own stretch, at most that;
+    - its approaches, at most their ground (_approaches).
     So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left. A line that
     stands over its ground for another reason, the tunnel far under it, pays nothing here (Vienna's Kennedybruecke, whose streets
     also cross the railway's cutting beside the tunnel)."""
     tubes = [_tubes(c) for c in chains]
     asks, under = {}, {}
     for k, c in enumerate(couplings):
-        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])] and chains[c[2]]["tube"][c[3] % len(chains[c[2]]["t"])]:
+        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])]:
             asks.setdefault((c[0], c[2]), []).append(k)
+    asks = {(p, q): ks for (p, q), ks in asks.items()
+            if any(chains[q]["tube"][couplings[k][3] % len(chains[q]["t"])] for k in ks)}
     own = _bridged(chains, couplings, ab, off, at_tau, ab[[k for ks in asks.values() for k in ks], 0]) if asks else at_tau
+    ground = np.maximum(at_tau, own)
     for ks in asks.values():
         for k in ks:
             c = couplings[k]
             j, need = c[3] % len(chains[c[2]]["t"]), float(c[5])
-            top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
+            top = next((h for a, b, h in tubes[c[2]] if a <= j < b), float(chains[c[2]]["t"][j]))   # (the approach's, its own ground)
             most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
-            room = max(at_tau[u] + _curves.FIT_TOL_M, min(own[u], most + need)) - need
+            room = max(at_tau[u], min(own[u], most + need)) - need
             if room < top:
                 rows, low = under.setdefault((c[0], c[2]), {}), int(ab[k, 1])
                 rows[low] = min(room, rows.get(low, np.inf))
-    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(under.items())]
+    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)]), 1.0) for _k, v in sorted(under.items())]
     for p, c in enumerate(chains):
         most = np.asarray(c["most"], np.float64)
         for a, b, top in tubes[p]:
             low = np.flatnonzero(most[a:b] < top) + a
             for run in np.split(low, np.flatnonzero(np.diff(low) > 1) + 1) if len(low) else ():
-                out.append((int(off[p]) + run, most[run]))
-    return out
+                out.append((int(off[p]) + run, most[run], 1.0))
+    return out + _approaches(chains, couplings, ab, off, ground)
 
 
 def _portals(chains):
@@ -1009,7 +1048,7 @@ def program(problem):
     laws = _law_rows(chains, coff, N, bp_at, Dd, span)
     kl = len(laws["lim"])
     lifts = _lifts(chains, couplings, ab, np.asarray(Z @ tau).ravel(), off)
-    ku = len(lifts)
+    ku, wu = len(lifts), np.array([m_ for _v, _z, m_ in lifts])
     base = N + 2 * m + 2 * K + 2 * kp + 2 * kt + ku
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
     under = _under(chains, couplings)
@@ -1066,9 +1105,9 @@ def program(problem):
             if E[i].nnz:
                 rows.eq(_shift(E[i], 0, ncol), at[2] - bank0[i], None)
     if ku:      # (each group at most its lift over its most)
-        at_, of_ = np.concatenate([v for v, _z in lifts]), np.repeat(np.arange(ku), [len(v) for v, _z in lifts])
+        at_, of_ = np.concatenate([v for v, _z, _m in lifts]), np.repeat(np.arange(ku), [len(v) for v, _z, _m in lifts])
         rows.add(Zc[at_] - sp.csr_matrix((np.ones(len(at_)), (np.arange(len(at_)), base - ku + of_)), shape=(len(at_), ncol)),
-                 np.concatenate([z for _v, z in lifts]), None)
+                 np.concatenate([z for _v, z, _m in lifts]), None)
     for p, c in enumerate(chains):
         lo = np.asarray(c["lo"], np.float64)
         fin = np.flatnonzero(np.isfinite(lo))
@@ -1125,14 +1164,14 @@ def program(problem):
         dw = np.where(drive, laws["m"], 0.0)
         excess = np.tile(np.r_[dw, LAW_RISE * dw], 2)
         zero = np.zeros(N + 2 * m + 2 * K)
-        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
+        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt), LIFT_FIRST * wu,
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
                          TIE_FIRST * np.tile(ties["m"], 2), np.zeros(2 * ka)]
         lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq + 2 * ka)], DRIVE_HOLD_GM)] if drive.any() else []
         if kq:
             lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + ku + 4 * kl), np.tile(ties["m"], 2), np.zeros(2 * ka)], TIE_HOLD_M2))
         if ku:
-            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt), np.ones(ku), np.zeros(past_)], LIFT_HOLD_M))
+            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt), wu, np.zeros(past_)], LIFT_HOLD_M))
         if kp:
             lp.held.append((np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt + ku + past_)], PORTAL_HOLD_M))
     return lp
