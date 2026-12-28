@@ -409,7 +409,6 @@ def _end(net, i, s):
 
 THROUGH_COS = np.cos(np.radians(30.0))     # two ends at a fork this near straight on are one road going on through
 END_LOOK_M = 10.0           # m into a member its direction at an end is read over
-ASIDE_M = 0.5               # m across the road: two ends at a node further apart than this are in two lanes
 
 
 def _out(net, e):
@@ -425,13 +424,17 @@ def _out(net, e):
 
 
 def _beside(net, e, f):
-    """Whether the joined ends e and f (as _out's) lie side by side (gradeshapes._mouth: an end laid in another lane of the road it
-    meets): one node, but ASIDE_M or more apart across either's direction, so no one line goes on from the one to the other. As one
-    path the two places had one sample, one height: the road into Compiegne's ring, its end laid 2 m out from the node, met the
-    ring 0.19 m under it there. Ends apart along the road are one road going on."""
+    """Whether the joined ends e and f (as _out's) of two roads lie side by side, so that no one line goes on from the one to the
+    other: the map has them at one node, and one is laid out from it across the road, onto the other's surface (its lane there). It
+    has its height from that surface (surfaces, solve._joined), however far out it is. As one path the two places had one sample,
+    one height: the road into Compiegne's ring, its end 2 m out from the node, met the ring 0.19 m under it there. Ends at one place
+    across the road (gradeshapes.NODE_EPS_M: the lines' own rounding), or apart along it, are one road going on; so are a way's own
+    parts, whose lanes may shift where it is cut."""
+    if _gsh._road_of(net.m[e // 2]) == _gsh._road_of(net.m[f // 2]):
+        return False
     a, b = (np.asarray(net.lines[k // 2][-1 if k % 2 else 0][:2], np.float64) for k in (e, f))
     ways = [d for d in (_out(net, e), _out(net, f)) if d is not None]
-    return bool(ways) and min(abs(float((b[0] - a[0]) * d[1] - (b[1] - a[1]) * d[0])) for d in ways) >= ASIDE_M
+    return bool(ways) and min(abs(float((b[0] - a[0]) * d[1] - (b[1] - a[1]) * d[0])) for d in ways) > _gsh.NODE_EPS_M
 
 
 def through(net, ends, beside=()):
