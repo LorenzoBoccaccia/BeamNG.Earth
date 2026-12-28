@@ -561,9 +561,36 @@ def test_a_street_over_a_tunnel_in_a_hillside_keeps_its_ground_and_the_entrances
 
 
 def test_the_ground_of_a_line_over_a_tunnel_s_cutting_is_the_line_across_it():
+    # (whole, and as two pieces that meet in the cutting: Vienna's Suedtiroler Platz and Breitenleer, whose roundabout's
+    # pieces ended in it and were held to its bottom, 6 m down, #1064)
     s = np.arange(0.0, 101.0, 5.0)
-    tau = np.where(np.abs(s - 50.0) < 12.0, 4.0, 10.0 + 0.02 * s)
-    assert np.allclose(solve._bridged(dict(s=s), tau, np.array([9, 10, 11])), 10.0 + 0.02 * s[[9, 10, 11]])
+    ground = lambda s: np.where(np.abs(s - 50.0) < 12.0, 4.0, 10.0 + 0.02 * s)
+    chain = lambda s: dict(s=s, ground=np.ones(len(s), bool))
+    whole = solve._bridged([chain(s)], [], np.zeros((0, 2), int), np.array([0, 21]), ground(s), np.array([9, 10, 11]))
+    assert np.allclose(whole, 10.0 + 0.02 * s)
+    a, b = s[:11], s[10:]
+    joint = [(0, 10, 1, 0, "eq", 0.0)]
+    two = solve._bridged([chain(a), chain(b)], joint, np.array([[10, 11]]), np.array([0, 11, 22]), ground(np.r_[a, b]), np.array([9, 10, 11, 12]))
+    assert np.allclose(two, 10.0 + 0.02 * np.r_[a, b], atol=1e-3)
+
+
+def test_the_ground_across_a_cutting_does_not_depend_on_how_much_of_the_line_is_read():
+    # (#999: it is read ground.BESIDE_M past the crossing and one sample more, whatever lies farther on)
+    s = np.arange(0.0, 501.0, 5.0)
+    tau = np.where(np.abs(s - 250.0) < 12.0, 4.0, 10.0 + 0.02 * s + np.sin(s / 7.0))
+    def read(m):
+        i = np.flatnonzero(np.abs(s - 250.0) <= m)
+        at = np.flatnonzero(np.abs(s[i] - 250.0) <= 5.0)
+        got = solve._bridged([dict(s=s[i], ground=np.ones(len(i), bool))], [], np.zeros((0, 2), int), np.array([0, len(i)]), tau[i], at)
+        return got[np.abs(s[i] - 250.0) <= 25.0]
+    assert np.allclose(read(250.0), read(25.0), atol=1e-9)
+    assert (read(250.0) > 12.0).all()
+
+
+def test_a_line_that_never_leaves_the_cutting_keeps_its_ground():
+    s = np.arange(0.0, 21.0, 5.0)
+    got = solve._bridged([dict(s=s, ground=np.ones(5, bool))], [], np.zeros((0, 2), int), np.array([0, 5]), np.full(5, 4.0), np.array([2]))
+    assert np.allclose(got, 4.0)
 
 
 def _viaduct(ms, elev):
