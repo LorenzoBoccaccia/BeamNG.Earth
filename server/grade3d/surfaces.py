@@ -45,12 +45,13 @@ def order(network, samples, chains):
     ids = np.zeros(len(ms), np.int64)
     ids[sorted(range(len(ms)), key=lambda i: (_gsh.way_of(ms[i]), str(ms[i].key), i))] = np.arange(len(ms))
     key = np.c_[-np.concatenate([np.asarray(c["kmh"], np.float64) for c in chains]),
-                -np.concatenate([np.asarray(c["lane"], np.float64) for c in chains]), _ending(samples), ids[samples.member]]
+                -np.concatenate([np.asarray(c["lane"], np.float64) for c in chains]), _ending(network, samples), ids[samples.member]]
     return np.unique(key, axis=0, return_inverse=True)[1].ravel()
 
 
-def _ending(samples):
-    """(N,) bool: the samples of a road beside one it ends on and that goes on past there, from its end to where the two part."""
+def _ending(network, samples):
+    """(N,) bool: the samples of a road beside one it ends on (network.road_ends) and that goes on past there, from its end to
+    where the two part."""
     out, off = np.zeros(len(samples), bool), np.asarray(samples.off, np.int64).tolist()
     by = {}                                 # {(path, another): {the one's sample: where it is along the other, in samples}}
     for pa, ia, pb, jb, t, *_r in samples.shared:
@@ -59,8 +60,9 @@ def _ending(samples):
             by.setdefault((pb, pa), {}).setdefault(j, ia)
     for (pa, pb), at in by.items():
         n, m = off[pa + 1] - off[pa], off[pb + 1] - off[pb]
-        for i, way in ((0, 1), (n - 1, -1)):
-            if i in at and (0 < at[i] < m - 1 or _closed(samples.xy[samples.of(pb)])):
+        for end, i, way in ((0, 0, 1), (1, n - 1, -1)):
+            if (pa, end) in network.ends and i in at \
+                    and (0 < at[i] < m - 1 or (pb, int(at[i] > 0)) not in network.ends):
                 while i in at:
                     out[off[pa] + i] = True
                     i += way

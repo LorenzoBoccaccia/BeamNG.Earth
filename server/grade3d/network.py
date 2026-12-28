@@ -60,7 +60,7 @@ class Network:
     (in order of their first member's key); at: {member: (path, part index)}; joins: [(member a, s on a, member b, s on
     b)] each once, a < b, those inside a path left out; crossings: [(member a, s on a, member b, s on b, q (2,))] each
     once, a < b; open_ends: {path: (arc length, ...)}, open_ends' (where a road ends that the map joins to nothing
-    driven); cities: laws.cities' answer (where its tracks are in a city), read once for the laws and layers' Reach."""
+    driven); ends: {(path, 0 its start or 1 its end)}, road_ends'; cities: laws.cities' answer (where its tracks are in a city), read once for the laws and layers' Reach."""
     members: list
     net: object
     paths: list
@@ -68,6 +68,7 @@ class Network:
     joins: list = field(default_factory=list)
     crossings: list = field(default_factory=list)
     open_ends: dict = field(default_factory=dict)
+    ends: frozenset = frozenset()
     cities: dict = None
 
     def path_s(self, i, s):
@@ -570,6 +571,34 @@ def open_ends(network, box=None):
     return {p: tuple(sorted(v)) for p, v in out.items()}
 
 
+def road_ends(network, box=None):
+    """{(path, 0 its start or 1 its end)}: the ends of the network's paths where the road itself ends. Not where it goes on in
+    another path that ends there too: a piece of the same way (a lane section, a cut at a cell's edge), or a way straight on
+    (through), the two parted by what they meet, a side street's two ways at the road it crosses. Nor outside box (as open_ends
+    reads it): what goes on there was not read, and with more of the map it is no end (#999)."""
+    m, net, own = network.members, network.net, {}
+    for p, path in enumerate(network.paths):
+        two = [(2 * i + (k if forward else 1 - k), k) for k, (i, forward) in ((0, path.parts[0]), (1, path.parts[-1]))]
+        a, b = (np.asarray(net.lines[e // 2][-(e % 2)][:2], np.float64) for e, _k in two)
+        if not path.closed and np.hypot(*(a - b)) > _gsh.JOIN_M:       # (a roundabout of one way ends nowhere)
+            own.update((e, (p, k)) for e, k in two)
+    on = set()
+    for i, si, j, sj in network.joins:
+        ei, ej = _end(net, i, si), _end(net, j, sj)
+        if i == j or ei is None or ej is None or family(m[i].kind) != family(m[j].kind) or on_foot(m[i]) != on_foot(m[j]):
+            continue
+        a, b = 2 * i + ei, 2 * j + ej
+        if a in own and b in own:
+            u, v = _out(net, a), _out(net, b)
+            if way_of(m[i]) == way_of(m[j]) or u is not None and v is not None and float(u @ v) <= -THROUGH_COS:
+                on |= {a, b}
+    ends = [e for e in own if e not in on]
+    if box is not None and ends:
+        read = box(np.array([np.asarray(net.lines[e // 2][-1 if e % 2 else 0][:2], np.float64) for e in ends]))
+        ends = [e for e, r in zip(ends, read) if r]
+    return frozenset(own[e] for e in ends)
+
+
 SHORT_M = 20.0              # m: a path shorter than this is counted (census)
 ENDS = ("fork or merge", "T", "dead end", "block edge", "family change", "foot way's end")
 
@@ -801,5 +830,5 @@ def build(members, network=None, box=None, cell_of=None):
             if _level_changes(out, i, si, j) or _level_changes(out, j, sj, i):
                 continue
         crossings.append((i, si, j, sj, np.asarray(q, np.float64)))
-    out.open_ends = open_ends(out, box)
+    out.open_ends, out.ends = open_ends(out, box), road_ends(out, box)
     return out
