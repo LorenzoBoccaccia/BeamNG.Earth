@@ -70,9 +70,9 @@ CURVE_SHARE = 0.1           # of LAW_W: a vertical curve's first LAW_KNEE_G past
                             # that, a law's price). At 0.1 Prague moves 11 % less earth, 7 roads past their curve; at
                             # 0.03 and 0.01 5 and 4 % less again, 26 and 47 roads past it (#791)
 LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first)
-LIFT_FIRST = 10.0           # ... and a m a line on the ground stands over its ground above a tunnel, or a tunnel over its most
-                            # under the ground (_lifts): dearer than the tunnel's
-                            # two entrances going down for it, cheaper than their approaches past a law
+LIFT_FIRST = 30.0           # ... and a m a line on the ground stands over its ground above a tunnel, or a tunnel over its most
+                            # under the ground (_lifts): dearer than the tunnel's two entrances going down for it with their
+                            # approaches, cheaper than those past a law
 JOINT_M = 1.0e-3            # m between two samples at one joint, along the roads (_bridged)
 LIFT_HOLD_M = 0.01          # m: their least total lift (the first solve's) is held to within this after it
 DRIVE_FIRST = 10.0          # ... and a g m of a major road's drive law's, this many times that (LAW_RISE times more past LAW_KNEE_G):
