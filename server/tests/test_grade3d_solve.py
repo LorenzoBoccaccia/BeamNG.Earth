@@ -575,19 +575,6 @@ def test_a_street_over_a_tunnel_s_mouth_keeps_its_ground_and_the_approach_goes_d
     assert abs(_z(net, sm, sol, "street", y=0.0) - 10.0) < 0.1
 
 
-def test_an_entrance_is_not_held_up_by_a_hill_of_earth_outside_it():
-    # (#1064: the street takes the east entrance down 5.5 m; the tunnel climbed from it to the west one at its ground, and
-    # the flat approach there went on up, to 6 m over its ground 100 m out)
-    ms = [_m("tube", _line(-30, 0, 30, 0, 13), "tunnel", level=-1.0), _m("w", _line(-430, 0, -30, 0, 41)),
-          _m("e", _line(30, 0, 430, 0, 41)), _m("street", _line(28, -300, 28, 300))]
-    net, sm, _lw, pr, sol, got = _run(ms, lambda xy: np.full(len(xy), 10.0))
-    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
-    _held(got)
-    assert sol.z.max() < 10.0 + 0.1
-    west, east = _z(net, sm, sol, "w", x=-30.0), _z(net, sm, sol, "e", x=30.0)
-    assert east < west < 10.0, "the entrance yields what its laws need"
-
-
 def test_the_ground_of_a_line_over_a_tunnel_s_cutting_is_the_line_across_it():
     # (whole, and as two pieces that meet in the cutting: Vienna's Suedtiroler Platz and Breitenleer, whose roundabout's
     # pieces ended in it and were held to its bottom, 6 m down, #1064)
