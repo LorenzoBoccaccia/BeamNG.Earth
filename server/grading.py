@@ -2486,6 +2486,7 @@ class _Planner:
                 if jobtrace.ON:
                     pt = jobtrace.plan_begin(key)   # (tq441: its thread's CPU and run-queue wait sampled while open)
                 watch = stackdump.watch(PLAN_SLOW_S, f"cell {key}'s plans still being made after {PLAN_SLOW_S:.0f} s")
+                t0 = time.perf_counter()
                 try:
                     # (the corrected decks within reach of the cell first: its plans' own elevation reads them while
                     # it is planned, _elev_decked; the decks of the cells its plans read anyway, _decks_near's)
@@ -2506,6 +2507,8 @@ class _Planner:
                             log.info("grading: cell %s's shared road stage was made under other corrected decks than "
                                      "this process's: its plans are not kept", key)
                             revisit.fault(here=True)
+                    log.info("grading: cell %s's plans made in %.1f s, its 3D solves and its waits for them included", key,
+                             time.perf_counter() - t0)
                 finally:
                     watch.cancel()
             revisit.end(b)

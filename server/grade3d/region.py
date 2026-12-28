@@ -153,9 +153,9 @@ def lean_at(planner, homes, fid, xy):
     return _lean(solved(planner, homes), fid, np.asarray(xy, np.float64)[:, :2])
 
 
-def _lean(parts, fid, xy):
-    """lean_at, of the parts."""
-    tan = _tangents(xy)
+def _lean(parts, fid, xy, tan=None):
+    """lean_at, of the parts; tan (k, 2): heights'."""
+    tan = _tangents(xy) if tan is None else tan
     out = _nearest(parts, "leans", fid, outputs.MODE["ground"], xy, tan, np.full((len(xy), 3), np.nan))
     return out[:, 0] * np.sign((out[:, 1:] * tan).sum(1))
 
@@ -280,12 +280,14 @@ def _solve(planner, key, pts, got):
     read = _tiles_round(planner, pts, REACH_M)
     if got.area is not None and read <= got.area[0]:
         read = got.area[0]
-    reads = 0
+    rounds, posing = [], 0.0            # (the samples of each posing, and their seconds)
     while True:
         posed = got.area
         if posed is None or posed[0] != read:
-            reads += 1
+            t = time.perf_counter()
             got.area, posed = None, _posed(planner, read)
+            rounds.append(len(posed[2]))
+            posing += time.perf_counter() - t
         _read, net, sm, pr = posed
         want = np.isfinite(tree.query(sm.xy, distance_upper_bound=NEAR_M)[0])
         known = (*_given(net, sm, got.parts), _cuts(planner, sm))
@@ -296,7 +298,7 @@ def _solve(planner, key, pts, got):
             break
         # (twice as far each round, a road of many km in few; another map cell only where a road asks for it)
         cells = {_cell_of(x) for x in read | more}
-        read = read | more | _spread(more, 2 ** max(reads - 1, 0) - 1, sorted(cells))
+        read = read | more | _spread(more, 2 ** max(len(rounds) - 1, 0) - 1, sorted(cells))
     z = js.place()
     new = np.isfinite(z)
     asked = {key: None}
@@ -310,7 +312,7 @@ def _solve(planner, key, pts, got):
             prof.setdefault(fid, []).extend(lst)
         dk = decks.find(net, sm, pr, z)
     diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(known[0]).sum()),
-            "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
+            "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": len(rounds), "rounds": rounds, "posing": posing, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
             "connectors": len(js.links), "past": js.past, "parted": js.parted, "joined": max(js.joined, default=0.0),
             "joins": len(js.joined)}
     return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, _leans(net, sm, z, js.lean), _ends(net, sm, js))
@@ -341,16 +343,17 @@ def _given(net, sm, parts):
         for (f, mode), rows in part.ends.items():
             ends.setdefault((str(f).partition("~lanes")[0], mode), []).append(rows)
     ends = {k: np.concatenate(v) for k, v in ends.items()}
-    tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))]) if ends and len(sm) else None
+    tan = np.concatenate([_tangents(sm.xy[sm.of(p)]) for p in range(len(net.paths))]) if parts and len(sm) else None
     have = {(str(f).partition("~lanes")[0], mode) for part in parts for f, mode in part.prof}
     for i, m in enumerate(net.members):
         fid, mode = outputs.fid_of(m), outputs.MODE[m.kind]
         if (fid.partition("~lanes")[0], mode) in have:
             at = np.flatnonzero(sm.member == i)
             if len(at):
-                out[at] = heights(parts, fid, mode, sm.xy[at])
+                way = tan[at] if len(at) == 1 else None         # (one sample has no line of its own: its road's)
+                out[at] = heights(parts, fid, mode, sm.xy[at], way)
                 if m.kind == "ground":
-                    lean[at] = _lean(parts, fid, sm.xy[at])
+                    lean[at] = _lean(parts, fid, sm.xy[at], way)
         for v in np.flatnonzero(sm.member == i) if (e := ends.get((fid.partition("~lanes")[0], mode))) is not None else ():
             cos = e[:, 2:4] @ tan[v]
             d = np.where(np.abs(cos) >= DIR_COS, np.hypot(*(e[:, :2] - sm.xy[v]).T), np.inf)
@@ -436,8 +439,9 @@ def _claimed(planner, key, points, got):
         d = part.diagnostics
         log.log(logging.WARNING if part.seconds > SLOW_S else logging.INFO,
                 "grading: 3D solve of %s (%s): %.1f s, %s junctions (the largest of %s samples), %s of %s samples solved, %s "
-                "known, %s cells read in %s rounds, %d decks", at, key, part.seconds, d.get("junctions"), d.get("largest"),
-                d.get("solved"), d.get("samples"), d.get("given"), d.get("cells"), d.get("reads"), len(part.decks))
+                "known, %s cells read, posed in %s rounds of %s samples in %.1f s, %d decks", at, key, part.seconds, d.get("junctions"), d.get("largest"),
+                d.get("solved"), d.get("samples"), d.get("given"), d.get("cells"), d.get("reads"),
+                "+".join(map(str, d.get("rounds", ()))) or "no", d.get("posing", 0.0), len(part.decks))
         if part.asked[key] is not None:
             log.error("grading: 3D solve: %s", part.asked[key])
         if mine and not shared.part_store(tag, len(got.parts), part):
@@ -544,11 +548,11 @@ def decks_at(planner, fid, pts):
     return [(a, b) for part in solved_at(planner, pts) for f, a, b in part.decks if f == fid]
 
 
-def heights(parts, fid, mode, xy):
+def heights(parts, fid, mode, xy, tan=None):
     """z (k,) of a road's points xy (k, 2) of feature fid and mode, read off the parts' pieces of it (z_at); NaN where none
-    has one there."""
+    has one there. tan (k, 2): the way the road runs at them, where that is not the points' own line's."""
     xy = np.asarray(xy, np.float64)
-    return _nearest(parts, "prof", fid, mode, xy, _tangents(xy), np.full(len(xy), np.nan))
+    return _nearest(parts, "prof", fid, mode, xy, _tangents(xy) if tan is None else tan, np.full(len(xy), np.nan))
 
 
 def _nearest(parts, store, fid, mode, xy, tan, out):
