@@ -16,7 +16,6 @@ import argparse
 import json
 import os
 import sys
-from concurrent.futures import ProcessPoolExecutor
 from unittest import mock
 
 os.environ.setdefault("BNE_SHAPES", "1")
@@ -183,7 +182,7 @@ def main():
     a = ap.parse_args()
     names = a.sites or list(dv.SITES)
     out, total = [], {}
-    with ProcessPoolExecutor(max(1, min(a.jobs, len(names)))) as pool:
+    with dv.site_pool("grade3d_handoff: %d sites" % len(names), min(a.jobs, len(names))) as pool:
         for r in pool.map(check, names):
             out.append(r)
             for k, v in r["counts"].items():

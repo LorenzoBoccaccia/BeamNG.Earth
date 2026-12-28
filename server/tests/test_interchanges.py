@@ -193,6 +193,24 @@ class CutToHeightsTest(unittest.TestCase):
                                    stations=[0.0, 1500.0, 3000.0], line=[[1.0, 0.0], [2.5, 0.0], [4.0, 0.0]]))
         self.assertEqual(interchanges._profile_between({"phase": 70.0, "base": 2}, 0.25, 1.0, 4000.0), {"phase": 1070.0, "base": 2})
 
+    def test_the_whole_copy_of_a_road_in_sections_is_known_whatever_is_cut_off(self):
+        # (two cells of the A5 have it in lane sections and two whole: one section lies past the 600 m kept. Popoli's A25 ends past
+        # the captured heights, its end sections cut off)
+        for name, roads_ in (("a5_underpass", ("7df5b974", "8fe92ad1")), ("popoli_sr17_aldo_moro", ("08a77b6f", "ae40784f"))):
+            site = interchanges.load(name, "drive", keep_m=600.0)
+            ids = {str(q) for f in site.cells.values() for q in f.ids}
+            for road in roads_:
+                whole = {q for q in ids if q.startswith(road) and "~lanes" not in q}
+                self.assertTrue(whole and whole <= site.replaced, (name, road, whole))
+                self.assertTrue(any(q.startswith(road) and "~lanes" in q for q in ids - site.replaced), (name, road))
+
+    def test_the_sections_of_a_road_are_kept_together(self):
+        site = interchanges.load("a5_underpass", "drive", keep_m=600.0)
+        spans = sorted(tuple(int(v) for v in str(q).partition("~lanes")[2].split("-"))
+                       for q in site.cells["14/8584/5601"].ids if str(q).startswith("7df5b974"))
+        self.assertEqual((spans[0][0], spans[-1][1]), (0, 1000000000))
+        self.assertEqual([a for a, _b in spans[1:]], [b for _a, b in spans[:-1]])
+
     def test_no_road_of_a_replay_is_past_its_heights(self):
         site = interchanges.load("castlegar_939", keep_m=600.0)         # (its railway runs 20 km down the valley)
         for f in site.cells.values():

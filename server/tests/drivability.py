@@ -5,8 +5,8 @@
     python server/tests/drivability.py --baseline [NAME ...]  # the baseline's scores, without measuring
     python server/tests/drivability.py --json [NAME ...]      # one JSON line per site
     python server/tests/drivability.py --update [NAME ...]    # write those sites' measurements to the baseline
-    (--jobs N or BNE_DRIVE_JOBS: sites measured at once at the most, each in its own process; default: one per CPU;
-    never more than the commit memory free when the run starts holds, SITE_COMMIT_GB a site: site_jobs, #564)
+    (--jobs N or BNE_DRIVE_JOBS: sites measured at once at the most, each in its own process; never more than
+    half the CPUs, nor than the memory free when the run starts holds with a share left to other programs: site_jobs)
     (--timeout S or BNE_DRIVE_TIMEOUT: the run's limit in seconds, TIMEOUT_S by default; the sites still measuring then
     are stopped and count as failed)
 The last line is always the run's summary: how many sites were measured, worse than the baseline, better, and failed
@@ -28,7 +28,10 @@ Metrics (1 m samples z):
 Surfaces: a road on the ground on the graded physics ground (Grader.apply with ROAD_LIFT, as the terrain blocks) along
 three wheel tracks; a bridge deck or a tunnel floor on its profile (centre line) with LEAD_M of what joins it before
 and after: the deck or tunnel that meets it there, else the road on the ground; a deck where the ground is higher on
-that ground (the car meets the higher surface).
+that ground (the car meets the higher surface). The roads and decks the road tiles draw: a cell without the lane tags has
+a road whole that its own cell has in lane sections, and the tiles leave that copy out (interchanges._replaced). Measured,
+the A5 near Heidelberg's ran as a road on the ground over the underpass its sections cross on a deck: steps of 5.3 m on
+a road no tile draws (#999).
 
 score(): how far a site's roads are from drivable, one number: per bad part and metric log2(value / limit), so halving
 a defect takes a point off and fixing it takes all of its points; 0 when every road is within the limits.
@@ -66,7 +69,10 @@ import runguard  # noqa: E402
 
 BASELINE = Path(__file__).parent / "fixtures" / "drivability_baseline.json"
 MEASURED_ON = "_measured_on"    # the baseline's key for the commit its sites were measured on (not a site)
-TIMEOUT_S = 1800        # an all-site run at one job per CPU takes a few minutes
+TIMEOUT_S = 1800        # an all-site run takes minutes
+SITES_S, SLOWEST_S = 1591.0, 169.0  # s all the sites take one after another, and the slowest (vienna_suedtiroler_1083): each
+                        # site's time in one run at 6 workers, 294 s in all (3627b93, 2026-12-28, #1074)
+SITES_MARGIN = 1.15     # of sites_s over what was measured
 SITE_COMMIT_GB = 2.6    # GB a site's worker commits at its peak: the largest site's, vienna_a23_1083 2.55 GB (#564,
                         # 2026-12-14: each of the 33 sites in a fresh worker, 8 at once, PeakPagefileUsage; median 1.82,
                         # p90 1.98), any worker may build it
@@ -208,9 +214,9 @@ def measure(name, threads=1, approach=None, plans_format=None):
         report = Report()
         nodes = map_nodes(cells, site.frame)
         corner = _corner_speeds(cells, site.frame, nodes, roads)
-        _measure_ground(report, cells, site.frame, ground, roads, corner)
+        _measure_ground(report, cells, site.frame, ground, roads, corner, site.replaced)
         structures = [s for fid, spec, xy, z, _lon in _drawn_decks(bridges, cells, box, site.frame, roads)
-                      for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
+                      if _feature(str(fid)) not in site.replaced for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
                       if s is not None] + _tunnel_chains(tunnels, cells, box, ground)
         lines = road_lines(cells, site.frame, roads)
         for st in structures:
@@ -256,11 +262,17 @@ def _grade_around(grader, frame, at):
 
 
 def site_jobs(most):
-    """The workers of a pool building sites: most at the most (its sites, the caller's limit), and no more than the
-    commit memory free now holds at SITE_COMMIT_GB each; one at least. Read under the heavy lock, the last heavy run's
-    workers gone (#564: at a worker per CPU, drivability lost 6 of 33 sites to "The paging file is too small" with
-    another program holding 43 GB; heavylock.free_gb)."""
-    return max(1, min(int(most), int(heavylock.free_gb() // SITE_COMMIT_GB)))
+    """The workers of a pool building sites, most at the most (its sites, the caller's limit): heavylock.workers at
+    SITE_COMMIT_GB each. Read under the heavy lock (#564: at a worker per CPU, drivability lost 6 of 33 sites to "The
+    paging file is too small" with another program holding 43 GB)."""
+    return heavylock.workers(most, SITE_COMMIT_GB)
+
+
+def sites_s(workers):
+    """The seconds a run of all the sites may take on that many workers: the longest a pool takes that hands a worker the next
+    site as soon as it is free (while the last site to end runs alone, the others' work was shared by all the workers), at
+    the sites' measured times and SITES_MARGIN."""
+    return SITES_MARGIN * (SITES_S / workers + SLOWEST_S * (1 - 1 / workers))
 
 
 def _out_of_memory(e):
@@ -271,8 +283,8 @@ def _out_of_memory(e):
 
 
 def measure_all(names, jobs=None):
-    """measure() of each site, yielded in order; up to `jobs` sites at once (site_jobs: as many as the free memory
-    holds), each in its own process (a site plans on one thread, so the results are the same at any number of jobs)."""
+    """measure() of each site, yielded in order; up to `jobs` sites at once (site_jobs: as many as the machine
+    has room for), each in its own process (a site plans on one thread, so the results are the same at any number of jobs)."""
     names = list(names)
     jobs = min(len(names), jobs or int(os.environ.get("BNE_DRIVE_JOBS") or 0) or os.cpu_count() or 1)
     if jobs <= 1:
@@ -286,17 +298,18 @@ def measure_all(names, jobs=None):
 def measure_guarded(names, jobs=None, timeout=None):
     """(name, measurement, error) of each site in the order they finish, each in its own process: error is None, or
     what the site raised (a crashed process: BrokenProcessPool; "out of memory: ..." when it could not get memory), or
-    that the run passed `timeout` seconds, when the sites still measuring are stopped. Every site is yielded exactly
-    once. Up to `jobs` sites at once, as many as the free memory holds (site_jobs)."""
+    that the run passed `timeout` seconds (a number, or a function of the workers the pool starts), counted from when it has
+    the lock, when the sites still measuring are stopped. Every site is yielded exactly once. Up to `jobs` sites at once, as many as the machine has room for (site_jobs)."""
     names = list(names)
     jobs = min(len(names), jobs or int(os.environ.get("BNE_DRIVE_JOBS") or 0) or os.cpu_count() or 1)
     with heavylock.held("drivability measure_guarded: %d sites, %s" % (len(names), _caller())):
-        yield from _guarded(names, site_jobs(jobs), timeout)
+        workers = site_jobs(jobs)
+        yield from _guarded(names, workers, timeout(workers) if callable(timeout) else timeout)
 
 
 @contextlib.contextmanager
 def site_pool(what, most=None, **kwargs):
-    """A ProcessPoolExecutor(site_jobs(most) workers (most: one per CPU by default), **kwargs) to build sites in, used
+    """A ProcessPoolExecutor(site_jobs(most) workers, **kwargs) to build sites in, used
     under the machine's heavy-run
     lock (heavylock.held): every entry point that builds sites in worker processes, measure_all and the tests' own pools
     too. test_drivability's ~30 workers outside the lock, under a --changed run, left a locked drivability run 23 of 33
@@ -454,8 +467,8 @@ def road_lines(cells, frame, roads):
     return out
 
 
-def _measure_ground(report, cells, frame, ground, roads, corner):
-    """Every road on the ground near the place along three wheel tracks."""
+def _measure_ground(report, cells, frame, ground, roads, corner, replaced=frozenset()):
+    """Every road on the ground near the place but the copies replaced, along three wheel tracks."""
     seen = set()
     placement = roads.placement_context(cells)      # (the line the road is solved, graded and drawn on, where
     # placement=* and its lanes put it: along the map's own, a trunk road's wheel tracks at Bologna lay 1.1-1.4 m off
@@ -465,7 +478,7 @@ def _measure_ground(report, cells, frame, ground, roads, corner):
     # and seven others have its 2 lanes, its wheel track measured 2 m out on the batter, #778)
     for feats, i, spec in _owned_first(cells, roads.road_specs):
         fid = str(feats.ids[i])
-        for j, ring in enumerate(roads.ground_parts(feats, i)):
+        for j, ring in enumerate(roads.ground_parts(feats, i) if fid not in replaced else ()):
             if (fid, j) in seen:
                 continue
             seen.add((fid, j))
@@ -857,7 +870,7 @@ def main():
     ap.add_argument("--update", action="store_true", help="write the measurements to the baseline")
     ap.add_argument("--baseline", action="store_true", help="the baseline's scores, without measuring")
     ap.add_argument("--json", action="store_true", help="one JSON line per site on stdout (the rest on stderr)")
-    ap.add_argument("--jobs", type=int, help="sites measured at once (default: BNE_DRIVE_JOBS, else one per CPU)")
+    ap.add_argument("--jobs", type=int, help="sites measured at once at the most (default: BNE_DRIVE_JOBS, else what the machine has room for)")
     ap.add_argument("--timeout", type=float, default=float(os.environ.get("BNE_DRIVE_TIMEOUT") or TIMEOUT_S),
                     help=f"the run's limit in seconds (default: BNE_DRIVE_TIMEOUT, else {TIMEOUT_S})")
     a = ap.parse_args()
