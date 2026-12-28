@@ -142,11 +142,11 @@ class Junctions:
         ties, hard, along, low = [], [], [], []     # (hard: a road held to another, not over or under it; low: a street at its ground)
         under = np.zeros(len(self.pr.couplings), bool) if self.pr.under is None else np.asarray(self.pr.under, bool)
         self.along = self.pr.along.tolist()
-        self.level = np.zeros(len(off) - 1)     # (m: the most a clearance of each path's asks)
+        self.level = np.zeros(n)            # (m: the most a clearance asks at each sample)
         for c in self.pr.couplings:
             if c[4] == "ge":
-                for p in (c[0], c[2]):
-                    self.level[p] = max(self.level[p], float(c[5]))
+                for v in (self._flat(c[0], c[1]), self._flat(c[2], c[3])):
+                    self.level[v] = max(self.level[v], float(c[5]))
         for c, x, u in zip(self.pr.couplings, self.along, under.tolist()):
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
             ties.append((a, b))
@@ -208,7 +208,7 @@ class Junctions:
                         a, b = 0 if s[a] < KNOT_M else a, last if s[last] - s[b] < KNOT_M else b
                         if a == b and last > 0:                 # (two samples at least: its end has a grade)
                             a, b = (a, b + 1) if b < last else (a - 1, b)
-                    if mine and not self._room(p, mine[-1][1], a, seg or mine[-1][2]):
+                    if mine and not self._room(p, mine[-1][:2], (a, b), seg or mine[-1][2]):
                         mine[-1] = [mine[-1][0], max(b, mine[-1][1]), seg and mine[-1][2]]
                     else:
                         mine.append([a, b, seg])
@@ -337,9 +337,9 @@ class Junctions:
         """Whether path p is on the ground anywhere from its sample i to j."""
         return bool(np.asarray(self.pr.chains[p]["ground"][i:j + 1], bool).any())
 
-    def _climbs(self, p, i, j):
+    def _climbs(self, p, i, j, level):
         """(m from i, m from j) of road the connector i .. j of path p takes: to its ground from its starting height at either
-        end; with no ground on the way, from the one's starting height to the other's, half each, and a level more: each
+        end; with no ground on the way, from the one's starting height to the other's, half each, and a level (m) more: each
         intersection solves its own heights, and a road may leave it over or under a level more than it starts with (Boston's
         motorway: 38 m between two that left it 1.5 m apart, 0.7 g)."""
         ch = self.pr.chains[p]
@@ -349,16 +349,18 @@ class Junctions:
         z, base = ch["start"], ch["base"]
         if self._earth(p, i, j):
             return tuple(_length(abs(float(z[v] - base[v])), 0.0, 0.0, g, R) for v in (i, j))
-        return (0.5 * _length(abs(float(z[j] - z[i])) + self.level[p], 0.0, 0.0, g, R),) * 2
+        return (0.5 * _length(abs(float(z[j] - z[i])) + level, 0.0, 0.0, g, R),) * 2
 
-    def _room(self, p, i, j, street):
-        """Whether the road between two cores of path p, its samples i and j, is a connector (the module's docstring); street: one
-        of the cores is a street at its ground."""
+    def _room(self, p, a, b, street):
+        """Whether the road between the cores a and b (first sample, last) of path p is a connector (the module's docstring);
+        street: one of them is a street at its ground. The level it may leave them by is the most a clearance in the two asks:
+        the whole path's changed with how far on the map was read (#999)."""
+        i, j, o = a[1], b[0], int(self.off[p])
         if j <= i:
             return False
         s = self.sm.s[self.sm.of(p)]
-        least = KNOT_M if street and not self.deck[self.off[p] + i:self.off[p] + j + 1].any() else ROOM_M
-        return s[j] - s[i] >= max(least, sum(self._climbs(p, i, j)))
+        least = KNOT_M if street and not self.deck[o + i:o + j + 1].any() else ROOM_M
+        return s[j] - s[i] >= max(least, sum(self._climbs(p, i, j, max(float(self.level[o + u:o + v + 1].max()) for u, v in (a, b)))))
 
     def _stretches(self, p):
         """[(first sample, last sample, core, the connector before it, the one after it)] of path p: each core with its

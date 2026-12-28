@@ -776,3 +776,19 @@ def test_a_ring_that_closes_where_another_road_joins_it_is_on_one_surface_with_i
 def test_a_road_whose_ends_are_apart_is_not_held_to_itself():
     net, sm, pr, _js = _posed(_loop(np.linspace(0.0, 345.0, 24)), _hill)
     assert not [c for c in pr.couplings if c[0] == c[2]]
+
+
+def test_the_level_a_road_leaves_an_intersection_by_is_that_intersections():
+    # (#999: it was the most a clearance asks anywhere on the whole path, so with more of the map read the same junction was another)
+    here = [_m("w", _line(-600, 0, -40, 0)), _m("over", _line(-40, 0, 300, 0), "deck", level=1.0), _m("low", _line(0, -300, 0, 300)),
+            _m("e", _line(300, 0, 900, 0))]
+    more = [_m("far", _line(900, 0, 1500, 0), "deck", level=3.0), _m("under", _line(1200, -300, 1200, 300), "deck", level=2.0)]
+    got = []
+    for ms in (here, here + more):
+        linenet.reset()
+        net, sm, _pr, js = _posed(ms)
+        p = _path(net, "over")
+        x = sm.xy[sm.of(p)][:, 0]
+        got.append(([(round(float(x[a]), 3), round(float(x[b]), 3)) for q, a, b in js.cores if q == p and x[b] < 100.0],
+                    [js.level[js.off[p] + int(np.abs(x - v).argmin())] for v in (0.0, 300.0)]))
+    assert got[0] == got[1] and got[0][1][0] > 0.0 and got[0][1][1] == 0.0, got
