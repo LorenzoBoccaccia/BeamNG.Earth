@@ -125,7 +125,7 @@ fn prep(s: &Segs, i: usize, p: &Prm) -> Seg {
         ax, ay, abx, aby, l2, lox: ax.min(bx), hix: ax.max(bx), loy: ay.min(by), hiy: ay.max(by), len: l2.sqrt(), ext: p.extrap / l2.sqrt(), za: s.za[i], zb: s.zb[i], h, rh, rid: s.rid[i], rk,
         abut: s.abut[i] != 0, steep: s.steep[i] & STEEP != 0, open: s.steep[i] & OPEN_TUNNEL != 0,
         tun: s.steep[i] & TUNNEL != 0,
-        link: s.link[i], banked: s.ba[i] != 0.0 || s.bb[i] != 0.0,
+        link: s.link[i] & 3, banked: s.ba[i] != 0.0 || s.bb[i] != 0.0,
         has_cut, cut_reach, ba: s.ba[i], bb: s.bb[i], cut, fill, da: s.abut_d[[i, 0]], db: s.abut_d[[i, 1]], far0, far0_base,
     }
 }

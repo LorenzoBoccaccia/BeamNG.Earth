@@ -8,8 +8,10 @@
 Fetches what is missing into CACHE_DIR (a cache of its own: the map data and DEM tiles go there, nothing else is
 written) and writes server/tests/fixtures/PREFIX_NAME.npz (PREFIX: interchange, tests/interchanges.py; drive,
 tests/drivability.py):
-  * the "roads" layer of every z14 cell within --cells-m (default 1200 m) of the point (Overture, as the server reads
-    it: mapgeom.Features arrays, prefix cell<i>.),
+  * the "roads" layer of every z14 cell within --cells-m (default 1200 m) of the point (Overture, with the tags the
+    server joins, as mapped: mapgeom.Features arrays, prefix cell<i>.; "roadsmooth" 0 says so: a replay rounds the bends
+    and splits the lane sections itself, by the server's code as it is then, interchanges._as_read) and the level crossing
+    nodes there (cell<i>.rail_nodes: each [lon, lat, tags] as JSON; rail_nodes_built: the OSM rail tags' build they are of),
   * the "water" layer of those cells and of the cells round them (water_cells; prefix water<i>.): the sea as the server
     reads it (seacarve.SeaCarver: a cell's raster reads its eight neighbours' water too),
   * the elevation the server's Dem.sample gives at zoom dem.FINE_ZOOM on two grids in the point's ENU frame: FINE_STEP_M
@@ -20,6 +22,7 @@ without their cell-frame ENU copy (Features.localize makes it again) and with ""
 pickled object arrays).
 """
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -32,6 +35,7 @@ import geodesy  # noqa: E402
 import mapcells  # noqa: E402
 import mapdata as mapdatamod  # noqa: E402
 import netfetch  # noqa: E402
+import roadlayercache  # noqa: E402
 
 FINE_M, FINE_STEP_M = 500.0, 2.0
 COARSE_M, COARSE_STEP_M = 3200.0, 16.0
@@ -69,6 +73,18 @@ def save(out, data):
         if f"{g}_z" in data:
             data[f"{g}_first"], data[f"{g}_steps"] = pack_heights(data.pop(f"{g}_z"))
     np.savez_compressed(out, **data)
+
+
+class AsMapped(mapdatamod.MapData):
+    """The map data with its roads left as mapped (MapData._as_read's steps not done)."""
+
+    def _as_read(self, key, kind, frame, f, ctx, stand_in):
+        return f
+
+
+def rail_nodes(f):
+    """Roads layer f's level crossing nodes as a capture keeps them (interchanges._rail_nodes reads them back)."""
+    return np.array([json.dumps(q) for q in f.__dict__.get("_rail_nodes", ()) if q[2].get("railway") == "level_crossing"], str)
 
 
 def water_keys(keys):
@@ -131,19 +147,22 @@ def main():
     a = ap.parse_args()
     cache = str(Path(a.cache).resolve())
     net = netfetch.Fetcher()
-    md = mapdatamod.MapData(cache, fetcher=net)
+    roadlayercache.ON = False       # (the server's own store of decoded roads: these are not as it reads them)
+    md = AsMapped(cache, fetcher=net)
     dem = demmod.Dem(str(Path(cache) / "dem"), fetcher=net)
     pad = a.cells_m / 111320.0
     keys = sorted(mapcells.cells_for_points(np.array([a.lat]), np.array([a.lon]), pad,
                                             pad / np.cos(np.radians(a.lat))), key=str)
     data = {"origin": np.array([a.lat, a.lon]), "cells": np.array([str(k) for k in keys]),
-            "release": np.array(md.release), "dem_zoom": np.array(demmod.FINE_ZOOM)}
+            "release": np.array(md.release), "dem_zoom": np.array(demmod.FINE_ZOOM), "roadsmooth": np.array(0),
+            "rail_nodes_built": np.array(str(md.rail_tags.version()))}
     for i, key in enumerate(keys):
         f = md.cell(key, layers=("roads",)).layers.get("roads")
         n = 0 if f is None else len(f)
         print(f"cell {key}: {n} roads", flush=True)
         if f is not None and n:
             data.update(f.to_arrays(f"cell{i}."))
+            data[f"cell{i}.rail_nodes"] = rail_nodes(f)
     data = add_water(data, md)
     frame = geodesy.EnuFrame(a.lat, a.lon)
 
