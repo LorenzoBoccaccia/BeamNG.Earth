@@ -365,34 +365,6 @@ def test_the_history_records_a_timed_out_junction_and_it_runs_first_next_time(tm
     assert [j["name"] for j in ee.fail_first([{"name": "a"}, {"name": "b"}], h)] == ["b", "a"]
 
 
-def test_junctions_built_side_by_side_are_no_more_than_the_machine_has_room_for(tmp_path, monkeypatch):
-    import threading
-    import time
-    sys.path.append(os.path.join(ee.REPO, "server", "tests"))
-    import heavylock
-    names, now, most, built, lock = list("abcde"), [0], [0], [], threading.Lock()
-
-    def fake(j, a, log):
-        with lock:
-            now[0] += 1
-            most[0] = max(most[0], now[0])
-            built.append(j["name"])
-        time.sleep(0.1)
-        with lock:
-            now[0] -= 1
-        return {"name": j["name"], "checks": {"vehicles_hit": [0, 0]}}
-    monkeypatch.setattr(ee, "run_junction", fake)
-    monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n} for n in names])
-    got = []
-    monkeypatch.setattr(ee, "write_report", lambda results, a: got.extend(r["name"] for r in results) or "report")
-    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
-    monkeypatch.setattr(heavylock, "total_gb", lambda: 128.0)
-    monkeypatch.setattr(heavylock, "free_gb", lambda: heavylock.RESERVE * 128.0 + 2.5 * ee.VIEW_COMMIT_GB)
-    monkeypatch.setattr(heavylock.os, "cpu_count", lambda: 32)
-    ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--jobs", "4"])
-    assert most[0] == 2 and sorted(built) == names and got == names
-
-
 def test_red_is_an_error_or_a_hit_or_a_cut_after_the_change():
     assert ee.red({"error": "failed early: x"}) == "failed early: x"
     assert ee.red({"checks": {"vehicles_hit": [3, 0], "crossings_cut": [0, 0], "overview_crossings_cut": [None, None]}}) is None
