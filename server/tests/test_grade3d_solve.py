@@ -489,8 +489,11 @@ def test_a_track_over_a_tunnel_takes_only_what_its_approaches_cannot_reach():
 
 
 def _alone_in_a_tunnel(elev, under=True, length=60.0):
-    """(net, sm, sol): a road in a tunnel, nothing over it, its approaches 400 m long."""
+    """(net, sm, sol): a road in a tunnel, nothing over it, its approaches 400 m long; under: whether the map has it under
+    the ground, or m of its middle that it has."""
     h = length / 2.0
+    u = (h if under is True else under / 2.0) if under else 0.0
+    under = (np.array([[-u, 0.0], [u, 0.0]]),) if u else ()
     ms = [_m("tube", _line(-h, 0, h, 0, 13), "tunnel", level=-1.0)._replace(under=under),
           _m("w", _line(-400 - h, 0, -h, 0, 41)), _m("e", _line(h, 0, 400 + h, 0, 41))]
     net, sm, _lw, _pr, sol, _got = _run(ms, elev)
@@ -507,6 +510,15 @@ def test_a_tunnel_on_flat_ground_goes_down_with_its_entrances_until_its_roof_is_
     for x in (-30.0, 0.0, 30.0):
         assert _z(net, sm, sol, "tube", x=x) < 10.0 - NEED + 0.2
     assert abs(_z(net, sm, sol, "w", x=-400.0) - 10.0) < 0.1          # (the approach is back on its ground)
+
+
+def test_a_cutting_with_a_short_tunnel_in_it_meets_the_ground_at_its_ends():
+    # (#1056, Bologna's Viale Pertini: 684 m at layer -1, 21 m of it in a tunnel. Its whole line was kept a roof under the
+    # ground, and the streets it meets at its ends were dug up to 7.9 m to reach it)
+    net, sm, sol = _alone_in_a_tunnel(lambda xy: np.full(len(xy), 10.0), under=20.0, length=700.0)
+    assert _z(net, sm, sol, "tube", x=0.0) < 10.0 - NEED + 0.2
+    for x in (-350.0, 350.0):
+        assert abs(_z(net, sm, sol, "tube", x=x) - 10.0) < 0.1
 
 
 def test_a_passage_through_a_building_stays_on_the_ground():
