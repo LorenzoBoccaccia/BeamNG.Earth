@@ -58,7 +58,7 @@ class Path:
 class Network:
     """members: [gradeshapes.Member]; net: their gradeshapes.Net (lines, arc lengths, the line network); paths: [Path]
     (in order of their first member's key); at: {member: (path, part index)}; joins: [(member a, s on a, member b, s on
-    b)] each once, a < b, those inside a path left out; crossings: [(member a, s on a, member b, s on b, q (2,))] each
+    b)] each once, a <= b, those inside a path left out but for the one its two ends close at (_closing); crossings: [(member a, s on a, member b, s on b, q (2,))] each
     once, a < b; open_ends: {path: (arc length, ...)}, open_ends' (where a road ends that the map joins to nothing
     driven); cities: laws.cities' answer (where its tracks are in a city), read once for the laws and layers' Reach."""
     members: list
@@ -786,6 +786,15 @@ def cut_at_edges(members, cell_of):
     return out, no_chain
 
 
+def _closing(net, path):
+    """((member, end), (member, end)): the last end of a path and its first, which the map may join (0 a member's start, 1 its
+    end); None where it is no longer than a join reaches, its two ends one place of the road."""
+    if float(path.length) <= 2.0 * _gsh.JOIN_M:
+        return None
+    (i, fi), (j, fj) = path.parts[-1], path.parts[0]
+    return (i, int(fi)), (j, int(not fj))
+
+
 def build(members, network=None, box=None, cell_of=None):
     """The Network of members (one_way's of them): their Net (on the line network: the process's, or network), every
     member's joins and crossings, the members chained into paths, and its paths' open ends (box: the area the members
@@ -816,8 +825,11 @@ def build(members, network=None, box=None, cell_of=None):
             through.setdefault((pj, pi), []).append((b, a))
     for i, j, kind, si, sj, q in rel:
         if kind == "join":
-            if (i, j) in inside and _end(net, i, si) is not None and _end(net, j, sj) is not None:
-                continue
+            ei, ej = _end(net, i, si), _end(net, j, sj)
+            if (i, j) in inside and ei is not None and ej is not None:
+                # (a road of two ways that ends where it begins meets itself there: Popoli's service ring, 0.10 m apart, #1045)
+                if {(i, ei), (j, ej)} != set(_closing(net, paths[at[i][0]]) or ()):
+                    continue
             joins.append((i, si, j, sj))
             continue
         if kind == "touch":
@@ -835,5 +847,9 @@ def build(members, network=None, box=None, cell_of=None):
             if _level_changes(out, i, si, j) or _level_changes(out, j, sj, i):
                 continue
         crossings.append((i, si, j, sj, np.asarray(q, np.float64)))
+    for path in paths:                  # (a way that ends on its own first point: no pair of members to find it from)
+        i = path.parts[0][0]
+        if len(path.parts) == 1 and _closing(net, path) and np.hypot(*(net.lines[i][0][:2] - net.lines[i][-1][:2])) <= _gsh.NODE_EPS_M:
+            joins.append((i, 0.0, i, float(net.L[i])))
     out.open_ends = open_ends(out, box)
     return out

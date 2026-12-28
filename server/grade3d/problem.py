@@ -404,6 +404,8 @@ def pose(network, samples, laws, lines=None):
         i, si, j, sj = network.joins[k]
         u, v = _gsh.at_s(network.net.lines[i], network.net.s[i], si), _gsh.at_s(network.net.lines[j], network.net.s[j], sj)
         add((pa, ia, pb, ib, "eq", 0.0, float(np.hypot(*(u[:2] - v[:2])))), ("join", k))
+        if pa == pb and {ia, ib} == {0, samples.of(pa).stop - samples.of(pa).start - 1}:
+            continue                    # (a road that ends where it begins: one surface there, its grade that surface's, surfaces)
         for (p, i, q, j) in ((pa, ia, pb, ib), (pb, ib, pa, ia)):
             n = samples.of(p).stop - samples.of(p).start
             if i % n in (0, n - 1) and n > 1:
