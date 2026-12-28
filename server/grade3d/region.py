@@ -280,12 +280,14 @@ def _solve(planner, key, pts, got):
     read = _tiles_round(planner, pts, REACH_M)
     if got.area is not None and read <= got.area[0]:
         read = got.area[0]
-    reads = 0
+    rounds, posing = [], 0.0            # (the samples of each posing, and their seconds)
     while True:
         posed = got.area
         if posed is None or posed[0] != read:
-            reads += 1
+            t = time.perf_counter()
             got.area, posed = None, _posed(planner, read)
+            rounds.append(len(posed[2]))
+            posing += time.perf_counter() - t
         _read, net, sm, pr = posed
         want = np.isfinite(tree.query(sm.xy, distance_upper_bound=NEAR_M)[0])
         known = (*_given(net, sm, got.parts), _cuts(planner, sm))
@@ -296,7 +298,7 @@ def _solve(planner, key, pts, got):
             break
         # (twice as far each round, a road of many km in few; another map cell only where a road asks for it)
         cells = {_cell_of(x) for x in read | more}
-        read = read | more | _spread(more, 2 ** max(reads - 1, 0) - 1, sorted(cells))
+        read = read | more | _spread(more, 2 ** max(len(rounds) - 1, 0) - 1, sorted(cells))
     z = js.place()
     new = np.isfinite(z)
     asked = {key: None}
@@ -310,7 +312,7 @@ def _solve(planner, key, pts, got):
             prof.setdefault(fid, []).extend(lst)
         dk = decks.find(net, sm, pr, z)
     diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(known[0]).sum()),
-            "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": reads, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
+            "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": len(rounds), "rounds": rounds, "posing": posing, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
             "connectors": len(js.links), "past": js.past, "parted": js.parted, "joined": max(js.joined, default=0.0),
             "joins": len(js.joined)}
     return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, _leans(net, sm, z, js.lean), _ends(net, sm, js))
@@ -437,8 +439,9 @@ def _claimed(planner, key, points, got):
         d = part.diagnostics
         log.log(logging.WARNING if part.seconds > SLOW_S else logging.INFO,
                 "grading: 3D solve of %s (%s): %.1f s, %s junctions (the largest of %s samples), %s of %s samples solved, %s "
-                "known, %s cells read in %s rounds, %d decks", at, key, part.seconds, d.get("junctions"), d.get("largest"),
-                d.get("solved"), d.get("samples"), d.get("given"), d.get("cells"), d.get("reads"), len(part.decks))
+                "known, %s cells read, posed in %s rounds of %s samples in %.1f s, %d decks", at, key, part.seconds, d.get("junctions"), d.get("largest"),
+                d.get("solved"), d.get("samples"), d.get("given"), d.get("cells"), d.get("reads"),
+                "+".join(map(str, d.get("rounds", ()))) or "no", d.get("posing", 0.0), len(part.decks))
         if part.asked[key] is not None:
             log.error("grading: 3D solve: %s", part.asked[key])
         if mine and not shared.part_store(tag, len(got.parts), part):
