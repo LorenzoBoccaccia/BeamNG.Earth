@@ -248,6 +248,18 @@ def test_past_its_end_a_road_s_ground_is_under_the_deck_it_goes_on_into_not_any_
     assert 9.8 < z[0] < 9.9
 
 
+def test_past_its_end_a_road_does_not_run_on_by_the_segments_behind_its_last():
+    # (#1052: Porte Maillot's primary ea7bf85b goes on into its deck over a road in a cutting: read as running on by the segments
+    # behind its last, it took the lanes of the road under the deck, a wall of 7.6 m across them)
+    x, y = np.linspace(80.0, 100.0, 21), np.linspace(-40.0, 40.0, 81)
+    road = grading.Plan(np.c_[x, 0.0 * x], 0.0 * x + 10.0, 5.0, road_half=3.5)
+    under = grading.Plan(np.c_[0.0 * y + 104.0, y], 0.0 * y + 2.0, 5.0, road_half=3.5)
+    road.rank = under.rank = 5
+    for plans in ([road, under], [under, road]):
+        z, _share = _at(plans, [(98.0, 0.0), (101.5, 0.0), (102.0, 1.0), (104.0, 0.0)], decks=[_deck(100.0, 123.0, 10.0, 10.0)])
+        assert np.allclose(z, [10.0, 2.0, 2.0, 2.0])
+
+
 def test_a_road_s_end_line_is_its_own_whichever_side_of_it_a_point_s_round_off_falls():
     # (a side road meeting a deck's end square to it (#967's site in Italy): along its end line the deck's line runs
     # back from the node, falling at 10 %. A wheel track's first point lies on that line, and by the round-off of its
