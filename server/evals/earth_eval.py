@@ -49,11 +49,11 @@ together keep both entries).
 run, counted from when it has the heavy-run lock). It runs the junctions the change is about (--expect, or --only;
 all when neither), likeliest to fail first (--history). Each junction gets one outcome for this tree: ok, failed (with
 its reason) or cut (the deadline stopped that very step); the first failed or cut step decides it and later steps for
-it are skipped (no drivability read after a failed build). The 3D blocks are solved alone first
-(server/evals/solve_check.py), the blocks that failed last time for the junction (from --history, else
---solve-baseline) first, then the blocks under the site, then the rest, stopping at the first block with no answer;
-their failed block's id is stored in --history and the solve_check baseline. Meshes are built only when they solve. Against main's last result (--baseline, a
-report.json of a run on main; --solve-baseline, a solve_check --out json, optional: without it a failed block has "no
+it are skipped (no drivability read after a failed build). The map cells the build plans have their 3D solve alone first
+(server/evals/solve_check.py; its log: <out>/<name>/solve.log), the cells that failed last time for the junction (from
+--history, else --solve-baseline) first, then the others from the site out, stopping at the first cell with no answer;
+the failed cell is stored in --history and the solve_check baseline. Meshes are built only when they solve. Against main's last result (--baseline, a
+report.json of a run on main; --solve-baseline, a solve_check --out json, optional: without it a failed cell has "no
 result on main"): worse only when main has an ok result for the junction and this tree failed or measured worse (a
 higher check count, a missing or failed drivability read, a higher drivability score or more steps, an after side over
 the build gate); a failure where main failed too is "fails on main too", a junction main has no result for is "no
@@ -1191,9 +1191,9 @@ def write_report(results, a):
 def run_iteration(a, junctions, log):
     """--mode iteration (#900): the junctions (already chosen: the change's, ordered likeliest to fail first). Each
     junction has one outcome for this tree: ok, failed (with reason) or cut (the run's deadline stopped that very step);
-    the first failed or cut step decides it and later steps for it are skipped. The 3D blocks are solved alone first
+    the first failed or cut step decides it and later steps for it are skipped. The map cells are solved alone first
     (solve_check), then built, and each outcome is judged by one rule against main's last result (--baseline report.json;
-    --solve-baseline for the solve stage, optional: without it a failed block has "no result on main"). With
+    --solve-baseline for the solve stage, optional: without it a failed cell has "no result on main"). With
     --before <tree> the before side is main's tree: a failed before build is main's outcome (res["main_error"]), this
     tree is still built in the time left and judged on its own (ok reads "ok (main failed)", failed reads "fails on main
     too"); if the deadline cuts the before side the run is a cut. Only a junction where main is ok and this tree failed
@@ -1208,15 +1208,15 @@ def run_iteration(a, junctions, log):
     solve_base = load_report(a.solve_baseline) if a.solve_baseline else {}
     history = load_history(a.history)
 
-    def note(name, res, label, worse, seconds, timed_out=False, blocks=None):
+    def note(name, res, label, worse, seconds, timed_out=False, cells=None):
         if not a.history:
             return
-        if not blocks:
-            blocks = solve_check.failed_blocks({"label": label or "", "error": (res or {}).get("error") or ""})
+        if not cells:
+            cells = solve_check.failed_cells({"label": label or "", "error": (res or {}).get("error") or ""})
         entry = {"red": bool(red(res)) or junction_outcome(res)[0] == "failed", "worse": bool(worse),
                  "s": round(seconds, 1), "timed_out": bool(timed_out), "label": label}
-        if blocks:
-            entry["failed_blocks"] = list(blocks)
+        if cells:
+            entry["failed_cells"] = list(cells)
         save_history(a.history, name, entry, history)
 
     def solve_main(name):
@@ -1245,10 +1245,11 @@ def run_iteration(a, junctions, log):
             timeout = min(solve_check.TIMEOUT_S, rem)
             deadline_limited = rem <= solve_check.TIMEOUT_S
             t = time.time()
-            first = solve_check.failed_blocks(history.get(name))
+            first = solve_check.failed_cells(history.get(name))
             if not first:
-                first = solve_check.failed_blocks(solve_base.get(name, {})) if solve_base else []
-            run_spec = spec + (first, True) if first else spec + ((), True)
+                first = solve_check.failed_cells(solve_base.get(name, {})) if solve_base else []
+            os.makedirs(os.path.join(a.out, name), exist_ok=True)
+            run_spec = spec + (first, True, os.path.join(a.out, name, "solve.log"))
             got = solve_check.run([run_spec], a.cache or SOLVE_CACHE, timeout,
                                   None if a.solve_answers == "off" else a.solve_answers, log)
             r = got[name]
@@ -1258,7 +1259,7 @@ def run_iteration(a, junctions, log):
                 not_run.remove(name)
             secs = time.time() - t
             if r.get("status") == "timeout" and deadline_limited:
-                label = f"cut: solve stopped by the iteration limit ({timeout:.0f} s)"
+                label = f"cut: solve stopped by the iteration limit ({timeout:.0f} s): {'; '.join(r.get('failures', []))}"[:300]
                 log(f"iteration: {name}: {label}")
                 why = f"the {a.iteration_limit:g} s limit reached: {label}"
                 stop = True
@@ -1268,7 +1269,7 @@ def run_iteration(a, junctions, log):
             reason = reason[:300]
             res_s = {"name": name, "error": reason, "seconds": {"before": None, "after": None}, "timed_out": []}
             label, worse = against_main("failed", reason, res_s, None, solve_main(name))
-            note(name, res_s, label, worse, secs, r.get("status") == "timeout", r.get("failed_blocks"))
+            note(name, res_s, label, worse, secs, r.get("status") == "timeout", r.get("failed_cells"))
             results.append({"name": name, "error": label, "seconds": {"before": None, "after": None}, "timed_out": []})
             skipped.add(name)
             log(f"iteration: {name}: {label}")
