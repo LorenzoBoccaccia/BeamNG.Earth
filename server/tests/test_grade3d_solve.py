@@ -570,8 +570,29 @@ def test_a_tunnel_s_entrances_hold_where_a_street_crosses_near_them():
     assert len(asked) == 2 and all(9.9 < h < 10.3 for _p, _s, h in asked), asked
     for p, s, h in asked:
         off = np.abs(sm.s[sm.of(p)] - s)
-        assert (np.asarray(lw.w)[sm.of(p)][off < 15.0] == 0).all(), "the approach's earthwork costs nothing there"
+        w, on = np.asarray(lw.w)[sm.of(p)][off < 15.0], np.asarray(pr.chains[p]["ground"])[off < 15.0]
+        assert (w[on] > 0).any() and (w[~on] == 0).all(), "the approach is priced, the tunnel is not"
         assert abs(sol.z[sm.of(p)][off.argmin()] - h) < 2 * solve.PORTAL_HOLD_M
+
+
+def test_an_approach_is_dug_no_farther_than_its_tunnel_asks():
+    # (#1064, Rautenweg and Italy: an approach whose earthwork cost nothing near the crossing was dug on far past its entrance)
+    ms = [_m("tube", _line(-30, 0, 30, 0, 13), "tunnel", level=-1.0), _m("w", _line(-630, 0, -30, 0, 61)),
+          _m("e", _line(30, 0, 630, 0, 61)), _m("street", _line(0, -300, 0, 300))]
+    net, sm, _lw, _pr, sol, got = _run(ms, lambda xy: np.full(len(xy), 10.0))
+    _held(got)
+    for way, x in (("w", -190.0), ("e", 190.0)):
+        assert abs(_z(net, sm, sol, way, x=x) - 10.0) < 0.3
+
+
+def test_a_street_over_a_motorway_s_tunnel_in_a_hill_keeps_its_ground():
+    # (#1064: the approaches climb nearly as steep as a motorway may, so each metre deeper digs far along them; their price
+    # came to more than the street's lift, and it went 3.9 m up)
+    cls = dict(cls="motorway")
+    ms = [_m("tube", _line(-30, 0, 30, 0, 13), "tunnel", level=-1.0, **cls), _m("w", _line(-630, 0, -30, 0, 61), **cls),
+          _m("e", _line(30, 0, 630, 0, 61), **cls), _m("street", _line(0, -300, 0, 300))]
+    net, sm, _lw, _pr, sol, _got = _run(ms, lambda xy: 10.0 + 0.05 * np.clip(np.abs(xy[:, 0]) - 30.0, 0.0, 200.0))
+    assert abs(_z(net, sm, sol, "street", y=0.0) - 10.0) < 0.1
 
 
 def test_a_street_over_a_tunnel_in_a_hillside_keeps_its_ground_and_the_entrances_go_down():

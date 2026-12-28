@@ -30,7 +30,8 @@ the terrain, w_k the metres of path, times the carriageway's width, times (speed
 carries (laws' weight per sample, spread by the basis: a deck and a tunnel cost nothing). A tunnel's entrance (invariant
 1) holds unless a law cannot reach it, or the tunnel has no room there under the ground over it or under a line on the
 ground (_lifts: that line stays near its ground), and then yields as little as they need: an order of solves, not a weight. A
-block with entrances is solved first for the least sum of |z - the approach road's line| at them under every row; then
+block with entrances is solved first for the least sum of |z - the approach road's line| at them under every row, with
+DIG_FIRST a metre each metre of road on the ground is off its ground, so an entrance yields before a road is dug for it (#1064); then
 for the least cost with that sum held (to PORTAL_HOLD_M), from the first's basis (LP.first; the coordinator's ruling on
 #728: invariant 1 is lexicographic). As a weight (1000 times the approach's earthwork per m) it stood 10x over the
 earthwork's largest: lower, Popoli's portals moved 4.7 m; at it, HiGHS took 629 s to find no answer at Vienna's A23,
@@ -72,7 +73,11 @@ CURVE_SHARE = 0.1           # of LAW_W: a vertical curve's first LAW_KNEE_G past
 LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first)
 LIFT_FIRST = 30.0           # ... and a m a line on the ground stands over its ground above a tunnel, or a tunnel over its most
                             # under the ground (_lifts): dearer than the tunnel's two entrances going down for it with their
-                            # approaches, cheaper than those past a law
+                            # approaches (DIG_FIRST), cheaper than those past a law. At 10 a motorway's tunnel in a hill
+                            # lifted the street over it 3.9 m
+DIG_FIRST = 0.05            # ... and a m a metre of road on the ground stands off its ground, whatever its class (AGENTS.md 3): an
+                            # entrance gives way a metre rather than have 20 m of road dug or lifted a metre more, what a metre
+                            # of depth adds to an approach at 5 %
 JOINT_M = 1.0e-3            # m between two samples at one joint, along the roads (_bridged)
 LIFT_HOLD_M = 0.01          # m: their least total lift (the first solve's) is held to within this after it
 DRIVE_FIRST = 10.0          # ... and a g m of a major road's drive law's, this many times that (LAW_RISE times more past LAW_KNEE_G):
@@ -1128,7 +1133,11 @@ def program(problem):
         dw = np.where(drive, laws["m"], 0.0)
         excess = np.tile(np.r_[dw, LAW_RISE * dw], 2)
         zero = np.zeros(N + 2 * m + 2 * K)
-        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
+        dig = np.zeros(m)
+        if kp:
+            on = np.concatenate([np.asarray(c["ground"], bool) for c in chains])
+            dig = DIG_FIRST * np.asarray(Z.T @ (sl * on)).ravel()[mw]
+        lp.first = np.r_[np.zeros(N), dig, dig, np.zeros(2 * K), np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
                          TIE_FIRST * np.tile(ties["m"], 2), np.zeros(2 * ka)]
         lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq + 2 * ka)], DRIVE_HOLD_GM)] if drive.any() else []
