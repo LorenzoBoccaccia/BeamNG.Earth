@@ -636,10 +636,10 @@ class FolderChangeTest(_Base):
 
     def test_h13_dec_marker_alone_is_not_has(self):
         top = self._fresh()
-        d = _entry(_real(top, "5.dec"), "DEC", ok=b"want\n{}")
-        self.assertTrue(roadlayercache.has(str(d), "want"))
+        d = _entry(_real(top, "5.dec"), "DEC", ok=b'want\n{"meta": {"ctx": []}}')
+        self.assertTrue(roadlayercache.has(str(d), "want", lambda c: None))
         os.remove(d / roadlayercache.BLOB)
-        self.assertFalse(roadlayercache.has(str(d), "want"))
+        self.assertFalse(roadlayercache.has(str(d), "want", lambda c: None))
         self.assertIsNone(roadlayercache.load(str(d), "want", lambda *a: None))
 
     def test_h14_foreign_file_added_after_the_listing_stays(self):

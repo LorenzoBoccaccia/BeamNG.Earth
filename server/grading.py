@@ -3774,6 +3774,7 @@ class _Planner:
         out = []
         gk = c.get("ground_kmh") or [None] * len(c["ground"])
         lims = c.get("height_limits") or []
+        parks = roadsmod.CarParks(lims)
         # (a link's ground part a link, as its deck and tunnel are: held to its road's laws, Pregerson's HOV connector
         # climbed onto its level-2 deck at a motorway's 934 m curves and 6.5 %, not a link's 278 m and 10 %, and its
         # block had no answer)
@@ -3786,7 +3787,7 @@ class _Planner:
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
                                    _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core), ring=ring,
-                                   park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims)))
+                                   park=roadsmod.car_park_road(line, parks), ramp=roadsmod.car_park_ramp(line, parks)))
         nb = len(c["bridges"])
         for line, cls, fid, lv, h, kmh, lane, ly in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
                                                         c.get("bridge_ids", [None] * nb),
@@ -3802,7 +3803,7 @@ class _Planner:
             out.append(_gsh.Member((str(fid), "deck", int(round(mid[0])), int(round(mid[1]))), line, "deck",
                                    cls or "road", kmh, float(lv), float(h), _signs_of(line, lims), ids,
                                    bool(self._over_mapped_underpass(line)), at, float(lane),
-                                   park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims),
+                                   park=roadsmod.car_park_road(line, parks), ramp=roadsmod.car_park_ramp(line, parks),
                                    layered=bool(ly)))
         nr = len(c.get("rail_bridges", ()))
         # (a track's level: the ground's on the ground, the map's on a bridge (rail_bridge_levels), as a road's: every
@@ -3850,6 +3851,7 @@ class _Planner:
         # (its height limit, as a ground road's: Compiegne's underground car park aisle, maxheight 2.1, was held a full
         # road's 5.15 m under the courtyard's aisle 8.6 m from its portal)
         lims = self._cell_enu(k).get("height_limits") or []
+        parks = roadsmod.CarParks(lims)
         if f is not None and len(f):
             rs = roadsmod.road_specs(f, self.urban, self.widths)
             # (the tunnels TunnelProfiles builds: tunnel_specs, a feature all in its tunnel too, which road_specs
@@ -3874,8 +3876,8 @@ class _Planner:
                                            "tunnel", spec.cls + ("_link" if _is_link(spec) else ""), spec.kmh, -1.0,
                                            float(spec.width) / 2 + shoulder(spec), _signs_of(line, lims), ids,
                                            node_xy=at, lane=roadsmod.travel_width(spec) / 2,
-                                           park=roadsmod.car_park_road(line, lims),
-                                           ramp=roadsmod.car_park_ramp(line, lims),
+                                           park=roadsmod.car_park_road(line, parks),
+                                           ramp=roadsmod.car_park_ramp(line, parks),
                                            layered=n < len(tly) and bool(tly[n]),
                                            under=tuple(self._enu_line(u) for u in tun[n]) if n < len(tun) else ()))
         with self.lock:
@@ -7388,7 +7390,7 @@ def _deck_z_hook(frame, lines, fids=None):
     store = _ACTIVE_STORE
     if store is None:
         return None
-    out = []
+    out, parks = [], {}
     for n, ln in enumerate(lines):
         fid = None if fids is None else str(fids[n])
         ln = np.asarray(ln, np.float64)[:, :2]
@@ -7411,8 +7413,10 @@ def _deck_z_hook(frame, lines, fids=None):
                 # read it: roads.car_park_road on the cell's limits; a road on the ground the solve made a deck of over
                 # a tube: the tube's roof, a car park's road its slab over its car park's aisle, #723)
                 mid = len(la) // 2
-                lims = pl._cell_enu(mapcells.cell_of(float(la[mid]), float(lo[mid]))).get("height_limits") or []
-                park = roadsmod.car_park_road(xy, lims)
+                at = (id(pl), mapcells.cell_of(float(la[mid]), float(lo[mid])))
+                if at not in parks:
+                    parks[at] = roadsmod.CarParks(pl._cell_enu(at[1]).get("height_limits") or [])
+                park = roadsmod.car_park_road(xy, parks[at])
                 depth = _gsh.CAR_PARK_SLAB_M if park else _gsh.COVER_M if laid == {"set"} else None
         if z is None:
             out.append(None)
