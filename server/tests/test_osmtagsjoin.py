@@ -26,6 +26,7 @@ import mapgeom as mg  # noqa: E402
 import osmtagshards  # noqa: E402
 import pagesdata  # noqa: E402
 import revisit  # noqa: E402
+import roadlayercache  # noqa: E402
 import test_osm_tag_shards as ts  # noqa: E402
 
 BASE = "https://shards.test/osmtags"
@@ -92,6 +93,38 @@ class Week:
         with open(os.path.join(out, "osmtags.pmtiles"), "rb") as fh:
             self.files[f"{BASE}/{built}/osmtags.pmtiles"] = fh.read()
         self.manifest = json.dumps(m).encode()
+
+
+class LaneParts:
+    """OSM's lane tags (railtags.LaneTags) of a build: every road's lanes change halfway along it, each a motorway
+    carriageway (the roads lanesections.split cuts)."""
+    built = "lt1"
+
+    class shards:
+        def __contains__(self, _shard):
+            return True
+    shards = shards()
+
+    def version(self):
+        return self.built
+
+    known = version
+
+    def join(self, feats, key):
+        import railtags
+        n = len(feats)
+        feats.attrs["class"] = mg.text_column(["motorway"] * n)
+        feats.rules["oneway"] = mg.RuleTable(np.arange(n, dtype=np.int32), np.ones(n, np.float32),
+                                             np.zeros(n, np.float32), np.ones(n, np.float32))
+        parts = np.empty(n, object)
+        for i in range(n):
+            parts[i] = [(0.0, 0.5, "1", {"lanes": "3"}), (0.5, 1.0, "2", {"lanes": "4"})]
+        feats.attrs[railtags.LANE_PARTS] = parts
+
+
+def lanesections_kept():
+    import lanesections
+    return [k for k in lanesections.KEPT if k != "_bnge_joinev"]        # (evidence: of a decode alone)
 
 
 @unittest.skipIf(ts.duckdb is None, "DuckDB not installed")
@@ -234,6 +267,96 @@ class JoinAtDecodeTest(unittest.TestCase):
                 keys.append(k)
         self.assertEqual(keys[0], keys[1])
         self.assertNotEqual(keys[1], keys[2])
+
+    def split_run(self, week, neighbour="whole"):
+        """run_on, its decodes kept on disk: every road's lanes change halfway (LaneParts), so cell A is cut in lane sections,
+        its split reading cell B as one with a slip road's mouth there does. neighbour: "whole", "stand-in" (B's file is one)
+        or "other tags" (B's OSM tags not of the run's build). The cells' decodes from scratch are counted (md.made)."""
+        import lanesections
+        md = self.run_on(week)
+        md.lane_tags = LaneParts()
+        for key in (CELL_A, CELL_B):
+            p = md.path(key, "roads")
+            if not os.path.exists(p):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                md._store(p, self.files_by_cell[key])
+        arrays, join, split, md.made = md.layer_arrays, md._osm_join, lanesections.split, []
+
+        def layer_arrays(key, layer, kind="demand"):
+            got, hit = arrays(key, layer, kind)
+            return (mapdata.StandIn(got), False) if neighbour == "stand-in" and mapdata._key(key) == CELL_B else (got, hit)
+
+        def osm_join(key, f, kind, ident=mapdata._ASK):
+            f, ok, moved = join(key, f, kind, ident)
+            return f, ok and not (neighbour == "other tags" and mapdata._key(key) == CELL_B), moved
+
+        def split_reading_b(f, frame, context):
+            md.made.append(1)
+            lon0, lat0, lon1, lat1 = CELL_B.bounds()
+            context((lat0 + lat1) / 2, (lon0 + lon1) / 2)
+            return split(f, frame, context)
+        md.layer_arrays, md._osm_join = layer_arrays, osm_join
+        self.enterContext(mock.patch.object(lanesections, "split", split_reading_b))
+        self.addCleanup(roadlayercache.flush, 60)
+        return md
+
+    def roads_a(self, md):
+        import lanesections
+        f = md.cell(CELL_A, ("roads",)).layers["roads"]
+        self.assertTrue(roadlayercache.flush(60))
+        self.assertIn(lanesections.PROFILE, f.attrs, "the fixture must be split")
+        return f
+
+    def test_a_cell_cut_in_lane_sections_is_kept_and_read_back(self):
+        # (#1083: the split lost the OSM build's mark and 53 of Vienna's 146 cells were decoded again by every reader)
+        with mock.patch.object(mapdata, "MIRROR_MB", 64):
+            made = self.roads_a(self.split_run(self.w1))
+            md = self.split_run(self.w1)
+            read = self.roads_a(md)
+            self.assertEqual(md.made, [], "decoded again")
+            a, b = mapdata._layer_arrays(made), mapdata._layer_arrays(read)
+            self.assertEqual(list(a), list(b))
+            for k in a:
+                self.assertEqual(a[k].dtype, b[k].dtype, k)
+                self.assertEqual(repr(a[k].tolist()), repr(b[k].tolist()), k)
+            for k in lanesections_kept():
+                self.assertEqual(made.__dict__.get(k), read.__dict__.get(k), k)
+
+    def test_a_cell_split_with_a_neighbour_not_whole_is_not_kept_until_it_is(self):
+        with mock.patch.object(mapdata, "MIRROR_MB", 64):
+            for bad in ("stand-in", "other tags"):
+                with self.subTest(neighbour=bad):
+                    shutil.rmtree(os.path.join(self.cache, "mapdata-mirror"), True)
+                    f = self.roads_a(self.split_run(self.w1, bad))
+                    self.assertIsNotNone(f.__dict__.get("_bnge_fallback"))
+                    for again in (True, False):         # (the neighbour whole: made again and kept, then read back)
+                        md = self.split_run(self.w1)
+                        self.assertIsNone(self.roads_a(md).__dict__.get("_bnge_fallback"))
+                        self.assertEqual(bool(md.made), again)
+
+    def test_a_kept_split_cell_is_made_again_when_what_it_was_made_of_changes(self):
+        with mock.patch.object(mapdata, "MIRROR_MB", 64):
+            def made(week=self.w1, lanes="lt1"):
+                md = self.split_run(week)
+                md.lane_tags.built = lanes
+                self.roads_a(md)
+                return bool(md.made)
+            self.assertEqual([made(), made()], [True, False])
+            p = self.split_run(self.w1).path(CELL_B, "roads")          # (the neighbour's file written again)
+            os.utime(p, ns=(1, 1))
+            self.assertEqual([made(), made()], [True, False], "the neighbour's file")
+            self.assertEqual([made(self.w2), made(self.w2)], [True, False], "the OSM tags' build")
+            self.assertEqual([made(self.w2, "lt2"), made(self.w2, "lt2")], [True, False], "the lane tags' build")
+            with mock.patch.object(revisit, "code_key", lambda: "the next code"):
+                self.assertEqual([made(self.w2, "lt2"), made(self.w2, "lt2")], [True, False], "the server's code")
+
+    def test_a_split_cell_is_no_input_of_a_product_that_checks_only_the_cells_it_read(self):
+        # (roadsurf3's lane graphs keep the stamps of the cells read, not of those these were split with)
+        with mock.patch.object(mapdata, "MIRROR_MB", 64):
+            md = self.split_run(self.w1)
+            self.assertFalse(md.roads_complete(CELL_A, self.roads_a(md)))
+            md = self.run_on(self.w1)
+            self.assertTrue(md.roads_complete(CELL_A, md.cell(CELL_A, ("roads",)).layers["roads"]))
 
     def test_shards_unreachable_make_a_stand_in(self):
         """The run's build known but its tile not to be had (the Layercake file failing too): the layer has no tags of

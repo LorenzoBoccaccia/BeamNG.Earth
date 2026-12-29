@@ -31,13 +31,13 @@ PROFILE = "lane_section_profile"
 LANE_MAX = "lane_evidence_max"  # attrs: the most lanes the map's lane data gave the road before it was split
                                 # (roads._lane_evidence of the unsplit layer): its mapped width is judged by them
                                 # (roads.width_rejected), not by the one section's count
-# the joins' state the new layer keeps (_new_layer): the rail / lane tag builds joined and the joined rail / sign nodes
+# the joins' state the new layer keeps (_new_layer): the OSM / rail / lane tag builds joined and the joined rail / sign nodes
 # (points, not lines: without them a split cell lost its level crossings, catenary masts and German sign nodes, tq483).
 # Not _road_revision: the new layer is a new object with none of the source's memos, and at 0 it never equals an
 # unsplit layer's of the same cell (>= 1: its joins' roadlanes.invalidate) in the memos keyed by cell and revision
 # (roadsys._Cells.table, paintlist._cell_key)
 # (_bnge_joinev: the joins' evidence, tq557 D3 S3: read by the decision archive only)
-KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes", "_bnge_joinev")
+KEPT = ("_osm_built", "_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes", "_bnge_joinev")
 
 
 def _cols(f):

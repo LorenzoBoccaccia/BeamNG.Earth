@@ -1341,17 +1341,16 @@ def _piece_nodes(nodes, fid, piece):
     return frozenset(at[n][0] for n in keep), tuple(at[n] for n in keep)
 
 
-def _signs_of(line, limits):
-    """A ground road's height limit for the shapes (gradeshapes Member.limit): q -> the limit its signs hold at a
+def _signs_of(line, signs):
+    """A ground road's height limit (of signs: its cell's height limits, roads.boxed_lines) for the shapes
+    (gradeshapes Member.limit): q -> the limit its signs hold at a
     crossing q (roads.road_sign_at, the dips' own reading: one rule for both), or None where no sign's range comes
     near the line. Without it the shapes cleared the game's 6.15 m under every deck where the dips cleared the sign's
     3.8 m, two answers for one crossing: the A5 by Heidelberg raised 3 m over a service road for headroom it does not
     have."""
-    if not limits or len(line) < 2:
+    if not signs[0] or len(line) < 2:
         return None
-    lo, hi = line.min(axis=0) - roadsmod.LIMIT_NEAR_M, line.max(axis=0) + roadsmod.LIMIT_NEAR_M
-    near = [(xy, h) for xy, h in limits
-            if len(xy) >= 2 and (xy.min(axis=0) <= hi).all() and (xy.max(axis=0) >= lo).all()]
+    near = roadsmod.lines_near(signs, line.min(axis=0) - roadsmod.LIMIT_NEAR_M, line.max(axis=0) + roadsmod.LIMIT_NEAR_M)
     if not near:
         return None
     return lambda q: roadsmod.road_sign_at(near, q)
@@ -3708,7 +3707,9 @@ class _Planner:
     def _home_members(self, k):
         """_cell_members of cell k, each road's those of the copy that is built: its owner cell's (Features.own). A road
         longer than a cell's read (pmtiles.CAP) can be cut in the copy that names its cell: the cell its cut lies in, which
-        doesn't own the road and may have nothing of it in k. k keeps its own copy then."""
+        doesn't own the road and may have nothing of it in k. k keeps its own copy then. A road is one whole, its lane
+        sections with it (gradeshapes.way_of): a cell with no lane tags has it uncut, under an id the owner's sections do not
+        have, and kept that copy (the A61's b62acf67, in six cells of nine, #999)."""
         own = self._cell_members(k)
         f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         away = [] if f is None or f.own is None else np.flatnonzero(~np.asarray(f.own, bool)).tolist()
@@ -3722,7 +3723,7 @@ class _Planner:
         def owns(c, fid):
             if c not in owned:
                 g = self.md.cell(c, layers=("roads",), kind="demand").layers.get("roads")
-                owned[c] = set() if g is None or g.own is None else {str(x) for x in np.asarray(g.ids)[np.asarray(g.own, bool)]}
+                owned[c] = set() if g is None or g.own is None else {_gsh.road_name(x) for x in np.asarray(g.ids)[np.asarray(g.own, bool)]}
             return fid in owned[c]
 
         def roads_of(c):
@@ -3733,7 +3734,7 @@ class _Planner:
             if got is None or got[0] is not ms:
                 got = ms, {}
                 for m in ms:
-                    got[1].setdefault(m.key[0], []).append(m)
+                    got[1].setdefault(_gsh.way_of(m)[1], []).append(m)
                 with self.lock:
                     if len(memo) > 256:
                         memo.clear()
@@ -3741,18 +3742,19 @@ class _Planner:
             return got[1]
         here, took, out = roads_of(k), {}, []
         for i, x, y in zip(away, ox.tolist(), oy.tolist()):
-            fid = str(f.ids[i])
-            if fid not in here:
+            fid = _gsh.road_name(f.ids[i])
+            if fid not in here or fid in took:
                 continue
             c = mapcells.CellKey(k.z, x, y)
             if owns(c, fid) and fid in roads_of(c):
                 took[fid] = list(roads_of(c)[fid])
         for m in own:
-            if m.key[0] not in took:
+            fid = _gsh.way_of(m)[1]
+            if fid not in took:
                 out.append(m)
-            elif took[m.key[0]]:
-                out += took[m.key[0]]
-                took[m.key[0]] = []
+            elif took[fid]:
+                out += took[fid]
+                took[fid] = []
         return out
 
     def _cell_members(self, k):
@@ -3771,6 +3773,7 @@ class _Planner:
         out = []
         gk = c.get("ground_kmh") or [None] * len(c["ground"])
         lims = c.get("height_limits") or []
+        parks, signs = roadsmod.CarParks(lims), roadsmod.boxed_lines([(xy, h) for xy, h in lims if len(xy) >= 2])
         # (a link's ground part a link, as its deck and tunnel are: held to its road's laws, Pregerson's HOV connector
         # climbed onto its level-2 deck at a motorway's 934 m curves and 6.5 %, not a link's 278 m and 10 %, and its
         # block had no answer)
@@ -3782,8 +3785,8 @@ class _Planner:
             ids, at = _piece_nodes(nodes, gid[0], line)
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
-                                   _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core), ring=ring,
-                                   park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims)))
+                                   _signs_of(line, signs), ids, node_xy=at, lane=float(lane), core=float(core), ring=ring,
+                                   park=roadsmod.car_park_road(line, parks), ramp=roadsmod.car_park_ramp(line, parks)))
         nb = len(c["bridges"])
         for line, cls, fid, lv, h, kmh, lane, ly in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
                                                         c.get("bridge_ids", [None] * nb),
@@ -3797,9 +3800,9 @@ class _Planner:
             # (held: the deck the underpasses never raise, the road under dug instead (_over_mapped_underpass); the
             # shapes raising it as an overpass over that road's ground as well cleared it twice, Popoli's 15 m)
             out.append(_gsh.Member((str(fid), "deck", int(round(mid[0])), int(round(mid[1]))), line, "deck",
-                                   cls or "road", kmh, float(lv), float(h), _signs_of(line, lims), ids,
+                                   cls or "road", kmh, float(lv), float(h), _signs_of(line, signs), ids,
                                    bool(self._over_mapped_underpass(line)), at, float(lane),
-                                   park=roadsmod.car_park_road(line, lims), ramp=roadsmod.car_park_ramp(line, lims),
+                                   park=roadsmod.car_park_road(line, parks), ramp=roadsmod.car_park_ramp(line, parks),
                                    layered=bool(ly)))
         nr = len(c.get("rail_bridges", ()))
         # (a track's level: the ground's on the ground, the map's on a bridge (rail_bridge_levels), as a road's: every
@@ -3828,6 +3831,12 @@ class _Planner:
             memo[mk] = out
         return out
 
+    def _enu_line(self, ring):
+        """The lon/lat polyline ring in the frame: (k, 2) ENU."""
+        ring = np.asarray(ring, np.float64)
+        e, n, _ = self.frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
+        return np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+
     def _shape_tunnels(self, k):
         """Cell k's road tunnel parts as gradeshapes members (an underpass is a short one), made once per cell."""
         memo = self.__dict__.setdefault("_shape_tun_memo", {})
@@ -3841,6 +3850,7 @@ class _Planner:
         # (its height limit, as a ground road's: Compiegne's underground car park aisle, maxheight 2.1, was held a full
         # road's 5.15 m under the courtyard's aisle 8.6 m from its portal)
         lims = self._cell_enu(k).get("height_limits") or []
+        parks, signs = roadsmod.CarParks(lims), roadsmod.boxed_lines([(xy, h) for xy, h in lims if len(xy) >= 2])
         if f is not None and len(f):
             rs = roadsmod.road_specs(f, self.urban, self.widths)
             # (the tunnels TunnelProfiles builds: tunnel_specs, a feature all in its tunnel too, which road_specs
@@ -3855,8 +3865,7 @@ class _Planner:
                     ring = np.asarray(ring, np.float64)
                     if len(ring) < 2:
                         continue
-                    e, n_, _ = self.frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
-                    line = np.stack([np.asarray(e, np.float64), np.asarray(n_, np.float64)], axis=1)
+                    line = self._enu_line(ring)
                     mid = line[len(line) // 2]
                     ids, at = _piece_nodes(self._cell_nodes(k), f.ids[i], line)
                     # (its half the carriageway's and the shoulder's, as a ground road's (_cell_enu) and its open
@@ -3864,11 +3873,12 @@ class _Planner:
                     # shoulders, and the deck over it ended 1.4 m inside the trench its plan cut, a 5.9 m step)
                     out.append(_gsh.Member((str(f.ids[i]), "tunnel", int(round(mid[0])), int(round(mid[1]))), line,
                                            "tunnel", spec.cls + ("_link" if _is_link(spec) else ""), spec.kmh, -1.0,
-                                           float(spec.width) / 2 + shoulder(spec), _signs_of(line, lims), ids,
+                                           float(spec.width) / 2 + shoulder(spec), _signs_of(line, signs), ids,
                                            node_xy=at, lane=roadsmod.travel_width(spec) / 2,
-                                           park=roadsmod.car_park_road(line, lims),
-                                           ramp=roadsmod.car_park_ramp(line, lims),
-                                           layered=n < len(tly) and bool(tly[n]), under=n < len(tun) and bool(tun[n])))
+                                           park=roadsmod.car_park_road(line, parks),
+                                           ramp=roadsmod.car_park_ramp(line, parks),
+                                           layered=n < len(tly) and bool(tly[n]),
+                                           under=tuple(self._enu_line(u) for u in tun[n]) if n < len(tun) else ()))
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
@@ -7379,7 +7389,7 @@ def _deck_z_hook(frame, lines, fids=None):
     store = _ACTIVE_STORE
     if store is None:
         return None
-    out = []
+    out, parks = [], {}
     for n, ln in enumerate(lines):
         fid = None if fids is None else str(fids[n])
         ln = np.asarray(ln, np.float64)[:, :2]
@@ -7402,8 +7412,10 @@ def _deck_z_hook(frame, lines, fids=None):
                 # read it: roads.car_park_road on the cell's limits; a road on the ground the solve made a deck of over
                 # a tube: the tube's roof, a car park's road its slab over its car park's aisle, #723)
                 mid = len(la) // 2
-                lims = pl._cell_enu(mapcells.cell_of(float(la[mid]), float(lo[mid]))).get("height_limits") or []
-                park = roadsmod.car_park_road(xy, lims)
+                at = (id(pl), mapcells.cell_of(float(la[mid]), float(lo[mid])))
+                if at not in parks:
+                    parks[at] = roadsmod.CarParks(pl._cell_enu(at[1]).get("height_limits") or [])
+                park = roadsmod.car_park_road(xy, parks[at])
                 depth = _gsh.CAR_PARK_SLAB_M if park else _gsh.COVER_M if laid == {"set"} else None
         if z is None:
             out.append(None)

@@ -605,3 +605,14 @@ def test_copies_that_grow_over_each_other_are_one_line():
     out = network.one_way(ms)
     assert sum(abs(float(m.line[-1, 0] - m.line[0, 0])) for m in out) < 1050 + 2 * network.OVERLAP_M
     assert min(float(m.line[:, 0].min()) for m in out) == 0.0 and max(float(m.line[:, 0].max()) for m in out) == 1050.0
+
+
+def test_a_road_past_what_was_read_is_not_laid_there_but_counts_for_its_width():
+    # (Casagranda, #999: a road's far tunnel portals, whose ends nothing outside the area joins, were junctions until more was read)
+    def m(kind, x0, x1, half, sec):
+        return Member(("r~lanes%d" % sec, kind, x0), np.stack([np.linspace(x0, x1, 21), np.zeros(21)], axis=1), kind, "primary", 50.0,
+                      -1.0 if kind == "tunnel" else 0.0, half, None, None)
+    ms = [m("ground", 0.0, 300.0, 4.0, 0), m("ground", 300.0, 700.0, 6.0, 1), m("tunnel", 700.0, 900.0, 4.0, 1), m("ground", 900.0, 1000.0, 4.0, 1)]
+    net = network.build(ms, box=lambda q: np.asarray(q)[:, 0] < 200.0)
+    assert [(k.kind, k.half) for k in net.members] == [("ground", 6.0)] and len(net.paths) == 1 and not net.joins
+    assert len(network.build(ms).members) == 3

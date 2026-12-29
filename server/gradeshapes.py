@@ -101,7 +101,7 @@ RAILS = ("rail", "rail_deck")
 # that ratio times a road's dip to move, the least it can cost, and it moves only where nothing cheaper closes the conflict.
 
 Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park ramp layered under ring",
-                    defaults=(None, False, None, None, None, False, None, False, False, False))
+                    defaults=(None, False, None, None, None, False, None, False, (), False))
 # key: hashable, unique, the same from every cell; line (k, 2) frame ENU; kind: "ground", "deck", "tunnel", "rail",
 # "rail_deck"; cls: road class ("rail" for track); kmh: speed limit or None; level: the map's level (OSM's layer) of a
 # deck or a rail deck, 0 on the ground (_over: the order of two crossing members of one kind); half: half
@@ -120,7 +120,8 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # layered: a deck or tunnel of OSM's layer alone, no bridge or tunnel tag (roads.bridge_layered,
 # tunnel_layered): never a structure, so no clearance at all against it, shared node or crossing in plan, unless it
 # is a car park's road or ramp (grade3d.layers)
-# under: a tunnel the map has under the ground (roads.tunnel_under): its roof stays under the ground over it (grade3d.ground)
+# under: the stretches of a tunnel the map has under the ground (roads.tunnel_under: polylines, frame ENU): its roof stays
+# under the ground over it there (grade3d.ground), and nowhere else: the rest of its line is an open cutting
 # ring: a mapped roundabout's ring (roads.is_ring): level across (grade3d.surfaces)
 
 # a car park's (roads.CAR_PARK_CURVE_M, CAR_PARK_SLAB_M; grading sets them from there): the tightest vertical curve of its
@@ -578,12 +579,17 @@ def _road_of(m):
     return way_of(m)[1]
 
 
+def road_name(fid):
+    """The map road a feature id is of: a lane section's ("<road>~lanes<a>-<b>", lanesections.py) is its road's."""
+    return str(fid).partition("~lanes")[0]
+
+
 def way_of(m):
     """(family, OSM way) of member m: a track's key ("rail", kind, way, ...), a road's (way[~lanes...], ...)."""
     k = m.key
     if isinstance(k, tuple) and len(k) > 2 and k[0] == "rail":
         return "rail", str(k[2])
-    return "road", str(k[0] if isinstance(k, tuple) else k).split("~lanes")[0]
+    return "road", road_name(k[0] if isinstance(k, tuple) else k)
 
 
 def one_road(members):

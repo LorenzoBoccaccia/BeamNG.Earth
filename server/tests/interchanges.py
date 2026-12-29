@@ -19,6 +19,7 @@ import ast
 import functools
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -109,19 +110,22 @@ def _structured(key, values):
 
 def _keep_near(data, prefix, frame, keep_m):
     """The features of one cell's arrays (prefix) within keep_m of the frame's origin (their bounding box), the rest
-    left out: the planner plans whole cells, and a replay measured near its place need not plan a city 1 km away."""
+    left out: the planner plans whole cells, and a replay measured near its place need not plan a city 1 km away. A road's
+    lane sections are kept or left out together, as the road they are of is where a cell has it whole: without its far
+    sections that copy was no longer replaced by them (lanesections.replaced_roads)."""
     ids = data[prefix + "ids"]
     part_off, ring_off, coord_off = (np.asarray(data[prefix + k], np.int64) for k in ("part_off", "ring_off", "coord_off"))
     lonlat = np.asarray(data[prefix + "lonlat"], np.float64)
     e, n, _ = frame.geodetic_to_enu(lonlat[:, 1], lonlat[:, 0], 0.0)
     xy = np.c_[e, n]
-    keep = []
+    near, road = set(), [str(fid).partition("~lanes")[0] for fid in ids]
     for i in range(len(ids)):
         c0, c1 = coord_off[ring_off[part_off[i]]], coord_off[ring_off[part_off[i + 1]]]
         if c1 > c0:
             lo, hi = xy[c0:c1].min(axis=0), xy[c0:c1].max(axis=0)
             if dnp.hypot(*np.maximum(np.maximum(lo, -hi), 0.0)) <= keep_m:
-                keep.append(i)
+                near.add(road[i])
+    keep = [i for i in range(len(ids)) if road[i] in near]
     new_part, new_ring, new_coord, coords = [0], [0], [0], []
     for i in keep:
         for p in range(part_off[i], part_off[i + 1]):
@@ -295,17 +299,26 @@ def _as_read(data, name):
     return out
 
 
+def _replaced(data):
+    """The ids of the whole copies of roads other cells have in lane sections, which the road tiles leave out (roads.build_tile,
+    lanesections.replaced_roads): read of the roads as the server has them, before a replay cuts them (_cut_to_heights, _keep_near).
+    Popoli's A25 has its end sections past the captured heights: without them its whole copy was no longer a replaced one."""
+    import lanesections
+    return lanesections.replaced_roads([mapgeom.Features.from_arrays("roads", data, f"cell{i}.") for i in range(len(data["cells"]))
+                                        if f"cell{i}.ids" in data]) if lanesections.ON else set()
+
+
 def load(name, prefix="interchange", keep_m=None):
     """SimpleNamespace(frame, cells {key str: Features}, water {key str: Features}, sample(lat, lon) -> raw z, origin
     (lat, lon), md: the map data as the server's MapData.cell hands it on, its roads and water layers, built(key): the
-    roads cell as md hands it) of
+    roads cell as md hands it, replaced: _replaced) of
     fixtures/PREFIX_NAME.npz, its roads as the server builds them (_as_read), as far as its heights go (_cut_to_heights); keep_m: only the roads within this of the
     place (_keep_near)."""
     with np.load(FIXTURES / f"{prefix}_{name}.npz", allow_pickle=False) as a:
         data = _as_read({k: _structured(k, a[k]) for k in a.files}, f"{prefix}_{name}")
     lat, lon = (float(v) for v in data["origin"])
     frame = geodesy.EnuFrame(lat, lon)
-    cells = {}
+    replaced, cells = _replaced(data), {}
     for i, key in enumerate(data["cells"]):
         if f"cell{i}.ids" not in data:
             continue
@@ -343,7 +356,8 @@ def load(name, prefix="interchange", keep_m=None):
     for name_, f in cells.items():
         k = mapcells.CellKey(*(int(v) for v in name_.split("/")))
         f.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(md, k)
-    return SimpleNamespace(frame=frame, cells=cells, water=water, sample=sample, origin=(lat, lon), md=md, built=built)
+    return SimpleNamespace(frame=frame, cells=cells, water=water, sample=sample, origin=(lat, lon), md=md, built=built,
+                           replaced=frozenset(str(q) for f in cells.values() for q in f.ids if re.sub(r"~\d+$", "", str(q)) in replaced))
 
 
 def _crossings(a, b):

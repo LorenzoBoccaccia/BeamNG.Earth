@@ -489,8 +489,11 @@ def test_a_track_over_a_tunnel_takes_only_what_its_approaches_cannot_reach():
 
 
 def _alone_in_a_tunnel(elev, under=True, length=60.0):
-    """(net, sm, sol): a road in a tunnel, nothing over it, its approaches 400 m long."""
+    """(net, sm, sol): a road in a tunnel, nothing over it, its approaches 400 m long; under: whether the map has it under
+    the ground, or m of its middle that it has."""
     h = length / 2.0
+    u = (h if under is True else under / 2.0) if under else 0.0
+    under = (np.array([[-u, 0.0], [u, 0.0]]),) if u else ()
     ms = [_m("tube", _line(-h, 0, h, 0, 13), "tunnel", level=-1.0)._replace(under=under),
           _m("w", _line(-400 - h, 0, -h, 0, 41)), _m("e", _line(h, 0, 400 + h, 0, 41))]
     net, sm, _lw, _pr, sol, _got = _run(ms, elev)
@@ -507,6 +510,157 @@ def test_a_tunnel_on_flat_ground_goes_down_with_its_entrances_until_its_roof_is_
     for x in (-30.0, 0.0, 30.0):
         assert _z(net, sm, sol, "tube", x=x) < 10.0 - NEED + 0.2
     assert abs(_z(net, sm, sol, "w", x=-400.0) - 10.0) < 0.1          # (the approach is back on its ground)
+
+
+def test_a_cutting_with_a_short_tunnel_in_it_meets_the_ground_at_its_ends():
+    # (#1056, Bologna's Viale Pertini: 684 m at layer -1, 21 m of it in a tunnel. Its whole line was kept a roof under the
+    # ground, and the streets it meets at its ends were dug up to 7.9 m to reach it)
+    net, sm, sol = _alone_in_a_tunnel(lambda xy: np.full(len(xy), 10.0), under=20.0, length=700.0)
+    assert _z(net, sm, sol, "tube", x=0.0) < 10.0 - NEED + 0.2
+    for x in (-350.0, 350.0):
+        assert abs(_z(net, sm, sol, "tube", x=x) - 10.0) < 0.1
+
+
+def test_the_ground_of_a_line_over_a_tunnel_s_cutting_is_the_line_across_it():
+    # (whole, and as two pieces that meet in the cutting: Vienna's Suedtiroler Platz and Breitenleer, whose roundabout's
+    # pieces ended in it and were held to its bottom, 6 m down, #1064)
+    s = np.arange(0.0, 101.0, 5.0)
+    ground = lambda s: np.where(np.abs(s - 50.0) < 12.0, 4.0, 10.0 + 0.02 * s)
+    chain = lambda s: dict(s=s, ground=np.ones(len(s), bool))
+    whole = solve._bridged([chain(s)], [], np.zeros((0, 2), int), np.array([0, 21]), ground(s), np.array([9, 10, 11]))
+    assert np.allclose(whole, 10.0 + 0.02 * s)
+    a, b = s[:11], s[10:]
+    joint = [(0, 10, 1, 0, "eq", 0.0)]
+    two = solve._bridged([chain(a), chain(b)], joint, np.array([[10, 11]]), np.array([0, 11, 22]), ground(np.r_[a, b]), np.array([9, 10, 11, 12]))
+    assert np.allclose(two, 10.0 + 0.02 * np.r_[a, b], atol=1e-3)
+
+
+def test_the_ground_across_a_cutting_does_not_depend_on_how_much_of_the_line_is_read():
+    # (#999: it is read ground.BESIDE_M past the crossing and one sample more, whatever lies farther on)
+    s = np.arange(0.0, 501.0, 5.0)
+    tau = np.where(np.abs(s - 250.0) < 12.0, 4.0, 10.0 + 0.02 * s + np.sin(s / 7.0))
+    def read(m):
+        i = np.flatnonzero(np.abs(s - 250.0) <= m)
+        at = np.flatnonzero(np.abs(s[i] - 250.0) <= 5.0)
+        got = solve._bridged([dict(s=s[i], ground=np.ones(len(i), bool))], [], np.zeros((0, 2), int), np.array([0, len(i)]), tau[i], at)
+        return got[np.abs(s[i] - 250.0) <= 25.0]
+    assert np.allclose(read(250.0), read(25.0), atol=1e-9)
+    assert (read(250.0) > 12.0).all()
+
+
+def test_the_ground_across_a_cutting_is_the_same_bits_whatever_is_solved_beside_it():
+    # (#1064, #916: Vienna's Breitenleer: which junctions are posed together is where the player came from, and the ground
+    # across a cutting, solved for all of them at once, came out in other last bits)
+    def net(seed):
+        r = np.random.default_rng(seed)
+        chains = [dict(ground=np.ones(24, bool), s=np.cumsum(np.r_[0.0, r.uniform(1.0, 2.0, 23)])) for _ in range(3)]
+        joints = [(i, int(r.integers(6, 18)), j, int(r.integers(6, 18)), "eq") for i, j in ((0, 1), (0, 2), (1, 2))]
+        return chains, 10.0 + r.normal(0.0, 2.0, (3, 24)), joints
+
+    def bridged(nets):
+        chains = [c for cs, _t, _j in nets for c in cs]
+        joints = [(3 * n + i, u, 3 * n + j, v, k) for n, (_c, _t, js) in enumerate(nets) for i, u, j, v, k in js]
+        off = 24 * np.arange(len(chains) + 1)
+        ab = np.array([(off[i] + u, off[j] + v) for i, u, j, v, _k in joints])
+        z = solve._bridged(chains, joints, ab, off, np.concatenate([t.ravel() for _c, t, _j in nets]), off[:-1] + 12)
+        return z.reshape(len(nets), -1)
+    nets = [net(n) for n in range(8)]
+    assert np.array_equal(bridged(nets), np.concatenate([bridged([n]) for n in nets]))
+
+def test_a_junction_with_no_tunnel_is_priced_the_same_beside_one_with_a_tunnel():
+    # (#1064, #916: Vienna's Breitenleer: the entrances' solve priced every road's digging, those of the junctions posed
+    # with it too, and which are posed together is where the player came from)
+    from grade3d import junctions
+    plain = [_m("a", _line(-200, 0, 200, 0, 41), cls="primary"), _m("b", _line(0, 40, 0, 200))]
+    tunnel = [_m("tube", _line(-30, 5000, 30, 5000, 13), "tunnel", level=-1.0), _m("w", _line(-430, 5000, -30, 5000, 41)),
+              _m("e", _line(30, 5000, 430, 5000, 41)), _m("street", _line(0, 4700, 0, 5300))]
+
+    def programs(ms):
+        linenet.reset()
+        _net, _sm, _lw, pr = _pose(ms, lambda xy: 10.0 + 0.5 * np.sin(xy[:, 0] / 25.0))
+        for c in pr.chains:
+            c["piece"] = int(np.asarray(c["xy"])[:, 1].max() > 2500.0)
+        return junctions.Junctions._split(pr, 1 + max(c["piece"] for c in pr.chains))[1]
+    (alone,), (beside, dug) = programs(plain), programs(plain + tunnel)
+    assert alone.first is not None and np.array_equal(alone.cost, beside.cost)
+    assert np.array_equal(alone.first, beside.first)
+    assert ((dug.first > 0.0) & (dug.first < 1.0)).any()        # (the tunnel's own approaches are priced)
+
+def test_a_line_that_never_leaves_the_cutting_keeps_its_ground():
+    s = np.arange(0.0, 21.0, 5.0)
+    got = solve._bridged([dict(s=s, ground=np.ones(5, bool))], [], np.zeros((0, 2), int), np.array([0, 5]), np.full(5, 4.0), np.array([2]))
+    assert np.allclose(got, 4.0)
+
+
+def test_a_tunnel_s_entrances_hold_where_a_street_crosses_near_them():
+    # (#1064, Vienna's Rautenweg: a street over the tunnel takes the price off the approaches' earthwork within its reach
+    # (laws.yields), and an entrance whose approach cost nothing was not held: a bowl cost no more than a level road, and the
+    # entrance stood 3.7 m under its approach, 4 m more than the street asked. The heightmap shows the road's cutting)
+    def elev(xy):
+        x, y = np.abs(xy[:, 0]), np.abs(xy[:, 1])
+        return np.where((y < 9.0) & (x > 8.0), 10.0 + 0.04 * np.clip(x - 30.0, 0.0, 150.0), 16.0)
+    ms = [_m("tube", _line(-30, 0, 30, 0, 13), "tunnel", level=-1.0), _m("w", _line(-430, 0, -30, 0, 41)),
+          _m("e", _line(30, 0, 430, 0, 41)), _m("street", _line(0, -300, 0, 300))]
+    net, sm, lw, pr, sol, got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    asked = solve._portals(pr.chains)
+    assert len(asked) == 2 and all(9.9 < h < 10.3 for _p, _s, h in asked), asked
+    for p, s, h in asked:
+        off = np.abs(sm.s[sm.of(p)] - s)
+        w, on = np.asarray(lw.w)[sm.of(p)][off < 15.0], np.asarray(pr.chains[p]["ground"])[off < 15.0]
+        assert (w[on] > 0).any() and (w[~on] == 0).all(), "the approach is priced, the tunnel is not"
+        assert abs(sol.z[sm.of(p)][off.argmin()] - h) < 2 * solve.PORTAL_HOLD_M
+
+
+def test_an_approach_is_dug_no_farther_than_its_tunnel_asks():
+    # (#1064, Rautenweg and Italy: an approach whose earthwork cost nothing near the crossing was dug on far past its entrance)
+    ms = [_m("tube", _line(-30, 0, 30, 0, 13), "tunnel", level=-1.0), _m("w", _line(-630, 0, -30, 0, 61)),
+          _m("e", _line(30, 0, 630, 0, 61)), _m("street", _line(0, -300, 0, 300))]
+    net, sm, _lw, _pr, sol, got = _run(ms, lambda xy: np.full(len(xy), 10.0))
+    _held(got)
+    for way, x in (("w", -190.0), ("e", 190.0)):
+        assert abs(_z(net, sm, sol, way, x=x) - 10.0) < 0.3
+
+
+def test_a_street_over_a_motorway_s_tunnel_in_a_hill_keeps_its_ground():
+    # (#1064: the approaches climb nearly as steep as a motorway may, so each metre deeper digs far along them; their price
+    # came to more than the street's lift, and it went 3.9 m up)
+    cls = dict(cls="motorway")
+    ms = [_m("tube", _line(-30, 0, 30, 0, 13), "tunnel", level=-1.0, **cls), _m("w", _line(-630, 0, -30, 0, 61), **cls),
+          _m("e", _line(30, 0, 630, 0, 61), **cls), _m("street", _line(0, -300, 0, 300))]
+    net, sm, _lw, _pr, sol, _got = _run(ms, lambda xy: 10.0 + 0.05 * np.clip(np.abs(xy[:, 0]) - 30.0, 0.0, 200.0))
+    assert abs(_z(net, sm, sol, "street", y=0.0) - 10.0) < 0.1
+
+
+def test_a_street_over_a_tunnel_in_a_hillside_keeps_its_ground_and_the_entrances_go_down():
+    # (#1064, Popoli's SR17: the ground over the tunnel is read off the hillside beside it, 3 m over the street's own, and the
+    # street was let up to it for nothing: 2 m over its ground once the entrances were held. The street's ground has no dip
+    # there: it is no cutting the heightmap reads)
+    elev = lambda xy: np.where((np.abs(xy[:, 1]) > 6.0) & (np.abs(xy[:, 1]) < 24.0) & (np.abs(xy[:, 0]) > 6.0) & (np.abs(xy[:, 0]) < 30.0), 13.0, 10.0)
+    ms = [_m("tube", _line(-30, 0, 30, 0, 13), "tunnel", level=-1.0)._replace(under=(_line(-30, 0, 30, 0, 2),)), _m("w", _line(-430, 0, -30, 0, 41)),
+          _m("e", _line(30, 0, 430, 0, 41)), _m("street", _line(0, -300, 0, 300))]
+    net, sm, _lw, pr, sol, got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    assert abs(_z(net, sm, sol, "street", y=0.0) - 10.0) < 0.1
+    need = max(float(c[5]) for c in pr.couplings if c[4] == "ge")
+    assert all(_z(net, sm, sol, way, x=x) > 10.0 - need - 0.3 for way, x in (("w", -30.0), ("e", 30.0)))
+
+
+def test_a_street_over_a_tunnel_s_mouth_keeps_its_ground_and_the_approach_goes_down():
+    # (#1064, Vienna's Breitenleer: the street's clearance is asked of the open approach past the mouth too. Only the
+    # tunnel's own samples had a price: the street went up 2.5 m over the approach for nothing)
+    # (the heightmap shows the approach's cutting; the street crosses it askew)
+    elev = lambda xy: np.where((np.abs(xy[:, 1]) < 7.0) & (xy[:, 0] > 29.0) & (xy[:, 0] < 70.0), 8.0, 10.0)
+    ms = [_m("tube", _line(-30, 0, 30, 0, 13), "tunnel", "service", level=-1.0), _m("w", _line(-430, 0, -30, 0, 41), "ground", "service"),
+          _m("e", _line(30, 0, 430, 0, 41), "ground", "service"), _m("street", _line(-92, -300, 148, 300), "ground", "service")]
+    net, sm, _lw, pr, sol, got = _run(ms, elev)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    lower = [bool(pr.chains[c[2]]["tube"][c[3] % len(pr.chains[c[2]]["t"])]) for c in pr.couplings if c[4] == "ge"]
+    assert True in lower and False in lower, "the crossing reaches over the mouth"
+    assert abs(_z(net, sm, sol, "street", y=0.0) - 10.0) < 0.1
 
 
 def test_a_passage_through_a_building_stays_on_the_ground():
@@ -1022,6 +1176,8 @@ def test_a_join_a_surface_holds_is_not_held_level_too():
     assert held([on(1, 0, 0, 3)], 1.7) == [1, 2]
     # (road 2 meets road 0 on its line: that join holds it, and the mouth of 1 is on 0's surface, no join of it held)
     assert held([on(1, 0, 0, 3), on(2, 0, 0, 3, height=False)], 5.7, 0.0) == [1]
+
+
 def test_a_road_leans_into_its_bends_the_same_however_many_pieces_it_is_drawn_in():
     # (#1057, the A61's motorway: 1 % at one member's end, 0 at the next one's start 0.6 m on, 4 cm at the slip road beside it)
     a = np.arange(26) * 4.0 / 300.0
