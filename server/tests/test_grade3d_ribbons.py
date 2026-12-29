@@ -242,6 +242,7 @@ def test_a_line_that_steps_aside_where_its_lanes_change():
     s = np.r_[np.arange(0.0, 80.1, 4.0), 80.1 + np.arange(0.0, 80.1, 4.0)]
     sf = Surface([Ribbon(xy, s, 0.05 * s, 0.02, np.r_[np.full(21, 2.4), np.full(21, 4.0)])])
     assert len(sf.ribbons[0].legs) == 2
+    assert np.allclose(sf.on(0, [40.0, 120.1]), [(-40.0, 0.0), (40.1, -1.7)])
     x = np.linspace(-70.0, 70.0, 141)
     for y in (-1.6, 0.0, 1.6):
         assert _step_on(sf, np.c_[x, np.full(len(x), y)]) < STEP_LIMIT

@@ -99,7 +99,7 @@ class Ribbon:
                 todo += [(k, b), (a, k)]
             else:
                 out.append((a, b, line))
-        return out
+        return sorted(out, key=lambda leg: leg[0])
 
     def _way(self, s, step):
         """The unit direction from the line's place s to the one step m on (or back)."""
