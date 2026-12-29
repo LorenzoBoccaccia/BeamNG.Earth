@@ -548,6 +548,44 @@ def test_the_ground_across_a_cutting_does_not_depend_on_how_much_of_the_line_is_
     assert (read(250.0) > 12.0).all()
 
 
+def test_the_ground_across_a_cutting_is_the_same_bits_whatever_is_solved_beside_it():
+    # (#1064, #916: Vienna's Breitenleer: which junctions are posed together is where the player came from, and the ground
+    # across a cutting, solved for all of them at once, came out in other last bits)
+    def net(seed):
+        r = np.random.default_rng(seed)
+        chains = [dict(ground=np.ones(24, bool), s=np.cumsum(np.r_[0.0, r.uniform(1.0, 2.0, 23)])) for _ in range(3)]
+        joints = [(i, int(r.integers(6, 18)), j, int(r.integers(6, 18)), "eq") for i, j in ((0, 1), (0, 2), (1, 2))]
+        return chains, 10.0 + r.normal(0.0, 2.0, (3, 24)), joints
+
+    def bridged(nets):
+        chains = [c for cs, _t, _j in nets for c in cs]
+        joints = [(3 * n + i, u, 3 * n + j, v, k) for n, (_c, _t, js) in enumerate(nets) for i, u, j, v, k in js]
+        off = 24 * np.arange(len(chains) + 1)
+        ab = np.array([(off[i] + u, off[j] + v) for i, u, j, v, _k in joints])
+        z = solve._bridged(chains, joints, ab, off, np.concatenate([t.ravel() for _c, t, _j in nets]), off[:-1] + 12)
+        return z.reshape(len(nets), -1)
+    nets = [net(n) for n in range(8)]
+    assert np.array_equal(bridged(nets), np.concatenate([bridged([n]) for n in nets]))
+
+def test_a_junction_with_no_tunnel_is_priced_the_same_beside_one_with_a_tunnel():
+    # (#1064, #916: Vienna's Breitenleer: the entrances' solve priced every road's digging, those of the junctions posed
+    # with it too, and which are posed together is where the player came from)
+    from grade3d import junctions
+    plain = [_m("a", _line(-200, 0, 200, 0, 41), cls="primary"), _m("b", _line(0, 40, 0, 200))]
+    tunnel = [_m("tube", _line(-30, 5000, 30, 5000, 13), "tunnel", level=-1.0), _m("w", _line(-430, 5000, -30, 5000, 41)),
+              _m("e", _line(30, 5000, 430, 5000, 41)), _m("street", _line(0, 4700, 0, 5300))]
+
+    def programs(ms):
+        linenet.reset()
+        _net, _sm, _lw, pr = _pose(ms, lambda xy: 10.0 + 0.5 * np.sin(xy[:, 0] / 25.0))
+        for c in pr.chains:
+            c["piece"] = int(np.asarray(c["xy"])[:, 1].max() > 2500.0)
+        return junctions.Junctions._split(pr, 1 + max(c["piece"] for c in pr.chains))[1]
+    (alone,), (beside, dug) = programs(plain), programs(plain + tunnel)
+    assert alone.first is not None and np.array_equal(alone.cost, beside.cost)
+    assert np.array_equal(alone.first, beside.first)
+    assert ((dug.first > 0.0) & (dug.first < 1.0)).any()        # (the tunnel's own approaches are priced)
+
 def test_a_line_that_never_leaves_the_cutting_keeps_its_ground():
     s = np.arange(0.0, 21.0, 5.0)
     got = solve._bridged([dict(s=s, ground=np.ones(5, bool))], [], np.zeros((0, 2), int), np.array([0, 5]), np.full(5, 4.0), np.array([2]))

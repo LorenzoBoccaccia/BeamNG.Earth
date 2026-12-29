@@ -563,12 +563,15 @@ def _bridged(chains, couplings, ab, off, tau, at):
     flow = flow + flow.T
     _n, comp = csgraph.connected_components(flow[hole][:, hole], directed=False)
     rim = np.asarray(flow[hole][:, ~hole].sum(axis=1)).ravel() > 0
-    k = np.flatnonzero(hole)[np.isin(comp, comp[rim])]
-    out = np.asarray(tau, np.float64).copy()
-    if len(k):
+    tau, inside = np.asarray(tau, np.float64), np.flatnonzero(hole)
+    out = tau.copy()
+    # (each net of roads by itself: solved with others beside it, its last bits were those of the company it had, and which
+    # junctions are posed together is where the player came from, #916)
+    for n in np.unique(comp[rim]):
+        k = inside[comp == n]
         rest = np.setdiff1d(np.arange(N), k)
         rows = sp.diags(np.asarray(flow[k].sum(axis=1)).ravel()) - flow[k][:, k]
-        out[k] = spsolve(rows.tocsc(), flow[k][:, rest] @ out[rest])
+        out[k] = spsolve(rows.tocsc(), flow[k][:, rest] @ tau[rest])
     return out
 
 
@@ -1135,7 +1138,8 @@ def program(problem):
         zero = np.zeros(N + 2 * m + 2 * K)
         dig = np.zeros(m)
         if kp:
-            on = np.concatenate([np.asarray(c["ground"], bool) for c in chains])
+            # (of the pieces with an entrance alone: the others' first solve is what it is without one beside them)
+            on = np.concatenate([np.asarray(c["ground"], bool) for c in chains]) & np.isin(of, piece[[p for p, _s, _h in portals]])
             dig = DIG_FIRST * np.asarray(Z.T @ (sl * on)).ravel()[mw]
         lp.first = np.r_[np.zeros(N), dig, dig, np.zeros(2 * K), np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
