@@ -424,12 +424,10 @@ def _out(net, e):
 
 
 def _beside(net, e, f):
-    """Whether the joined ends e and f (as _out's) of two roads lie side by side, so that no one line goes on from the one to the
-    other: the map has them at one node, and one is laid out from it across the road, onto the other's surface (its lane there). It
-    has its height from that surface (surfaces, solve._joined), however far out it is. As one path the two places had one sample,
-    one height: the road into Compiegne's ring, its end 2 m out from the node, met the ring 0.19 m under it there. Ends at one place
-    across the road (gradeshapes.NODE_EPS_M: the lines' own rounding), or apart along it, are one road going on; so are a way's own
-    parts, whose lanes may shift where it is cut."""
+    """Whether the joined ends e and f (as _out's) of two roads lie side by side: the map has them at one node, and the build has
+    laid one out from it across the road (its lane there, or a carriageway whose lanes change). Ends at one place across the road
+    (gradeshapes.NODE_EPS_M: the lines' own rounding), or apart along it, do not; nor do a way's own parts, whose lanes may shift
+    where it is cut."""
     if _gsh._road_of(net.m[e // 2]) == _gsh._road_of(net.m[f // 2]):
         return False
     a, b = (np.asarray(net.lines[k // 2][-1 if k % 2 else 0][:2], np.float64) for k in (e, f))
@@ -439,17 +437,25 @@ def _beside(net, e, f):
 
 def through(net, ends, beside=()):
     """(a, b): of the ends meeting at a fork or merge (three or more, of one family), the two of different members that
-    go on most nearly straight (their directions into their members within 30 degrees of opposite), the fastest class's
-    first; None when no two do. beside: the pairs {(end, end)} side by side (_beside), never the two. The motorway through a diverge is one path, its ramp leaving it: two paths ending there
-    joined it at a height only, and its decks kinked there (S1 at Breitenleer and Rautenweg: crests of 20-40x the
-    drivable lift on the solve's own line)."""
+    go on most nearly straight (their directions into their members within 30 degrees of opposite), the pair whose lesser
+    road is the fastest class first (a slip road under its class: a motorway goes on into the motorway, not into its ramp);
+    None when no two do. beside: the pairs {(end, end)} side by side (_beside), after those at one place: the one laid aside lies
+    on the road that goes on there and has its height from that surface (surfaces, solve._joined), however far out it is. With
+    the ring at Compiegne gone on into the road entering it 2 m aside, the ring stood 0.19 m under itself there; and with no road
+    going on into an end aside, the A2 at Goeschenen ended where its lanes shift 2 m (#1049). The motorway through a diverge is
+    one path, its ramp leaving it: two paths ending there joined it at a height only, and its decks kinked there (S1 at Breitenleer
+    and Rautenweg: crests of 20-40x the drivable lift on the solve's own line)."""
     rank = {c: k for k, c in enumerate(("motorway", "trunk", "primary", "secondary", "tertiary"))}
     best = None
     dirs = {e: _out(net, e) for e in ends}
+
+    def speed(m):
+        c = str(m.cls or "")
+        return rank.get(c.replace("_link", ""), 9) + (0.5 if c.endswith("_link") else 0.0)
     for x in range(len(ends)):
         for y in range(x + 1, len(ends)):
             a, b = ends[x], ends[y]
-            if a // 2 == b // 2 or dirs[a] is None or dirs[b] is None or (a, b) in beside:
+            if a // 2 == b // 2 or dirs[a] is None or dirs[b] is None:
                 continue
             ma, mb = net.m[a // 2], net.m[b // 2]
             if family(ma.kind) != family(mb.kind):
@@ -457,8 +463,8 @@ def through(net, ends, beside=()):
             c = float(dirs[a] @ dirs[b])
             if c > -THROUGH_COS:
                 continue
-            cls = min(rank.get(str(ma.cls or "").replace("_link", ""), 9), rank.get(str(mb.cls or "").replace("_link", ""), 9))
-            k = (cls, c)
+            va, vb = speed(ma), speed(mb)
+            k = (max(va, vb), (a, b) in beside, min(va, vb), c)
             if best is None or k < best[0]:
                 best = (k, (a, b))
     return None if best is None else best[1]
@@ -516,7 +522,7 @@ def chain(net, rel, no_chain=(), box=None):
         # (the ends of ways on foot at a node are not ends of the road: a footbridge landing at a road's node does not split
         # the road, and the footbridge is not the road going straight on. Each kind's ends meet among themselves)
         for part in ([e for e in g if not on_foot(net.m[e // 2])], [e for e in g if on_foot(net.m[e // 2])]):
-            if len(part) == 2 and part[0] // 2 != part[1] // 2 and not (set(part) & busy) and tuple(part) not in beside:
+            if len(part) == 2 and part[0] // 2 != part[1] // 2 and not (set(part) & busy):
                 nxt[part[0]], nxt[part[1]] = part[1], part[0]
             elif len(part) >= 3:        # (a fork or a merge: the road going straight on goes on through it)
                 pair = through(net, [e for e in part if e not in busy], beside)

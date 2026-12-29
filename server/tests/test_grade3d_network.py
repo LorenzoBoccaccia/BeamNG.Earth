@@ -371,24 +371,28 @@ def test_a_mouth_laid_in_another_lane_is_joined_to_the_road_it_leaves():
     assert three(8.0).joins == []                                   # (off the carriageway: the map's node and the lines disagree)
 
 
-def test_a_mouth_beside_the_one_road_it_shares_a_node_with_is_joined_and_no_part_of_its_path():
-    net = network.build([_at_nodes("a", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)], half=7.0),
+def test_a_road_goes_on_where_its_lanes_shift():
+    # (#1049, Goeschenen's A2: 20 m wide, then 16 m, its line 2 m aside there, a slip road leaving at the node; one road)
+    def net(x, y, slip_y):
+        linenet.reset()
+        slip = _at_nodes("slip", _line(0, slip_y, 200, slip_y + 30.0, 41), [("n", 0.0, 0.0)])._replace(cls="trunk_link")
+        return network.build([_at_nodes("a", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)], half=10.0),
+                              _at_nodes("b", _line(x, y, 200, y, 41), [("n", 0.0, 0.0)], half=8.0), slip])
+    assert sorted(_paths(net(0.0, 2.0, 2.0))) == [["a", "b"], ["slip"]]
+    assert sorted(_paths(net(0.0, 2.0, 0.0))) == [["a", "b"], ["slip"]]     # (the slip road straight on at the node's own place)
+    assert sorted(_paths(net(0.6, 0.0, 0.0))) == [["a", "b"], ["slip"]]
+    linenet.reset()
+    two = network.build([_at_nodes("a", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)], half=7.0),
                          _at_nodes("b", _line(0, 5, 200, 5, 41), [("n", 0.0, 0.0)])])
-    assert sorted(_paths(net)) == [["a"], ["b"]] and len(net.joins) == 1
+    assert _paths(two) == [["a", "b"]] and two.joins == []
 
 
-def test_a_road_goes_on_only_into_an_end_at_its_own_place_but_a_way_s_own_parts_always():
-    # (#1049: one place is one place, however little an end is laid aside of it; a way's lanes may shift where it is cut)
-    def paths(key, x, y):       # (joins between paths, paths)
-        a = _at_nodes(("r~lanes0-1", "ground", 0, 0), _line(-100, 0, 0, 0), [("x", 0.0, 0.0)])
-        b = _at_nodes((key, "ground", 0, 0), _line(x, y, 100, y), [("x", 0.0, 0.0)])
-        net = network.build([a, b])
-        return len(net.joins), len(net.paths)
-    assert paths("q", 0.0, 0.0) == (0, 1)
-    assert paths("q", 0.6, 0.0) == (0, 1)       # (apart along the road)
-    assert paths("q", 0.0, 0.3) == (1, 2)
-    assert paths("q", 0.0, 2.0) == (1, 2)
-    assert paths("r~lanes1-2", 0.0, 2.0) == (0, 1)
+def test_a_road_entering_beside_one_that_goes_on_is_no_part_of_it():
+    # (#1049, Compiegne: a road into the ring with its end 2 m out from the node; the ring goes on through it)
+    net = network.build([_at_nodes("r1", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)]),
+                         _at_nodes("r2", _line(0, 0, 200, 0, 41), [("n", 0.0, 0.0)]),
+                         _at_nodes("in", _line(-200, 2, 0, 2, 41), [("n", 0.0, 0.0)])])
+    assert sorted(_paths(net)) == [["in"], ["r1", "r2"]] and len(net.joins) == 2
 
 
 def test_an_overpass_and_a_road_that_share_a_node_metres_apart_are_not_joined():
