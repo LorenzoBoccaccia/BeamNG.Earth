@@ -251,7 +251,7 @@ def stacked(network, samples):
 
 
 def yields(network, samples, grade, R):
-    """(keep, free) bool (N,) each: where a road on the ground crosses under or over a deck or a railway at two layers,
+    """(keep, free, approach) bool (N,) each: where a road on the ground crosses under or over a deck or a railway at two layers,
     the structure takes the clearance and the road keeps its ground (AGENTS.md 3: "a road that is neither an overpass
     nor a tunnel stays at ground level ... it is not dug under its ground, nor lifted off it, to make room for another
     structure"; AGENTS.md 5: the bridge lands where the map says, the road meeting it rises or falls back from it within
@@ -261,8 +261,10 @@ def yields(network, samples, grade, R):
     vertical curve, along it either side), which rises or sinks at no cost, on fill or in a cut. Perth's Ellenbrook Line
     crosses the Tonkin Hwy roundabouts on two 24 m decks, on the ground on the island between, and Tonkin Hwy passes
     over them on its own decks: the ring, cheaper to move than the railway's track or the motorway's approaches, was dug
-    2.9 m under them (its stacked samples cost nothing), its grade carrying the dip round the loop to its slip lane."""
-    keep, free = np.zeros(len(samples), bool), np.zeros(len(samples), bool)
+    2.9 m under them (its stacked samples cost nothing), its grade carrying the dip round the loop to its slip lane.
+    approach: those of free on a tunnel's path: its road outside it is a ground road (AGENTS.md 1 and 3), dug at APPROACH_M
+    whatever its class. At no cost, Rautenweg's motorway was dug 4.5 m deeper than its tunnel's entrance (#1064)."""
+    keep, free, approach = (np.zeros(len(samples), bool) for _ in range(3))
     kind = [m.kind for m in network.members]
     for pa, ia, pb, ib, lay in samples.crossings:
         if lay.upper is None:
@@ -284,9 +286,12 @@ def yields(network, samples, grade, R):
         s = samples.s[sl]
         g, r = float(grade[sl.start + il]), float(R[sl.start + il])
         reach = float(lay.need) / g + g * max(r, 0.0) if g > 0 else np.inf     # (its grade, eased in and out at its curve)
-        free[sl.start + np.flatnonzero(np.abs(s - s[il]) <= reach + STACK_M)] = True
-    return keep, free
+        at = sl.start + np.flatnonzero(np.abs(s - s[il]) <= reach + STACK_M)
+        free[at] = True
+        approach[at] = kind[ml] == "tunnel" or approach[at]
+    return keep, free, approach
 
+APPROACH_M = 7.0           # m: the width a tunnel's approach is dug at where it makes a clearance (yields), a two-lane road's at REF_KMH
 FILL_REACH_M = 40.0        # m: how far from a deck's mapped end its approach may still be on its embankment's slope (#510)
 
 
@@ -380,7 +385,7 @@ def lay(network, samples, ground, shore=None, over=None):
     urban = np.zeros(N, bool)
     grade, R, kmh, drive = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
     t = np.asarray(ground, np.float64).copy()
-    v, w, wall, glim = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
+    v, w, wall, glim, along = (np.zeros(N) for _ in range(5))
     kind = np.array([m.kind for m in network.members], dtype=object)
     half = np.array([float(m.half) for m in network.members])
     for p in cities(network):           # (a track's city: where each of its samples is)
@@ -397,6 +402,7 @@ def lay(network, samples, ground, shore=None, over=None):
         ds = np.diff(samples.s[sl])
         span = np.r_[ds, 0.0] / 2 + np.r_[0.0, ds] / 2 if len(ds) else np.ones(1)   # (m of the path each sample stands for)
         on = earth[sl]
+        along[sl] = span
         wall[sl] = span * 2.0 * half[mem] * (kmh[sl] / REF_KMH) ** 2
         w[sl] = np.where(on, wall[sl], 0.0)
         n = sl.stop - sl.start
@@ -412,10 +418,12 @@ def lay(network, samples, ground, shore=None, over=None):
     drive[slow] = np.minimum(drive[slow], corner[slow] ** 2 / (DRIVE_LIFT_G * DRIVE_G))
     landings(network, samples, grade, glim)
     # (a road on the ground crossed by a deck or a railway keeps its ground; the structure takes the clearance, #487)
-    keep, free = yields(network, samples, grade, R)
+    keep, free, approach = yields(network, samples, grade, R)
     keep &= np.isin(kind[samples.member], EARTH_KINDS)
     w[keep] = wall[keep]
     w[free & ~keep] = 0.0
+    dug = approach & ~keep & np.isin(kind[samples.member], EARTH_KINDS)
+    w[dug] = APPROACH_M * along[dug]
     # (the sea's floor: every sample by the sea of a line on the ground, stacked or not, whose terrain is no polder's)
     lo = np.full(N, -np.inf)
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)

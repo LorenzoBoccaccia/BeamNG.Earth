@@ -845,6 +845,8 @@ class MapData:
                 vers[name] = t.version()        # (raises as in _rails / _lanes: the decode's own error)
         # (the OSM road tags' build the decode joins: every roads layer, an empty file's too, gets the join's columns)
         vers["osm_tags"] = self.osm_tags_build()
+        if vers["osm_tags"] == "layercake":     # (a file rewritten in place, no build of its own to key a decode by)
+            return None, vers
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
                     roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON]
         try:
@@ -927,6 +929,9 @@ class MapData:
         key = _key(key)
         if feats is None or feats.__dict__.get("_bnge_fallback") or self._dec_stamp("roads", str(key)) is None:
             return False
+        import lanesections
+        if lanesections.PROFILE in feats.attrs:     # (split by the cells round it, which the product doesn't check)
+            return False
         n = len(feats)
         sub = feats.attrs.get("subtype") if n else None
         asked = {"rail_tags": bool(n) and sub is not None and bool((np.asarray(sub).astype(str) == "rail").any()),
@@ -938,7 +943,8 @@ class MapData:
             v = t.version()
             if v is not None and (feats.__dict__.get(mark) != v or not self._tags_read(name, key)):
                 return False
-        return feats.__dict__.get("_osm_built") == self.osm_tags_build()     # (the run's OSM road tags joined)
+        osm = self.osm_tags_build()     # (the run's OSM road tags joined, of a build: _dec_key)
+        return osm != "layercake" and feats.__dict__.get("_osm_built") == osm
 
     def _tags_read(self, name, key):
         """Is the tag data's (rail_tags / lane_tags) shard of cell key read (in its memory: a shard that could not be
@@ -974,7 +980,7 @@ class MapData:
                     return
             stamps.append((cell, stamp))
         d = self._dec_dir(key, layer)
-        if roadlayercache.has(d, dec) or roadlayercache.pending(d, dec):
+        if roadlayercache.has(d, dec, lambda c: self._dec_stamp(layer, c)) or roadlayercache.pending(d, dec):
             return              # (another process kept it while this one made it: a first visit's processes read the
             #                     same cells at once; or this one's write of it is queued)
         # (written on roadlayercache's writer thread: the tiles waiting for this decode get it before the pack and the
@@ -2191,8 +2197,8 @@ class MapData:
                         if joinwit.ON:
                             wc = joinwit.begin(key, full=True)
                         f, osm_ok, moved = self._osm_join(key, f, kind, vers.get("osm_tags", _ASK))
-                        # (tq557 D3-3: the OSM build joined, in the evidence lanesections' KEPT carries to a split
-                        # layer, which loses _osm_built; read by the decision archive's lookup only)
+                        # (tq557 D3-3: the OSM build joined, in the joins' evidence, read by the decision archive's
+                        # lookup only)
                         import railtags
                         railtags._joinev(f, "osm", ("joined", f.__dict__.get("_osm_built")))
                         if not n0 and len(f) and "lane_tags" not in vers:
