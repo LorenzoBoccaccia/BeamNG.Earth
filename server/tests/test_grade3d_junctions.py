@@ -842,3 +842,15 @@ def test_a_wide_road_that_ends_on_a_narrower_one_is_on_its_surface():
     # (Marseille, #999: an 11 m stub, 2.5 m a side, on a street of 1.5 m that goes on)
     side = _m("a", np.array([[0.0, 0.0], [30.0, 6.0], [600.0, 300.0]]))._replace(lane=4.0, half=4.0)
     assert _laid([_m("road", _line(-100, 0, 100, 0))._replace(lane=2.5, half=2.5), side]) == {"a"}
+
+
+def test_of_two_equal_roads_that_go_on_the_flatter_lies_on_the_one_that_climbs():
+    # (Prague, #999: by their ids a crossing of residential streets on a hillside was 1.2 m under its ground)
+    def hill(q):
+        return 0.08 * np.asarray(q)[:, 1]
+    for flat, steep in (("a", "z"), ("z", "a")):
+        linenet.reset()
+        net = network.build([_m(flat, _line(-200, 0, 200, 0)), _m(steep, _line(0, -200, 0, 200))])
+        sm = samples.sample(net, layers.order(net))
+        pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm)), None, None))
+        assert {c[0] for c in pr.couplings if c[4] == "on"} == {_path(net, flat)}

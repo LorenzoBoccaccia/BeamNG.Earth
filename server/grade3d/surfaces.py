@@ -31,6 +31,7 @@ import gradeshapes as _gsh
 FREE_KNOTS = 2              # breakpoints in the link after a join: its height and tangent there and its bend are its own
 FOLD_M = 0.5                # m of road from a corner to where its inside edge stops being over itself, at least: less is no step
 FOLD_STEP_M = 0.25          # m: what that is read to
+CLIMB_M = 20.0              # m of road either side of where two meet that its climb there is read over (_climbing)
 STEEPEST = 0.20             # the steepest cross slope a road can be asked for by a surface it joins (its road's grade)
 # The edge of a carriageway climbs this much more than its line at most as the road leans over (AASHTO's Green Book, table
 # 3-15, maximum relative gradients), by the speed it is driven at (km/h).
@@ -41,14 +42,15 @@ EASE_GRADE = (0.0080, 0.0070, 0.0060, 0.0050, 0.0044, 0.0035)
 def order(network, samples, chains):
     """(N,) each sample's place in the order of the ways: the faster there (posted, whatever its corners) first, then one that
     goes on before one that ends there (_ending: a wide road's stub on a narrower one took the one that goes on with it,
-    Marseille), then the wider, then by their ids."""
+    Marseille), then the wider, then the one that climbs more on its own ground there (_climbing), then by their ids."""
     if not len(samples):
         return np.zeros(0, np.int64)
     ms = network.members
     ids = np.zeros(len(ms), np.int64)
     ids[sorted(range(len(ms)), key=lambda i: (_gsh.way_of(ms[i]), str(ms[i].key), i))] = np.arange(len(ms))
     key = np.c_[-np.concatenate([np.asarray(c["kmh"], np.float64) for c in chains]),
-                _ending(network, samples), -np.concatenate([np.asarray(c["lane"], np.float64) for c in chains]), ids[samples.member]]
+                _ending(network, samples), -np.concatenate([np.asarray(c["lane"], np.float64) for c in chains]),
+                -_climbing(samples, chains), ids[samples.member]]
     return np.unique(key, axis=0, return_inverse=True)[1].ravel()
 
 
@@ -69,6 +71,26 @@ def _ending(network, samples):
                 while i in at:
                     out[off[pa] + i] = True
                     i += way
+    return out
+
+
+def _climbing(samples, chains):
+    """(N,) how steep each road's own ground is where it meets another, m up or down a metre over CLIMB_M of it either side (as far
+    as it goes); at a sample, that of the nearest meeting on its road, 0 where none is within CLIMB_M. A road climbs at its grade
+    but leans only a little (BANK_E_MAX): the flat one of two crossing on a hillside can lie on the steep one, and the steep one on
+    the flat one's surface has to leave its ground."""
+    out, off = np.zeros(len(samples)), np.asarray(samples.off, np.int64).tolist()
+    meets = {}
+    for pa, ia, pb, ib in [*samples.joins, *(c[:4] for c in samples.crossings if c[4].upper is None)]:
+        for p, i in ((pa, ia), (pb, ib)):
+            meets.setdefault(p, set()).add(i % (off[p + 1] - off[p]))
+    for p, at in meets.items():
+        s, t, at = np.asarray(chains[p]["s"], np.float64), np.asarray(chains[p]["t"], np.float64), np.array(sorted(at))
+        rise = np.r_[0.0, np.cumsum(np.abs(np.diff(t)))]
+        a, b = np.maximum(s[at] - CLIMB_M, s[0]), np.minimum(s[at] + CLIMB_M, s[-1])
+        steep = (np.interp(b, s, rise) - np.interp(a, s, rise)) / np.maximum(b - a, 1e-9)
+        near = np.abs(s[:, None] - s[at]).argmin(1)
+        out[off[p]:off[p + 1]] = np.where(np.abs(s - s[at][near]) <= CLIMB_M, steep[near], 0.0)
     return out
 
 
