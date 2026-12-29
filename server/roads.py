@@ -1437,25 +1437,47 @@ class CarParkRamp(CarPark):
     landing = False
 
 
-def car_park_road(line, limits):
-    """Is a road's line (k, 2) a car park's road: more than half its length on the CarPark limit lines of limits
-    [(xy (k, 2), m)] (the same frame), within CAR_PARK_ON_M, read every CAR_PARK_STEP_M? Pure."""
-    return _lies_on(line, [np.asarray(xy, np.float64)[:, :2] for xy, h in limits if isinstance(h, CarPark) and len(xy) >= 2])
+def boxed_lines(lines):
+    """(lines, low corners (n, 2), high corners (n, 2)) of lines [(xy (k, 2), what it is)]: the box of each, made once
+    for all that is asked of them, most of which is near none (#1083, #1091)."""
+    return (lines, np.array([xy.min(axis=0) for xy, _w in lines]).reshape(-1, 2),
+            np.array([xy.max(axis=0) for xy, _w in lines]).reshape(-1, 2))
 
 
-def car_park_ramp(line, limits):
-    """None: a road's line (k, 2) is not on a car park's entrance ramp (the CarParkRamp lines of limits [(xy (k, 2), m)],
-    the same frame, as car_park_road reads them: more than half its length on them); else its landings, ((x, y), ...)
+def lines_near(boxed, lo, hi):
+    """The lines of boxed (boxed_lines) whose box touches the box from lo to hi, in their order."""
+    lines, low, high = boxed
+    return [lines[k] for k in np.flatnonzero(((low <= hi) & (high >= lo)).all(axis=1)).tolist()]
+
+
+class CarParks:
+    """The car park lines of height limits [(xy (k, 2), m)] (their CarPark ones), with the box of each: made once for all
+    the roads asked of them (car_park_road, car_park_ramp), most of which are near none (#1083)."""
+    __slots__ = ("lines", "ramps")
+
+    def __init__(self, limits):
+        on = [(np.asarray(xy, np.float64)[:, :2], h) for xy, h in limits if isinstance(h, CarPark) and len(xy) >= 2]
+        self.lines, self.ramps = boxed_lines(on), boxed_lines([r for r in on if isinstance(r[1], CarParkRamp)])
+
+
+def car_park_road(line, parks):
+    """Is a road's line (k, 2) a car park's road: more than half its length on the lines of parks (CarParks, the same
+    frame), within CAR_PARK_ON_M, read every CAR_PARK_STEP_M? Pure."""
+    return _lies_on(line, parks.lines)
+
+
+def car_park_ramp(line, parks):
+    """None: a road's line (k, 2) is not on a car park's entrance ramp (the ramps of parks (CarParks), the same frame, as
+    car_park_road reads them: more than half its length on them); else its landings, ((x, y), ...)
     where it meets the street: the street ends of the ramp's lines (their first points) that the line passes within
     CAR_PARK_ON_M of, none (()) where its street end is on another road's line. Pure."""
-    on = [(np.asarray(xy, np.float64)[:, :2], h) for xy, h in limits if isinstance(h, CarParkRamp) and len(xy) >= 2]
-    if not on or not _lies_on(line, [xy for xy, _h in on]):
+    if not _lies_on(line, parks.ramps):
         return None
     line = np.asarray(line, np.float64)[:, :2]
     a, d = line[:-1], np.diff(line, axis=0)
     dd = np.maximum((d * d).sum(axis=1), 1e-12)
     out = []
-    for xy, h in on:
+    for xy, h in parks.ramps[0]:
         if not h.landing:
             continue
         p = xy[0]
@@ -1466,12 +1488,13 @@ def car_park_ramp(line, limits):
 
 
 def _lies_on(line, parks):
-    """Is more than half of a line (k, 2) within CAR_PARK_ON_M of the polylines parks, read every CAR_PARK_STEP_M?"""
+    """Is more than half of a line (k, 2) within CAR_PARK_ON_M of the polylines parks (boxed_lines), read every
+    CAR_PARK_STEP_M?"""
     line = np.asarray(line, np.float64)[:, :2]
-    if not parks or len(line) < 2:
+    if not parks[0] or len(line) < 2:
         return False
     lo, hi = line.min(axis=0) - CAR_PARK_ON_M, line.max(axis=0) + CAR_PARK_ON_M
-    parks = [p for p in parks if (p.min(axis=0) <= hi).all() and (p.max(axis=0) >= lo).all()]
+    parks = [xy for xy, _h in lines_near(parks, lo, hi)]
     if not parks:
         return False
     s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))])
@@ -1627,15 +1650,13 @@ def car_park_ramps(feats, entrances, areas, aisles):
         return None
 
     starts = []
+    laid, low, high = boxed_lines([(ring_of(i)[0][:, :2], i) for i in range(len(feats)) if ring_of(i) is not None]
+                                  if entrances else [])
     for lon, lat, h in entrances:       # (a) the road the entrance lies on
         best = []
-        for i in range(len(feats)):
-            m = ring_of(i)
-            if m is None:
-                continue
-            r, s, c = m
-            if not (r[:, 0].min() - 2e-4 <= lon <= r[:, 0].max() + 2e-4 and r[:, 1].min() - 2e-4 <= lat <= r[:, 1].max() + 2e-4):
-                continue
+        for n in np.flatnonzero(((low - 2e-4 <= (lon, lat)) & (high + 2e-4 >= (lon, lat))).all(axis=1)).tolist():
+            i = laid[n][1]
+            r, s, c = ring_of(i)
             p = np.stack([(r[:, 0] - lon) * c, r[:, 1] - lat], axis=1) * 110540.0
             a, dv = p[:-1], np.diff(p, axis=0)
             dd = np.maximum((dv * dv).sum(axis=1), 1e-12)
@@ -2006,15 +2027,20 @@ def tunnel_layered(feats, i):
 
 
 def tunnel_under(feats, i):
-    """Whether the map has each tunnel_parts(feats, i) under the ground, in the same ring/part order: some of it is both
-    tagged a tunnel and at a layer below 0 (a part joins ways that touch: a building's passage at no layer and the covered
-    way after it at layer -1 are neither under the ground, #973). Overture's is_tunnel is any tunnel=*, a building's passage (tunnel=building_passage) too, which is on the
+    """Where the map has each tunnel_parts(feats, i) under the ground, in the same ring/part order: [its stretches (lon/lat
+    polylines) both tagged a tunnel and at a layer below 0]. A part joins ways that touch: a building's passage at no layer
+    and the covered way after it at layer -1 are neither under the ground (#973), and a cutting at layer -1 is open to the
+    sky on either side of the 21 m its road is in a tunnel (Bologna's Viale Pertini, 684 m at layer -1, #1056). Overture's is_tunnel is any tunnel=*, a building's passage (tunnel=building_passage) too, which is on the
     ground: OSM gives it no layer (of the 205 tunnel ways of the drivability sites on 2026-12-24, 149 of 154 with tunnel=yes
     have a layer below 0, 45 of 50 passages none)."""
     fa, fb, la, lb = _tag_ranges_of(feats, i, "tunnel")
     start, end = np.maximum.outer(fa, la), np.minimum.outer(fb, lb)
-    got = [bool((np.maximum(start, s) < np.minimum(end, e)).any()) for s, e in _tunnel_spans(feats, i)]
-    return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
+    rows = []
+    for s, e in _tunnel_spans(feats, i):
+        a, b = np.maximum(start, s).ravel(), np.minimum(end, e).ravel()
+        rows.append(sorted({(float(x), float(y)) for x, y in zip(a, b) if x < y}))
+    return [sub_polylines([ring], pieces, whole=False)
+            for part in feats.parts(i) for ring in part if len(ring) >= 2 for pieces in rows]
 
 
 def ground_parts(feats, i):

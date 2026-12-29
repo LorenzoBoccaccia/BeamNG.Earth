@@ -186,19 +186,25 @@ def _unblob(table, raw):
     return out
 
 
+def _head(d, want, stamp_of):
+    """The marker's JSON of the layer kept in folder d, or None: of another key than want, or a neighbour cell's file
+    another now than the one it was made with (stamp_of: load). Raises as open does."""
+    with open(os.path.join(d, "ok"), encoding="utf-8") as fh:
+        got, head = fh.readline().rstrip("\n"), fh.read()
+    if got != want:
+        return None
+    head = json.loads(head)
+    return head if all(stamp_of(cell) == stamp for cell, stamp in head["meta"]["ctx"]) else None
+
+
 def load(d, want, stamp_of):
     """The Features kept in folder d under key want, or None. stamp_of(cell string) -> the stamp now of a neighbour
     cell's layer file (None: not there)."""
     t0 = time.perf_counter() if jobtrace.ON else None
     try:
-        with open(os.path.join(d, "ok"), encoding="utf-8") as fh:
-            got, head = fh.readline().rstrip("\n"), fh.read()
-        if got != want:
+        head = _head(d, want, stamp_of)
+        if head is None:
             return None
-        head = json.loads(head)
-        for cell, stamp in head["meta"]["ctx"]:
-            if stamp_of(cell) != stamp:
-                return None
         with open(os.path.join(d, BLOB), "rb") as fh:
             raw = _ef().zstd_unpack(fh.read(), int(head["size"]))
         if len(raw) != int(head["size"]):
@@ -215,16 +221,13 @@ def load(d, want, stamp_of):
         return None
 
 
-def has(d, want):
-    """Is a layer kept in folder d under key want (its marker's first line, and its BLOB there: an eviction cut short
-    leaves the marker without it, and a marker alone kept the layer from being written again: Codex r2 P2 on our take
-    of #1660)?"""
+def has(d, want, stamp_of):
+    """Is a layer kept in folder d that load would take (its marker, by the same check: one made with a neighbour's
+    file since changed kept the new one from being written, #1083; and its BLOB there: an eviction cut short leaves the
+    marker without it, and a marker alone kept the layer from being written again: Codex r2 P2 on our take of #1660)?"""
     try:
-        with open(os.path.join(d, "ok"), encoding="utf-8") as fh:
-            if fh.readline().rstrip("\n") != want:
-                return False
-        return os.path.isfile(os.path.join(d, BLOB))
-    except OSError:
+        return _head(d, want, stamp_of) is not None and os.path.isfile(os.path.join(d, BLOB))
+    except (OSError, ValueError, KeyError, TypeError):      # (not there, or damaged: written again)
         return False
 
 

@@ -225,7 +225,7 @@ class LayerWritesLater(unittest.TestCase):
         with patch.object(self.rc, "ASYNC", False):
             d = os.path.join(self.dir, "c.dec")
             self.assertGreater(self.rc.store_later(d, "k1", self.layer(), []), 0)
-            self.assertTrue(self.rc.has(d, "k1"))
+            self.assertTrue(self.rc.has(d, "k1", lambda c: None))
 
     def test_unkept_layers_are_not_queued(self):
         f = self.layer()
