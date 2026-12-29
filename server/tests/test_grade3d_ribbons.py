@@ -236,6 +236,18 @@ def test_a_jog_in_the_map_s_line_leans_no_road():
     _is_c1(sf, (-20, -8), (20, 10))
 
 
+def test_a_line_that_steps_aside_where_its_lanes_change():
+    """The middle of the carriageway moves 1.7 m aside in 0.1 m of road (Castlegar's 98eb5e61 at a side road's join)."""
+    xy = np.r_[np.c_[np.arange(-80.0, 0.1, 4.0), np.zeros(21)], np.c_[np.arange(0.1, 80.2, 4.0), np.full(21, -1.7)]]
+    s = np.r_[np.arange(0.0, 80.1, 4.0), 80.1 + np.arange(0.0, 80.1, 4.0)]
+    sf = Surface([Ribbon(xy, s, 0.05 * s, 0.02, np.r_[np.full(21, 2.4), np.full(21, 4.0)])])
+    assert len(sf.ribbons[0].legs) == 2
+    x = np.linspace(-70.0, 70.0, 141)
+    for y in (-1.6, 0.0, 1.6):
+        assert _step_on(sf, np.c_[x, np.full(len(x), y)]) < STEP_LIMIT
+    _is_c1(sf, (-20, -8), (20, 8))
+
+
 # ---- a deck and the ground ----
 
 def test_a_deck_and_the_ground_are_one_ribbon():

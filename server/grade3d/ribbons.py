@@ -10,7 +10,8 @@ A ribbon's height at s m along and u m to the left of its line is z(s) + lean(s)
 the natural cubic spline through heights at stations; lean and half (the carriageway's half width) C1 cubics through theirs. Its line is the
 natural cubic spline through the path's points, so that s and u are smooth in x and y. A spline as tight as the road is wide
 would fold, so the line is cut at such a corner into legs, each running straight on past its ends, and the legs meet as two
-roads do. A leg leans into its corner so that both lie on the one plane that has the road's grade along each of them.
+roads do. A leg leans into its corner so that both lie on the one plane that has the road's grade along each of them. Where the
+line steps aside (its lanes change, and with them the middle of its carriageway) it is cut into two legs side by side.
 
 Where ribbons meet, the surface is a blend with smooth weights of compact support. With b_i(x, y) = (1 - (r / R)^2)^2 the band of
 ribbon i (r: m from its line; R: BAND_M past its carriageway) and the ribbons in the order of their rank,
@@ -40,6 +41,7 @@ BAND_M = 2.0            # m past its carriageway's edge a ribbon's weight reache
 BEND = 0.85             # ... at most this share of the line's radius, so a point of the band has one foot on the line
 CORNER = 1.25           # a line of a radius under this many half widths is cut there into two legs
 TURN = np.pi / 2        # the most a stretch of a leg turns: its two ends are never beside each other
+ASIDE = 1.5             # a line whose points are this many times as far apart as their stations steps aside there
 LEVEL_M = 1.0           # m between two ribbons over one point from which they are two surfaces
 SPREAD_M = 0.5          # m: a line's spline is this near its chords at most (the search for a point's stretches)
 NEWTON = 3              # steps from the nearest chord to the foot on the spline (each squares what is left of centimetres)
@@ -84,7 +86,9 @@ class Ribbon:
     def _legs(self):
         """[(first, last sample, the line's spline)]: the line cut at its corners. A cut takes the tightest place of each bend too
         tight, and the legs are read again: a spline runs on past a corner in ripples of its own."""
-        half, todo, out = self.half(self.s), [(0, len(self.s) - 1)], []
+        aside = np.flatnonzero(np.hypot(*np.diff(self.xy, axis=0).T) > ASIDE * np.diff(self.s) + 0.01)
+        half, out = self.half(self.s), []
+        todo = [(a, b) for a, b in zip(np.r_[0, aside + 1].tolist(), np.r_[aside, len(self.s) - 1].tolist()) if b > a]
         while todo:
             a, b = todo.pop()
             line = CubicSpline(self.s[a:b + 1], self.xy[a:b + 1], bc_type="natural")
@@ -112,14 +116,16 @@ class Ribbon:
         """[(breakpoints (m + 1,), coefficients (4, m, 6) of X .. BAND, core (2,), whether each of its ends is a corner)] of the legs,
         each going straight on past its ends as far as its band reaches."""
         out = []
+        corners = {a for a, _b, _l in self.legs} & {b for _a, b, _l in self.legs}
         for a, b, line in self.legs:
             s = self.s[a:b + 1]
             s0, s1 = s[0], s[-1]
             half = self.half(s)
+            wide = _smooth(s, half)             # (the leg's own: past a step aside the carriageway may be another width)
             band = _smooth(s, np.minimum(half + BAND_M, BEND / np.maximum(_bend(line, s), 1e-9)))
             ease = []                           # (the corners' leans: (where, what is added there, over how far))
             for k, at in ((a, s0), (b, s1)):
-                if 0 < k < len(self.s) - 1:
+                if k in corners:
                     t = line(at, 1)
                     want = float(self._corner(k) @ np.array([-t[1], t[0]])) / max(float(np.hypot(*t)), 1e-9)
                     add = float(np.clip(want, -_surfaces.STEEPEST, _surfaces.STEEPEST)) - float(self.lean(at))
@@ -134,7 +140,7 @@ class Ribbon:
             left = brk[:-1]
             C = np.empty((4, len(left), 6))
             C[:, :, X:Z] = _cubic(line, left)
-            for ch, f in ((Z, self.z), (LEAN, self.lean), (HALF, self.half), (BAND, band)):
+            for ch, f in ((Z, self.z), (LEAN, self.lean), (HALF, wide), (BAND, band)):
                 C[:, :, ch] = _cubic(f, left)
             for at, add, far in ease:           # (add (1 - 3 v^2 + 2 v^3), v = |s - at| / far)
                 on = np.abs((left + brk[1:]) / 2.0 - at) < far
