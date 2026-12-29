@@ -1,0 +1,276 @@
+"""grade3d/ribbons.py: one smooth surface for roads and where they meet (#1100)."""
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from grade3d import curves  # noqa: E402
+from grade3d.ribbons import BAND_M, Ribbon, Surface  # noqa: E402
+
+TRACK_IN_M = 0.8        # (tests/drivability.py's: the outer wheel tracks, from the carriageway's edge)
+STEP_LIMIT = 0.01       # m: |z(s - 1) - 2 z(s) + z(s + 1)| at 1 m along a wheel track
+
+
+def _line(*pts, step=4.0):
+    """(xy, s) of a polyline sampled at most step apart, its own points among them."""
+    pts = np.asarray(pts, np.float64)
+    out = [pts[:1]]
+    for a, b in zip(pts[:-1], pts[1:]):
+        n = max(int(np.ceil(np.hypot(*(b - a)) / step)), 1)
+        out.append(a + (b - a) * (np.arange(1, n + 1) / n)[:, None])
+    xy = np.concatenate(out)
+    return xy, np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+
+
+def _ray(angle, a, b, at=(0.0, 0.0)):
+    """The two points a and b m from at along angle (degrees)."""
+    d = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle))])
+    return np.asarray(at) + a * d, np.asarray(at) + b * d
+
+
+def _solved(line, z):
+    """line's height as the solve gives it: a cubic B-spline with a breakpoint at each sample, through the heights z at them."""
+    xy, s = line
+    c = curves.Curve(s)
+    return c, curves.fit(c, np.linspace(0.0, s[-1], 4 * len(s)), np.interp(np.linspace(0.0, s[-1], 4 * len(s)), s, z)
+                         if not callable(z) else z(np.linspace(0.0, s[-1], 4 * len(s))))
+
+
+def _seated(line, on, grade, lean, half):
+    """The ribbon of line as the solve lays a road that joins the ribbon on: on that road's surface as far as its band reaches,
+    then to its own grade (one before the join, one after) on a vertical curve of 500 m and to its own lean at 0.4 % a metre."""
+    xy, s = line
+    base = Surface([on])
+    fine = np.linspace(0.0, s[-1], 8 * len(s))
+    p = np.c_[np.interp(fine, s, xy[:, 0]), np.interp(fine, s, xy[:, 1])]
+    d = np.gradient(p, fine, axis=0)
+    d /= np.hypot(*d.T)[:, None]
+    got = base.at(p)
+    z, b = got.z.copy(), (got.grad * np.c_[-d[:, 1], d[:, 0]]).sum(1)
+    inside = np.flatnonzero(np.isfinite(z))
+    for i, way, g in ((inside[0], -1, grade[0]), (inside[-1], 1, grade[1])):
+        g0, k = float(got.grad[i] @ d[i]), (np.arange(i - 1, -1, -1) if way < 0 else np.arange(i + 1, len(fine)))
+        x = np.abs(fine[k] - fine[i])
+        turn = min(abs(g - g0) * 500.0, 1e9)            # (m of the vertical curve)
+        c = np.sign(g - g0) / 500.0
+        z[k] = z[i] + way * (g0 * x + way * np.where(x < turn, c * x * x / 2.0, c * turn * (x - turn / 2.0)))
+        b[k] = b[i] + np.clip(lean - b[i], -0.004 * x, 0.004 * x)
+    c = curves.Curve(s)
+    return Ribbon(xy, s, (c, curves.fit(c, fine, z)), np.interp(s, fine, b), half)
+
+
+def _steps(surface, i):
+    """The largest step (m) on each of ribbon i's three wheel tracks, every metre from end to end, as that road has the surface."""
+    rib = surface.ribbons[i]
+    s = np.arange(0.0, rib.length + 1e-9, 1.0)
+    side = rib.half(s) - TRACK_IN_M
+    out = []
+    for u in (-side, 0.0 * s, side):
+        xy = surface.on(i, s, u)
+        z = surface.at(xy, i).z
+        assert np.isfinite(z).all()
+        out.append(float(np.abs(z[:-2] - 2.0 * z[1:-1] + z[2:]).max()))
+    return out
+
+
+def _step_on(surface, path):
+    """The largest step (m) of the surface each metre along the polyline path."""
+    path = np.asarray(path, np.float64)
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))]
+    at = np.arange(0.0, s[-1], 1.0)
+    z = surface.at(np.c_[np.interp(at, s, path[:, 0]), np.interp(at, s, path[:, 1])]).z
+    assert np.isfinite(z).all()
+    return float(np.abs(z[:-2] - 2.0 * z[1:-1] + z[2:]).max())
+
+
+def _drives(surface, limit=STEP_LIMIT):
+    for i in range(len(surface.ribbons)):
+        got = _steps(surface, i)
+        assert max(got) < limit, (i, got)
+
+
+def _is_c1(surface, lo, hi, n=20000, seed=3):
+    """The height's slope is the gradient given, and the gradient has no jump: over 1 mm it changes by a bend's worth at the most, everywhere."""
+    rng = np.random.default_rng(seed)
+    p = rng.uniform(lo, hi, (n, 2))
+    way = rng.normal(size=(n, 2))
+    way /= np.hypot(*way.T)[:, None]
+    a = surface.at(p)
+    on = (a.out < BAND_M / 2.0)
+    assert on.sum() > 300
+    p, way, own = p[on], way[on], a.own[on]
+    h = 1e-3
+    a, b = surface.at(p - h / 2 * way, own), surface.at(p + h / 2 * way, own)
+    mid = surface.at(p, own)
+    assert np.abs((b.z - a.z) / h - (mid.grad * way).sum(1)).max() < 2e-3
+    jump = np.hypot(*(b.grad - a.grad).T)
+    assert jump.max() < 2e-3, (jump.max(), p[jump.argmax()])        # (a bend of 2 m^-1; a crease of 1 % would be 1e-2)
+
+
+# ---- one road ----
+
+def test_a_ribbon_is_the_solve_s_curve_and_its_cross_slope():
+    line = _line((0, 0), (200, 0))
+    h = _solved(line, lambda s: 5.0 + 0.04 * s + 0.6 * np.sin(s / 25.0))
+    lean = 0.03 * np.sin(line[1] / 40.0)
+    sf = Surface([Ribbon(*line, h, lean, 4.0)])
+    s, u = np.random.default_rng(1).uniform(1, 199, 500), np.random.default_rng(2).uniform(-4, 4, 500)
+    got = sf.at(sf.on(0, s, u))
+    want = curves.basis(h[0], s) @ h[1]
+    assert np.allclose(got.z, want + sf.ribbons[0].lean(s) * u, atol=1e-9)
+    assert np.allclose(got.grad[:, 0], curves.basis(h[0], s, 1) @ h[1] + sf.ribbons[0].lean(s, 1) * u, atol=1e-6)
+    assert np.allclose(got.out, np.abs(u) - 4.0, atol=1e-9)
+
+
+def test_an_edge_is_the_surface_at_the_half_width():
+    line = _line((0, 0), (100, 0))
+    sf = Surface([Ribbon(*line, 0.05 * line[1], 0.02, np.linspace(3.0, 5.0, len(line[1])))])
+    left, s = sf.edge(0, 1)
+    assert np.allclose(left[:, 1], sf.ribbons[0].half(s)) and np.allclose(left[:, 2], 0.05 * s + 0.02 * left[:, 1])
+    right, s = sf.edge(0, -1)
+    assert np.allclose(right[:, 2], 0.05 * s + 0.02 * right[:, 1])
+
+
+def test_a_bend_is_smooth_to_its_edges_and_its_line_is_kept():
+    t = np.radians(np.arange(0.0, 271.0, 6.0))
+    xy = 30.0 * np.c_[np.cos(t), np.sin(t)]
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+    sf = Surface([Ribbon(xy, s, 0.06 * s, 0.04, 4.0)])
+    assert len(sf.ribbons[0].legs) == 1 and len(sf.piece) == 3
+    assert np.allclose(sf.at(xy).z, 0.06 * s, atol=1e-9)
+    at, u = np.random.default_rng(4).uniform(0, s[-1], 3000), np.random.default_rng(5).uniform(-5.5, 5.5, 3000)
+    assert np.allclose(sf.at(sf.on(0, at, u)).z, 0.06 * at + 0.04 * u, rtol=0, atol=1e-6)       # (each point's own foot is found)
+    _is_c1(sf, -40, 40)
+    _drives(sf)
+
+
+# ---- roads that meet ----
+
+def _merge(angle=8.0, half=(5.5, 3.0), mainlean=-0.02):
+    main = _line((-150, 0), (150, 0))
+    a = Ribbon(*main, _solved(main, lambda s: 0.03 * s), mainlean, half[0])
+    ramp = _line(*_ray(-180.0 + angle, 150, 0))
+    return a, _seated(ramp, a, (-0.05, 0.03), 0.03, half[1])
+
+
+def test_a_ramp_merges_at_an_acute_angle():
+    sf = Surface(_merge())
+    _drives(sf)
+    _is_c1(sf, (-90, -20), (20, 10))
+
+
+@pytest.mark.parametrize("angle", [90.0, 60.0, 35.0])
+def test_a_side_road_ends_at_a_skew(angle):
+    main = _line((-100, 0), (100, 0))
+    a = Ribbon(*main, _solved(main, lambda s: 0.05 * s), 0.025, 4.0)
+    side = _seated(_line(*_ray(angle, 0, 90)), a, (0.0, -0.06), 0.0, 3.0)
+    sf = Surface([a, side])
+    _drives(sf)
+    _is_c1(sf, (-25, -10), (25, 25))
+
+
+def test_a_fork_of_three_ends():
+    """No road goes through: three that end at one point, on the plane of the first."""
+    a = _line(*_ray(180.0, 100, 0))
+    first = Ribbon(*a, _solved(a, lambda s: 0.04 * s), 0.0, 4.0)
+    b, c = (_seated(_line(*_ray(t, 0, 100)), first, (0.0, g), 0.0, 3.5) for t, g in ((25.0, 0.07), (-40.0, -0.03)))
+    sf = Surface([first, b, c])
+    _drives(sf)
+    _is_c1(sf, (-20, -20), (25, 20))
+
+
+@pytest.mark.parametrize("angle", [90.0, 55.0, 30.0])
+def test_two_roads_cross_at_a_skew_with_other_grades_and_cross_slopes(angle):
+    main = _line((-120, 0), (120, 0))
+    a = Ribbon(*main, _solved(main, lambda s: 0.04 * s), -0.02, 5.0)
+    d = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle))]) * 110.0
+    b = _seated(_line(-d, d), a, (-0.05, 0.07), 0.025, 4.0)
+    sf = Surface([a, b])
+    _drives(sf)
+    _is_c1(sf, -25, 25)
+    on = np.linspace(20.0, 220.0, 400)                      # (the first in rank keeps its own line through the crossing)
+    assert np.allclose(sf.at(sf.on(0, on), 0).z, 0.04 * on, atol=1e-6)
+
+
+def test_roads_the_solve_left_apart_are_still_one_smooth_surface():
+    """A road 5 cm off the one it crosses, at another lean: no crease, and a step within what the blend adds (8 |d| / R^2)."""
+    main, side = _line((-100, 0), (100, 0)), _line((0, -100), (0, 100))
+    sf = Surface([Ribbon(*main, np.zeros(len(main[1])), 0.0, 4.0), Ribbon(*side, np.full(len(side[1]), 0.05), 0.0, 4.0)])
+    _is_c1(sf, -20, 20)
+    _drives(sf, 8.0 * 0.05 / (4.0 + BAND_M) ** 2 + 1e-6)
+
+
+def test_the_surface_is_the_road_s_own_where_no_other_reaches():
+    a, b = _merge()
+    both, alone = Surface([a, b]), Surface([b])
+    p = both.on(1, np.linspace(0.0, 60.0, 200), 2.0)
+    assert np.allclose(both.at(p, 1).z, alone.at(p).z, rtol=0, atol=1e-12)
+
+
+# ---- a corner ----
+
+@pytest.mark.parametrize("turn", [60.0, 90.0, 120.0])
+def test_a_corner_tighter_than_its_lanes(turn):
+    line = _line((-80, 0), (0, 0), 80.0 * np.array([np.cos(np.radians(turn)), np.sin(np.radians(turn))]))
+    sf = Surface([Ribbon(*line, _solved(line, lambda s: 0.06 * s), 0.0, 3.5)])
+    assert len(sf.ribbons[0].legs) == 2
+    a, b = np.array([1.0, 0.0]), np.array([np.cos(np.radians(turn)), np.sin(np.radians(turn))])
+    for u in (-2.7, 0.0, 2.7):                              # (each wheel's own way round: beside the one leg, then beside the other)
+        n1, n2 = u * np.array([-a[1], a[0]]), u * np.array([-b[1], b[0]])
+        turn_at = (n1 + n2) / (1.0 + float(a @ b))
+        assert _step_on(sf, [n1 - 70.0 * a, turn_at, n2 + 70.0 * b]) < STEP_LIMIT, u
+    _is_c1(sf, (-20, -8), (20, 20))
+    assert np.allclose(sf.at(line[0]).z, 0.06 * line[1], atol=0.03)
+
+
+def test_a_jog_in_the_map_s_line_leans_no_road():
+    """3 m aside in 3 m (a digitising slip): the road goes on level across."""
+    line = _line((-80, 0), (0, 0), (1.5, 1.0), (80, 1.0))
+    sf = Surface([Ribbon(*line, _solved(line, lambda s: 0.06 * s), 0.0, 3.5)])
+    x = np.linspace(-70.0, 70.0, 400)
+    t = np.clip((x + 8.0) / 17.5, 0.0, 1.0)
+    for u in (-2.7, 0.0, 2.7):                              # (a car goes from the one line to the other in 17 m)
+        assert _step_on(sf, np.c_[x, t * t * (3.0 - 2.0 * t) + u]) < STEP_LIMIT, u
+    _is_c1(sf, (-20, -8), (20, 10))
+
+
+# ---- a deck and the ground ----
+
+def test_a_deck_and_the_ground_are_one_ribbon():
+    """A bridge's ends are places on its path's curve like any other: the deck's piece and the road's are one surface there."""
+    line = _line((0, 0), (300, 0))
+    rise = lambda s: 6.0 / (1.0 + np.exp(-(s - 90.0) / 14.0)) - 6.0 / (1.0 + np.exp(-(s - 210.0) / 14.0))
+    sf = Surface([Ribbon(*line, _solved(line, rise), 0.0, 4.0)])
+    _drives(sf, 0.012)
+    for end in (100.0, 200.0):
+        a, b = (sf.at(sf.on(0, [end + e] * 3, [-4.0, 0.0, 4.0])) for e in (-1e-6, 1e-6))
+        assert np.abs(a.z - b.z).max() < 1e-6 and np.abs(a.grad - b.grad).max() < 1e-6
+
+
+def test_a_deck_that_is_a_ribbon_of_its_own_goes_on_into_the_ground():
+    whole = _line((0, 0), (200, 0))
+    h = _solved(whole, lambda s: 0.05 * s - 0.05 / 200.0 * s * s)
+    at = lambda s: curves.basis(h[0], s) @ h[1]
+    k = 25
+    parts = [(whole[0][a:b], whole[1][a:b] - whole[1][a], at(whole[1][a:b])) for a, b in ((0, k + 1), (k, None))]
+    sf = Surface([Ribbon(xy, s, z, 0.02, w) for (xy, s, z), w in zip(parts, (4.0, 3.5))])
+    _drives(sf)
+    _is_c1(sf, (60, -5), (140, 5))
+    s = np.arange(1.0, 200.0)                               # (one track over the joint)
+    z = sf.at(np.c_[s, np.full(len(s), 2.0)]).z
+    assert np.abs(z[:-2] - 2.0 * z[1:-1] + z[2:]).max() < STEP_LIMIT
+
+
+def test_two_levels_are_two_surfaces():
+    main, over = _line((-60, 0), (60, 0)), _line((0, -60), (0, 60))
+    sf = Surface([Ribbon(*main, np.zeros(len(main[1])), 0.0, 4.0), Ribbon(*over, np.full(len(over[1]), 6.0), 0.0, 4.0)])
+    p = np.random.default_rng(0).uniform(-3, 3, (200, 2))
+    assert np.allclose(sf.at(p, 0).z, 0.0) and np.allclose(sf.at(p, 1).z, 6.0)
+
+
+def test_a_point_on_no_road_has_no_height():
+    line = _line((0, 0), (50, 0))
+    got = Surface([Ribbon(*line, line[1] * 0.0, 0.0, 3.0)]).at([(25.0, 3.0 + BAND_M + 0.1), (-9.0, 0.0), (25.0, 4.0)])
+    assert np.isnan(got.z[:2]).all() and (got.own[:2] == -1).all() and abs(got.out[2] - 1.0) < 1e-9
