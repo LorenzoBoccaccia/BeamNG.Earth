@@ -30,7 +30,8 @@ the terrain, w_k the metres of path, times the carriageway's width, times (speed
 carries (laws' weight per sample, spread by the basis: a deck and a tunnel cost nothing). A tunnel's entrance (invariant
 1) holds unless a law cannot reach it, or the tunnel has no room there under the ground over it or under a line on the
 ground (_lifts: that line stays near its ground), and then yields as little as they need: an order of solves, not a weight. A
-block with entrances is solved first for the least sum of |z - the approach road's line| at them under every row; then
+block with entrances is solved first for the least sum of |z - the approach road's line| at them under every row, with
+DIG_FIRST a metre each metre of road on the ground is off its ground, so an entrance yields before a road is dug for it (#1064); then
 for the least cost with that sum held (to PORTAL_HOLD_M), from the first's basis (LP.first; the coordinator's ruling on
 #728: invariant 1 is lexicographic). As a weight (1000 times the approach's earthwork per m) it stood 10x over the
 earthwork's largest: lower, Popoli's portals moved 4.7 m; at it, HiGHS took 629 s to find no answer at Vienna's A23,
@@ -54,6 +55,8 @@ import time
 
 import numpy as np
 import scipy.sparse as sp
+from scipy.sparse import csgraph
+from scipy.sparse.linalg import spsolve
 
 from . import curves as _curves
 
@@ -68,9 +71,14 @@ CURVE_SHARE = 0.1           # of LAW_W: a vertical curve's first LAW_KNEE_G past
                             # that, a law's price). At 0.1 Prague moves 11 % less earth, 7 roads past their curve; at
                             # 0.03 and 0.01 5 and 4 % less again, 26 and 47 roads past it (#791)
 LAW_FIRST_M = 100.0         # m of a tunnel entrance's offset a g m of excess costs in the entrances' solve (LP.first)
-LIFT_FIRST = 10.0           # ... and a m a line on the ground stands over its ground above a tunnel, or a tunnel over its most
-                            # under the ground (_lifts): dearer than the tunnel's
-                            # two entrances going down for it, cheaper than their approaches past a law
+LIFT_FIRST = 30.0           # ... and a m a line on the ground stands over its ground above a tunnel, or a tunnel over its most
+                            # under the ground (_lifts): dearer than the tunnel's two entrances going down for it with their
+                            # approaches (DIG_FIRST), cheaper than those past a law. At 10 a motorway's tunnel in a hill
+                            # lifted the street over it 3.9 m
+DIG_FIRST = 0.05            # ... and a m a metre of road on the ground stands off its ground, whatever its class (AGENTS.md 3): an
+                            # entrance gives way a metre rather than have 20 m of road dug or lifted a metre more, what a metre
+                            # of depth adds to an approach at 5 %
+JOINT_M = 1.0e-3            # m between two samples at one joint, along the roads (_bridged)
 LIFT_HOLD_M = 0.01          # m: their least total lift (the first solve's) is held to within this after it
 DRIVE_FIRST = 10.0          # ... and a g m of a major road's drive law's, this many times that (LAW_RISE times more past LAW_KNEE_G):
                             # there a road gives up to 10 g m of grade or curve to save 1 g m of drive, no more. At 100
@@ -531,25 +539,72 @@ def _tubes(c):
     return [(a, b, max(t[max(a - 1, 0)], t[min(b, len(t) - 1)])) for a, b in zip(edge[::2].tolist(), edge[1::2].tolist())]
 
 
+def _bridged(chains, couplings, ab, off, tau, at):
+    """(N,) the ground of every line on the ground, tau, but where a tunnel is under it (flat samples at): there, and along
+    the roads joined to it as far past them as the ground over a tunnel is read (ground.BESIDE_M), the straight line
+    between the ground at either side. The roads and tracks are followed through their joints: a roundabout or a slip road
+    over a cutting is several short pieces, of which one may end in it. Pieces that nowhere come out of it keep tau."""
+    from . import ground as _ground
+    N = len(tau)
+    on = np.concatenate([np.asarray(c["ground"], bool) for c in chains])
+    i = np.concatenate([np.arange(a, b - 1) for a, b in zip(off[:-1], off[1:])]).astype(np.int64)
+    ds = np.concatenate([np.diff(np.asarray(c["s"], np.float64)) for c in chains])
+    joint = np.array([ab[k] for k, c in enumerate(couplings) if c[4] == "eq"], np.int64).reshape(-1, 2)
+    a, b = np.r_[i, joint[:, 0]], np.r_[i + 1, joint[:, 1]]
+    d = np.maximum(np.r_[ds, np.zeros(len(joint))], JOINT_M)
+    keep = on[a] & on[b] & (a != b)
+    a, b, d = a[keep], b[keep], d[keep]
+    ends, first = np.unique(np.sort(np.c_[a, b], axis=1), axis=0, return_index=True)
+    (a, b), d = ends.T, d[first]
+    graph = sp.csr_matrix((d, (a, b)), (N, N))
+    near = csgraph.dijkstra(graph, directed=False, indices=np.unique(at), min_only=True, limit=_ground.BESIDE_M[-1])
+    hole = np.isfinite(near)
+    flow = sp.csr_matrix((1.0 / d, (a, b)), (N, N))
+    flow = flow + flow.T
+    _n, comp = csgraph.connected_components(flow[hole][:, hole], directed=False)
+    rim = np.asarray(flow[hole][:, ~hole].sum(axis=1)).ravel() > 0
+    tau, inside = np.asarray(tau, np.float64), np.flatnonzero(hole)
+    out = tau.copy()
+    # (each net of roads by itself: solved with others beside it, its last bits were those of the company it had, and which
+    # junctions are posed together is where the player came from, #916)
+    for n in np.unique(comp[rim]):
+        k = inside[comp == n]
+        rest = np.setdiff1d(np.arange(N), k)
+        rows = sp.diags(np.asarray(flow[k].sum(axis=1)).ravel()) - flow[k][:, k]
+        out[k] = spsolve(rows.tocsc(), flow[k][:, rest] @ tau[rest])
+    return out
+
+
 def _lifts(chains, couplings, ab, at_tau, off):
-    """[(flat samples (k,), the most height of each (k,))], one group a price in the first solve, where a tunnel has no room at
-    its entrances' height:
-    - under a line on the ground: that line's samples over it (the clearance's), at most their ground (at_tau (N,)), or as
-      high as the tunnel at its own most needs them (the heightmap may read the tunnel's cutting under the line too);
+    """[(flat samples (k,), the most height of each (k,))] of the tunnels, one group a price in the first solve,
+    where a tunnel has no room at its entrances' height:
+    - under a line on the ground: the tunnel's samples under it (the clearance's), at most that clearance under the line's own
+      ground (at_tau (N,); across a cutting the heightmap reads under the line too, _bridged, no higher than the tunnel at its own
+      most needs). A crossing at the tunnel's mouth asks for the clearance over the open approach too: that is the tunnel's
+      way under the line as well, or the line went up for nothing over it (Vienna's Breitenleer, 2.5 m);
     - under the ground over it (the chain's "most", laws.under_ground): the tunnel's own stretch, at most that.
-    So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left."""
+    So the tunnel goes down for both, as far as its approaches' laws let it, and the line above takes what is left. A line that
+    stands over its ground for another reason, the tunnel far under it, pays nothing here (Vienna's Kennedybruecke, whose streets
+    also cross the railway's cutting beside the tunnel)."""
     tubes = [_tubes(c) for c in chains]
-    over = {}
+    asks, under = {}, {}
     for k, c in enumerate(couplings):
-        j = c[3] % len(chains[c[2]]["t"])
-        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])] and chains[c[2]]["tube"][j]:
-            top = next(h for a, b, h in tubes[c[2]] if a <= j < b)
+        if c[4] == "ge" and chains[c[0]]["ground"][c[1] % len(chains[c[0]]["t"])]:
+            asks.setdefault((c[0], c[2]), []).append(k)
+    asks = {(p, q): ks for (p, q), ks in asks.items()
+            if any(chains[q]["tube"][couplings[k][3] % len(chains[q]["t"])] for k in ks)}
+    own = _bridged(chains, couplings, ab, off, at_tau, ab[[k for ks in asks.values() for k in ks], 0]) if asks else at_tau
+    for ks in asks.values():
+        for k in ks:
+            c = couplings[k]
+            j, need = c[3] % len(chains[c[2]]["t"]), float(c[5])
+            top = next((h for a, b, h in tubes[c[2]] if a <= j < b), float(chains[c[2]]["t"][j]))   # (the approach's, its own ground)
             most, u = float(chains[c[2]]["most"][j]), int(ab[k, 0])
-            z = max(at_tau[u] + _curves.FIT_TOL_M, most + float(c[5]) if np.isfinite(most) else -np.inf)
-            if z - float(c[5]) < top:
-                lines = over.setdefault((c[0], c[2]), {})
-                lines[u] = max(z, lines.get(u, -np.inf))
-    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(over.items())]
+            room = max(at_tau[u], min(own[u], most + need)) - need
+            if room < top:
+                rows, low = under.setdefault((c[0], c[2]), {}), int(ab[k, 1])
+                rows[low] = min(room, rows.get(low, np.inf))
+    out = [(np.array(sorted(v), np.int64), np.array([v[u] for u in sorted(v)])) for _k, v in sorted(under.items())]
     for p, c in enumerate(chains):
         most = np.asarray(c["most"], np.float64)
         for a, b, top in tubes[p]:
@@ -559,9 +614,10 @@ def _lifts(chains, couplings, ab, at_tau, off):
     return out
 
 
-def _portals(chains, wm):
+def _portals(chains):
     """[(chain p, station, the approach road's line there)]: each end of a tunnel (chain "tube") whose other side is a road
-    on the ground whose earthwork costs something: the station of the member boundary between the two samples, the
+    on the ground, whether its earthwork costs anything or not (within a crossing's reach it costs nothing, laws.yields: left
+    out, Vienna's Rautenweg's entrances stood 3 m under their approaches' line, #1064): the station of the member boundary between the two samples, the
     approach's terrain at its sample; and each end of a tunnel joined to nothing (chain "mouths"), at the ground there."""
     out = []
     for p, c in enumerate(chains):
@@ -570,9 +626,6 @@ def _portals(chains, wm):
         for i in np.flatnonzero(tube[:-1] != tube[1:]).tolist():
             a, b = (i, i + 1) if not tube[i] else (i + 1, i)           # (the approach's sample, the tube's)
             if not on[a]:
-                continue
-            near = wm[p][max(0, a - 5):a + 6]
-            if not (near > 0).any():
                 continue
             st = np.asarray(c["starts"], np.float64)
             at = st[(st > min(s[a], s[b]) - 1e-9) & (st <= max(s[a], s[b]) + 1e-9)]
@@ -956,8 +1009,7 @@ def program(problem):
         if bp_at else sp.csr_matrix((0, N))
     K = Dd.shape[0]
     span = np.concatenate([(np.r_[u[1:], u[-1]] - np.r_[u[0], u[:-1]]) / 2.0 for _p, u in bp_at]) if bp_at else np.zeros(0)
-    wm = [per_m[off[p]:off[p + 1]] for p in range(len(chains))]
-    portals = _portals(chains, wm)
+    portals = _portals(chains)
     kp = len(portals)
     Zp = sp.vstack([_shift(_curves.basis(chains[p]["curve"], [s], 0), int(coff[p]), N) for p, s, _h in portals],
                    format="csr") if kp else sp.csr_matrix((0, N))
@@ -1084,7 +1136,12 @@ def program(problem):
         dw = np.where(drive, laws["m"], 0.0)
         excess = np.tile(np.r_[dw, LAW_RISE * dw], 2)
         zero = np.zeros(N + 2 * m + 2 * K)
-        lp.first = np.r_[zero, np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
+        dig = np.zeros(m)
+        if kp:
+            # (of the pieces with an entrance alone: the others' first solve is what it is without one beside them)
+            on = np.concatenate([np.asarray(c["ground"], bool) for c in chains]) & np.isin(of, piece[[p for p, _s, _h in portals]])
+            dig = DIG_FIRST * np.asarray(Z.T @ (sl * on)).ravel()[mw]
+        lp.first = np.r_[np.zeros(N), dig, dig, np.zeros(2 * K), np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
                          TIE_FIRST * np.tile(ties["m"], 2), np.zeros(2 * ka)]
         lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq + 2 * ka)], DRIVE_HOLD_GM)] if drive.any() else []

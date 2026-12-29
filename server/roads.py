@@ -2027,15 +2027,20 @@ def tunnel_layered(feats, i):
 
 
 def tunnel_under(feats, i):
-    """Whether the map has each tunnel_parts(feats, i) under the ground, in the same ring/part order: some of it is both
-    tagged a tunnel and at a layer below 0 (a part joins ways that touch: a building's passage at no layer and the covered
-    way after it at layer -1 are neither under the ground, #973). Overture's is_tunnel is any tunnel=*, a building's passage (tunnel=building_passage) too, which is on the
+    """Where the map has each tunnel_parts(feats, i) under the ground, in the same ring/part order: [its stretches (lon/lat
+    polylines) both tagged a tunnel and at a layer below 0]. A part joins ways that touch: a building's passage at no layer
+    and the covered way after it at layer -1 are neither under the ground (#973), and a cutting at layer -1 is open to the
+    sky on either side of the 21 m its road is in a tunnel (Bologna's Viale Pertini, 684 m at layer -1, #1056). Overture's is_tunnel is any tunnel=*, a building's passage (tunnel=building_passage) too, which is on the
     ground: OSM gives it no layer (of the 205 tunnel ways of the drivability sites on 2026-12-24, 149 of 154 with tunnel=yes
     have a layer below 0, 45 of 50 passages none)."""
     fa, fb, la, lb = _tag_ranges_of(feats, i, "tunnel")
     start, end = np.maximum.outer(fa, la), np.minimum.outer(fb, lb)
-    got = [bool((np.maximum(start, s) < np.minimum(end, e)).any()) for s, e in _tunnel_spans(feats, i)]
-    return got * sum(1 for part in feats.parts(i) for ring in part if len(ring) >= 2)
+    rows = []
+    for s, e in _tunnel_spans(feats, i):
+        a, b = np.maximum(start, s).ravel(), np.minimum(end, e).ravel()
+        rows.append(sorted({(float(x), float(y)) for x, y in zip(a, b) if x < y}))
+    return [sub_polylines([ring], pieces, whole=False)
+            for part in feats.parts(i) for ring in part if len(ring) >= 2 for pieces in rows]
 
 
 def ground_parts(feats, i):
