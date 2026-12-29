@@ -437,25 +437,23 @@ def _beside(net, e, f):
 
 def through(net, ends, beside=()):
     """(a, b): of the ends meeting at a fork or merge (three or more, of one family), the two of different members that
-    go on most nearly straight (their directions into their members within 30 degrees of opposite), the pair whose lesser
-    road is the fastest class first (a slip road under its class: a motorway goes on into the motorway, not into its ramp);
-    None when no two do. beside: the pairs {(end, end)} side by side (_beside), after those at one place: the one laid aside lies
-    on the road that goes on there and has its height from that surface (surfaces, solve._joined), however far out it is. With
-    the ring at Compiegne gone on into the road entering it 2 m aside, the ring stood 0.19 m under itself there; and with no road
-    going on into an end aside, the A2 at Goeschenen ended where its lanes shift 2 m (#1049). The motorway through a diverge is
-    one path, its ramp leaving it: two paths ending there joined it at a height only, and its decks kinked there (S1 at Breitenleer
+    go on most nearly straight (their directions into their members within 30 degrees of opposite), the fastest class's
+    first; None when no two do. beside: the pairs {(end, end)} side by side (_beside). Such a pair goes on, a carriageway whose
+    lanes shift there (the A2 at Goeschenen, 2 m), unless one of the two goes on at its own place, however it bends: the other
+    then lies on that road and has its height from its surface (surfaces, solve._joined), however far out it is. Gone on into the
+    road entering it 2 m aside, Compiegne's ring stood 0.19 m under itself there (#1049). The motorway through a diverge is one path,
+    its ramp leaving it: two paths ending there joined it at a height only, and its decks kinked there (S1 at Breitenleer
     and Rautenweg: crests of 20-40x the drivable lift on the solve's own line)."""
     rank = {c: k for k, c in enumerate(("motorway", "trunk", "primary", "secondary", "tertiary"))}
     best = None
     dirs = {e: _out(net, e) for e in ends}
-
-    def speed(m):
-        c = str(m.cls or "")
-        return rank.get(c.replace("_link", ""), 9) + (0.5 if c.endswith("_link") else 0.0)
+    here = {e for e in ends if dirs[e] is not None and any(
+        f // 2 != e // 2 and dirs[f] is not None and (e, f) not in beside and float(dirs[e] @ dirs[f]) < 0.0
+        and family(net.m[e // 2].kind) == family(net.m[f // 2].kind) for f in ends)}      # (those that go on at their own place)
     for x in range(len(ends)):
         for y in range(x + 1, len(ends)):
             a, b = ends[x], ends[y]
-            if a // 2 == b // 2 or dirs[a] is None or dirs[b] is None:
+            if a // 2 == b // 2 or dirs[a] is None or dirs[b] is None or ((a, b) in beside and (a in here or b in here)):
                 continue
             ma, mb = net.m[a // 2], net.m[b // 2]
             if family(ma.kind) != family(mb.kind):
@@ -463,8 +461,8 @@ def through(net, ends, beside=()):
             c = float(dirs[a] @ dirs[b])
             if c > -THROUGH_COS:
                 continue
-            va, vb = speed(ma), speed(mb)
-            k = (max(va, vb), (a, b) in beside, min(va, vb), c)
+            cls = min(rank.get(str(ma.cls or "").replace("_link", ""), 9), rank.get(str(mb.cls or "").replace("_link", ""), 9))
+            k = (cls, c)
             if best is None or k < best[0]:
                 best = (k, (a, b))
     return None if best is None else best[1]

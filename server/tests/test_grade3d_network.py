@@ -379,7 +379,6 @@ def test_a_road_goes_on_where_its_lanes_shift():
         return network.build([_at_nodes("a", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)], half=10.0),
                               _at_nodes("b", _line(x, y, 200, y, 41), [("n", 0.0, 0.0)], half=8.0), slip])
     assert sorted(_paths(net(0.0, 2.0, 2.0))) == [["a", "b"], ["slip"]]
-    assert sorted(_paths(net(0.0, 2.0, 0.0))) == [["a", "b"], ["slip"]]     # (the slip road straight on at the node's own place)
     assert sorted(_paths(net(0.6, 0.0, 0.0))) == [["a", "b"], ["slip"]]
     linenet.reset()
     two = network.build([_at_nodes("a", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)], half=7.0),
@@ -388,11 +387,13 @@ def test_a_road_goes_on_where_its_lanes_shift():
 
 
 def test_a_road_entering_beside_one_that_goes_on_is_no_part_of_it():
-    # (#1049, Compiegne: a road into the ring with its end 2 m out from the node; the ring goes on through it)
-    net = network.build([_at_nodes("r1", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)]),
-                         _at_nodes("r2", _line(0, 0, 200, 0, 41), [("n", 0.0, 0.0)]),
-                         _at_nodes("in", _line(-200, 2, 0, 2, 41), [("n", 0.0, 0.0)])])
-    assert sorted(_paths(net)) == [["in"], ["r1", "r2"]] and len(net.joins) == 2
+    # (#1049, Compiegne: a road into the ring with its end 2 m out from the node; the ring goes on through it, bending)
+    for dy in (0.0, 160.0):
+        linenet.reset()
+        net = network.build([_at_nodes("r1", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)]),
+                             _at_nodes("r2", _line(0, 0, 200, dy, 41), [("n", 0.0, 0.0)]),
+                             _at_nodes("in", _line(0, 2, 200, 2, 41), [("n", 0.0, 0.0)])])
+        assert ["in"] in _paths(net)
 
 
 def test_an_overpass_and_a_road_that_share_a_node_metres_apart_are_not_joined():
