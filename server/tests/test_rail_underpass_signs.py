@@ -250,6 +250,17 @@ class CarParkRampTest(unittest.TestCase):
         _xy, h = self.ramp(roads.height_limit_lines(f))
         self.assertEqual(float(h), roads.CAR_PARK_HEADROOM_M)
 
+    def test_a_layers_roads_are_boxed_once_for_all_its_entrances(self):
+        # (#1091: each of Vienna's mapped entrances made the box of every road of the layer again)
+        f = self.scene()
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([100.0, 5000.0]), np.array([-60.0, 5000.0]), 0.0)
+        f.__dict__["_car_park_entrances"] = [(float(lo[1]), float(la[1]), None)] * 20 + [(float(lo[0]), float(la[0]), 2.1)]
+        f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
+        with mock.patch.object(roads, "boxed_lines", wraps=roads.boxed_lines) as made:
+            _xy, h = self.ramp(roads.height_limit_lines(f))
+        self.assertAlmostEqual(float(h), 2.1, places=3)
+        self.assertEqual(made.call_count, 1)
+
     def test_a_tunnel_into_a_car_park_with_no_entrance_mapped_is_one_too(self):
         f = self.scene(flags=[(1, "is_tunnel", 0.6, 1.0)])
         f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
@@ -298,6 +309,27 @@ class CarParkRampTest(unittest.TestCase):
         f.__dict__["_car_park_entrances"] = [(float(lo[0]), float(la[0]), None)]
         f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
         self.assertEqual(roads.height_limit_lines(f), [])
+
+
+class SignsNearTest(unittest.TestCase):
+    def test_a_cells_signs_are_boxed_once_for_all_its_roads(self):
+        # (#1091: each of Vienna's 14,790 roads and tracks made the box of every height limit line of its cell again)
+        made = []
+
+        class Line(np.ndarray):
+            def min(self, *a, **k):
+                made.append(1)
+                return np.asarray(self).min(*a, **k)
+
+        def at(y):
+            return np.array([[0.0, y], [100.0, y]])
+        signs = roads.boxed_lines([(at(y).view(Line), h) for y, h in ((0.0, 3.0), (500.0, 3.5), (0.0, 2.8))])
+        got = [grading._signs_of(at(y), signs) for y in (0.0, 250.0, 500.0)]
+        self.assertEqual(len(made), 3, "a sign's box made again for a road")
+        self.assertIsNone(got[1], "(near no sign)")
+        self.assertAlmostEqual(got[0]((50.0, 0.0)), 2.8)
+        self.assertAlmostEqual(got[2]((50.0, 500.0)), 3.5)
+        self.assertIsNone(grading._signs_of(at(0.0), roads.boxed_lines([])))
 
 
 class CarParkRoadTest(unittest.TestCase):

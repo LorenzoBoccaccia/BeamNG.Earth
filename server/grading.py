@@ -1341,17 +1341,16 @@ def _piece_nodes(nodes, fid, piece):
     return frozenset(at[n][0] for n in keep), tuple(at[n] for n in keep)
 
 
-def _signs_of(line, limits):
-    """A ground road's height limit for the shapes (gradeshapes Member.limit): q -> the limit its signs hold at a
+def _signs_of(line, signs):
+    """A ground road's height limit (of signs: its cell's height limits, roads.boxed_lines) for the shapes
+    (gradeshapes Member.limit): q -> the limit its signs hold at a
     crossing q (roads.road_sign_at, the dips' own reading: one rule for both), or None where no sign's range comes
     near the line. Without it the shapes cleared the game's 6.15 m under every deck where the dips cleared the sign's
     3.8 m, two answers for one crossing: the A5 by Heidelberg raised 3 m over a service road for headroom it does not
     have."""
-    if not limits or len(line) < 2:
+    if not signs[0] or len(line) < 2:
         return None
-    lo, hi = line.min(axis=0) - roadsmod.LIMIT_NEAR_M, line.max(axis=0) + roadsmod.LIMIT_NEAR_M
-    near = [(xy, h) for xy, h in limits
-            if len(xy) >= 2 and (xy.min(axis=0) <= hi).all() and (xy.max(axis=0) >= lo).all()]
+    near = roadsmod.lines_near(signs, line.min(axis=0) - roadsmod.LIMIT_NEAR_M, line.max(axis=0) + roadsmod.LIMIT_NEAR_M)
     if not near:
         return None
     return lambda q: roadsmod.road_sign_at(near, q)
@@ -3774,7 +3773,7 @@ class _Planner:
         out = []
         gk = c.get("ground_kmh") or [None] * len(c["ground"])
         lims = c.get("height_limits") or []
-        parks = roadsmod.CarParks(lims)
+        parks, signs = roadsmod.CarParks(lims), roadsmod.boxed_lines([(xy, h) for xy, h in lims if len(xy) >= 2])
         # (a link's ground part a link, as its deck and tunnel are: held to its road's laws, Pregerson's HOV connector
         # climbed onto its level-2 deck at a motorway's 934 m curves and 6.5 %, not a link's 278 m and 10 %, and its
         # block had no answer)
@@ -3786,7 +3785,7 @@ class _Planner:
             ids, at = _piece_nodes(nodes, gid[0], line)
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
-                                   _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core), ring=ring,
+                                   _signs_of(line, signs), ids, node_xy=at, lane=float(lane), core=float(core), ring=ring,
                                    park=roadsmod.car_park_road(line, parks), ramp=roadsmod.car_park_ramp(line, parks)))
         nb = len(c["bridges"])
         for line, cls, fid, lv, h, kmh, lane, ly in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
@@ -3801,7 +3800,7 @@ class _Planner:
             # (held: the deck the underpasses never raise, the road under dug instead (_over_mapped_underpass); the
             # shapes raising it as an overpass over that road's ground as well cleared it twice, Popoli's 15 m)
             out.append(_gsh.Member((str(fid), "deck", int(round(mid[0])), int(round(mid[1]))), line, "deck",
-                                   cls or "road", kmh, float(lv), float(h), _signs_of(line, lims), ids,
+                                   cls or "road", kmh, float(lv), float(h), _signs_of(line, signs), ids,
                                    bool(self._over_mapped_underpass(line)), at, float(lane),
                                    park=roadsmod.car_park_road(line, parks), ramp=roadsmod.car_park_ramp(line, parks),
                                    layered=bool(ly)))
@@ -3851,7 +3850,7 @@ class _Planner:
         # (its height limit, as a ground road's: Compiegne's underground car park aisle, maxheight 2.1, was held a full
         # road's 5.15 m under the courtyard's aisle 8.6 m from its portal)
         lims = self._cell_enu(k).get("height_limits") or []
-        parks = roadsmod.CarParks(lims)
+        parks, signs = roadsmod.CarParks(lims), roadsmod.boxed_lines([(xy, h) for xy, h in lims if len(xy) >= 2])
         if f is not None and len(f):
             rs = roadsmod.road_specs(f, self.urban, self.widths)
             # (the tunnels TunnelProfiles builds: tunnel_specs, a feature all in its tunnel too, which road_specs
@@ -3874,7 +3873,7 @@ class _Planner:
                     # shoulders, and the deck over it ended 1.4 m inside the trench its plan cut, a 5.9 m step)
                     out.append(_gsh.Member((str(f.ids[i]), "tunnel", int(round(mid[0])), int(round(mid[1]))), line,
                                            "tunnel", spec.cls + ("_link" if _is_link(spec) else ""), spec.kmh, -1.0,
-                                           float(spec.width) / 2 + shoulder(spec), _signs_of(line, lims), ids,
+                                           float(spec.width) / 2 + shoulder(spec), _signs_of(line, signs), ids,
                                            node_xy=at, lane=roadsmod.travel_width(spec) / 2,
                                            park=roadsmod.car_park_road(line, parks),
                                            ramp=roadsmod.car_park_ramp(line, parks),

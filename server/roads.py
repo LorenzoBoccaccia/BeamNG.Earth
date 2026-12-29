@@ -1437,23 +1437,33 @@ class CarParkRamp(CarPark):
     landing = False
 
 
+def boxed_lines(lines):
+    """(lines, low corners (n, 2), high corners (n, 2)) of lines [(xy (k, 2), what it is)]: the box of each, made once
+    for all that is asked of them, most of which is near none (#1083, #1091)."""
+    return (lines, np.array([xy.min(axis=0) for xy, _w in lines]).reshape(-1, 2),
+            np.array([xy.max(axis=0) for xy, _w in lines]).reshape(-1, 2))
+
+
+def lines_near(boxed, lo, hi):
+    """The lines of boxed (boxed_lines) whose box touches the box from lo to hi, in their order."""
+    lines, low, high = boxed
+    return [lines[k] for k in np.flatnonzero(((low <= hi) & (high >= lo)).all(axis=1)).tolist()]
+
+
 class CarParks:
     """The car park lines of height limits [(xy (k, 2), m)] (their CarPark ones), with the box of each: made once for all
     the roads asked of them (car_park_road, car_park_ramp), most of which are near none (#1083)."""
     __slots__ = ("lines", "ramps")
 
     def __init__(self, limits):
-        def boxed(on):      # ([(xy, limit)], their boxes' low and high corners)
-            return (on, np.array([xy.min(axis=0) for xy, _h in on]).reshape(-1, 2),
-                    np.array([xy.max(axis=0) for xy, _h in on]).reshape(-1, 2))
         on = [(np.asarray(xy, np.float64)[:, :2], h) for xy, h in limits if isinstance(h, CarPark) and len(xy) >= 2]
-        self.lines, self.ramps = boxed(on), boxed([r for r in on if isinstance(r[1], CarParkRamp)])
+        self.lines, self.ramps = boxed_lines(on), boxed_lines([r for r in on if isinstance(r[1], CarParkRamp)])
 
 
 def car_park_road(line, parks):
     """Is a road's line (k, 2) a car park's road: more than half its length on the lines of parks (CarParks, the same
     frame), within CAR_PARK_ON_M, read every CAR_PARK_STEP_M? Pure."""
-    return _lies_on(line, *parks.lines)
+    return _lies_on(line, parks.lines)
 
 
 def car_park_ramp(line, parks):
@@ -1461,7 +1471,7 @@ def car_park_ramp(line, parks):
     car_park_road reads them: more than half its length on them); else its landings, ((x, y), ...)
     where it meets the street: the street ends of the ramp's lines (their first points) that the line passes within
     CAR_PARK_ON_M of, none (()) where its street end is on another road's line. Pure."""
-    if not _lies_on(line, *parks.ramps):
+    if not _lies_on(line, parks.ramps):
         return None
     line = np.asarray(line, np.float64)[:, :2]
     a, d = line[:-1], np.diff(line, axis=0)
@@ -1477,14 +1487,14 @@ def car_park_ramp(line, parks):
     return tuple(out)
 
 
-def _lies_on(line, parks, park_lo, park_hi):
-    """Is more than half of a line (k, 2) within CAR_PARK_ON_M of the polylines parks [(xy, limit)] (park_lo, park_hi:
-    their boxes' corners), read every CAR_PARK_STEP_M?"""
+def _lies_on(line, parks):
+    """Is more than half of a line (k, 2) within CAR_PARK_ON_M of the polylines parks (boxed_lines), read every
+    CAR_PARK_STEP_M?"""
     line = np.asarray(line, np.float64)[:, :2]
-    if not parks or len(line) < 2:
+    if not parks[0] or len(line) < 2:
         return False
     lo, hi = line.min(axis=0) - CAR_PARK_ON_M, line.max(axis=0) + CAR_PARK_ON_M
-    parks = [parks[k][0] for k in np.flatnonzero(((park_lo <= hi) & (park_hi >= lo)).all(axis=1)).tolist()]
+    parks = [xy for xy, _h in lines_near(parks, lo, hi)]
     if not parks:
         return False
     s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))])
@@ -1640,15 +1650,13 @@ def car_park_ramps(feats, entrances, areas, aisles):
         return None
 
     starts = []
+    laid, low, high = boxed_lines([(ring_of(i)[0][:, :2], i) for i in range(len(feats)) if ring_of(i) is not None]
+                                  if entrances else [])
     for lon, lat, h in entrances:       # (a) the road the entrance lies on
         best = []
-        for i in range(len(feats)):
-            m = ring_of(i)
-            if m is None:
-                continue
-            r, s, c = m
-            if not (r[:, 0].min() - 2e-4 <= lon <= r[:, 0].max() + 2e-4 and r[:, 1].min() - 2e-4 <= lat <= r[:, 1].max() + 2e-4):
-                continue
+        for n in np.flatnonzero(((low - 2e-4 <= (lon, lat)) & (high + 2e-4 >= (lon, lat))).all(axis=1)).tolist():
+            i = laid[n][1]
+            r, s, c = ring_of(i)
             p = np.stack([(r[:, 0] - lon) * c, r[:, 1] - lat], axis=1) * 110540.0
             a, dv = p[:-1], np.diff(p, axis=0)
             dd = np.maximum((dv * dv).sum(axis=1), 1e-12)
