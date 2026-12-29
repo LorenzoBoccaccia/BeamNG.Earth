@@ -3,6 +3,7 @@ sign) is read as one: the limit's polyline, the clearance it asks (plan 045; II/
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -236,10 +237,10 @@ class CarParkRampTest(unittest.TestCase):
         self.assertTrue(h.landing)
         self.assertAlmostEqual(float(xy[:, 1].min()), -60.0, delta=0.6)    # (from the entrance, not into the car park)
         self.assertLess(float(np.hypot(*(xy[0] - [100.0, -60.0 + self.reach(2.1)]))), 0.6, "(its outer end first)")
-        self.assertTrue(roads.car_park_road(xy, [(xy, h)]))
-        (landing,) = roads.car_park_ramp(xy, [(xy, h)])
+        self.assertTrue(roads.car_park_road(xy, roads.CarParks([(xy, h)])))
+        (landing,) = roads.car_park_ramp(xy, roads.CarParks([(xy, h)]))
         self.assertLess(float(np.hypot(landing[0] - 100.0, landing[1] - (-60.0 + self.reach(2.1)))), 0.6)
-        self.assertIsNone(roads.car_park_ramp(np.array([[100.0, 0.0], [100.0, -30.0]]), [(xy, h)]), "(the road beyond)")
+        self.assertIsNone(roads.car_park_ramp(np.array([[100.0, 0.0], [100.0, -30.0]]), roads.CarParks([(xy, h)])), "(the road beyond)")
 
     def test_an_entrances_sign_too_low_for_a_road_is_none(self):
         f = self.scene()        # (Vienna's two entrances, maxheight=1.5, #803: the ramp has a storey's headroom)
@@ -248,6 +249,17 @@ class CarParkRampTest(unittest.TestCase):
         f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
         _xy, h = self.ramp(roads.height_limit_lines(f))
         self.assertEqual(float(h), roads.CAR_PARK_HEADROOM_M)
+
+    def test_a_layers_roads_are_boxed_once_for_all_its_entrances(self):
+        # (#1091: each of Vienna's mapped entrances made the box of every road of the layer again)
+        f = self.scene()
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([100.0, 5000.0]), np.array([-60.0, 5000.0]), 0.0)
+        f.__dict__["_car_park_entrances"] = [(float(lo[1]), float(la[1]), None)] * 20 + [(float(lo[0]), float(la[0]), 2.1)]
+        f.__dict__["_car_park_areas"] = [lonlat_box(50, -100, 150, -60.5)]
+        with mock.patch.object(roads, "boxed_lines", wraps=roads.boxed_lines) as made:
+            _xy, h = self.ramp(roads.height_limit_lines(f))
+        self.assertAlmostEqual(float(h), 2.1, places=3)
+        self.assertEqual(made.call_count, 1)
 
     def test_a_tunnel_into_a_car_park_with_no_entrance_mapped_is_one_too(self):
         f = self.scene(flags=[(1, "is_tunnel", 0.6, 1.0)])
@@ -299,6 +311,27 @@ class CarParkRampTest(unittest.TestCase):
         self.assertEqual(roads.height_limit_lines(f), [])
 
 
+class SignsNearTest(unittest.TestCase):
+    def test_a_cells_signs_are_boxed_once_for_all_its_roads(self):
+        # (#1091: each of Vienna's 14,790 roads and tracks made the box of every height limit line of its cell again)
+        made = []
+
+        class Line(np.ndarray):
+            def min(self, *a, **k):
+                made.append(1)
+                return np.asarray(self).min(*a, **k)
+
+        def at(y):
+            return np.array([[0.0, y], [100.0, y]])
+        signs = roads.boxed_lines([(at(y).view(Line), h) for y, h in ((0.0, 3.0), (500.0, 3.5), (0.0, 2.8))])
+        got = [grading._signs_of(at(y), signs) for y in (0.0, 250.0, 500.0)]
+        self.assertEqual(len(made), 3, "a sign's box made again for a road")
+        self.assertIsNone(got[1], "(near no sign)")
+        self.assertAlmostEqual(got[0]((50.0, 0.0)), 2.8)
+        self.assertAlmostEqual(got[2]((50.0, 500.0)), 3.5)
+        self.assertIsNone(grading._signs_of(at(0.0), roads.boxed_lines([])))
+
+
 class CarParkRoadTest(unittest.TestCase):
     """A road lying on a car park's limit lines over most of its length is a car park's road (roads.car_park_road), held
     to a car park's laws (the user, 2026-12-04, #318)."""
@@ -307,20 +340,33 @@ class CarParkRoadTest(unittest.TestCase):
         return np.array([[x, y] for x in np.arange(x0, x1 + 0.5, 5.0)], np.float64)
 
     def test_most_of_its_length_on_a_car_parks_line(self):
-        park = [(self.line(0, 60), roads.CarPark(roads.CAR_PARK_HEADROOM_M))]
+        park = roads.CarParks([(self.line(0, 60), roads.CarPark(roads.CAR_PARK_HEADROOM_M))])
         self.assertTrue(roads.car_park_road(self.line(0, 100), park))       # (60 of 100 m)
         self.assertFalse(roads.car_park_road(self.line(0, 150), park))      # (60 of 150 m)
 
     def test_a_sign_is_not_a_car_park(self):
-        self.assertFalse(roads.car_park_road(self.line(0, 100), [(self.line(0, 100), 2.3)]))
+        self.assertFalse(roads.car_park_road(self.line(0, 100), roads.CarParks([(self.line(0, 100), 2.3)])))
 
     def test_a_road_beside_is_not_on_it(self):
-        park = [(self.line(0, 100), roads.CarPark(roads.CAR_PARK_HEADROOM_M))]
+        park = roads.CarParks([(self.line(0, 100), roads.CarPark(roads.CAR_PARK_HEADROOM_M))])
         self.assertTrue(roads.car_park_road(self.line(0, 100, y=0.5), park))
         self.assertFalse(roads.car_park_road(self.line(0, 100, y=3.0), park), "(a road 3 m beside: another road)")
 
     def test_no_limits(self):
-        self.assertFalse(roads.car_park_road(self.line(0, 100), []))
+        self.assertFalse(roads.car_park_road(self.line(0, 100), roads.CarParks([])))
+        self.assertIsNone(roads.car_park_ramp(self.line(0, 100), roads.CarParks([])))
+
+    def test_the_lines_near_a_road_are_found_among_a_cells(self):
+        # (#1083: 12,535 of Vienna's 14,790 roads and tracks are near no car park's line, and each made every line's box)
+        def at(y, cls=roads.CarPark):
+            return self.line(0, 100, y=y), cls(roads.CAR_PARK_HEADROOM_M)
+        cell = roads.CarParks([at(200.0 + 5 * k) for k in range(100)] + [at(0.0, roads.CarParkRamp), at(20.0)])
+        with mock.patch.object(roads.np, "asarray", wraps=np.asarray) as made:
+            got = [roads.car_park_road(self.line(0, 100, y=y), cell) for y in (0.5, 10.0, 20.9, 21.1, 700.0)]
+            self.assertEqual(got, [True, False, True, False, False])
+            self.assertLess(made.call_count, len(cell.lines[0]), "a car park's line made again for a road")
+        self.assertEqual(roads.car_park_ramp(self.line(0, 100, y=0.5), cell), (), "(no street end)")
+        self.assertIsNone(roads.car_park_ramp(self.line(0, 100, y=20.5), cell), "(a car park's road, no ramp)")
 
 
 if __name__ == "__main__":
