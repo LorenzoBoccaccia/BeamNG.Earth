@@ -11,7 +11,7 @@ import grading
 import linenet
 import mapcells
 from gradeshapes import Member
-from grade3d import junctions, outputs, region
+from grade3d import junctions, outputs, region, ribbons
 
 
 def _line(x0, y0, x1, y1, step=20.0):
@@ -100,6 +100,49 @@ def test_two_cells_agree_and_every_line_reads_its_height():
         zd, _ = grading._Planner._shape_at(_Region(pl.frame, prof[home]), q, q, "s%d" % k, ("deck",))
         zm, _ = grading._Planner._shape_at(_Region(pl.frame, prof[home]), q, q, "mw", ("set",))
         assert zd[0] - zm[0] >= gsh.HEADROOM_M + gsh.deck_depth(120.0) - 0.1
+
+
+def test_a_cell_s_ribbons_are_its_roads_whole_with_the_heights_the_build_reads():
+    pl = _Planner(_city(-800, 800))
+    home = mapcells.cell_of(45.0, 7.0)
+    lo, hi = region.cell_box(pl, home)
+    parts, strips = region.solved(pl, [home]), region.ribbons(pl, [home])
+    assert strips and all(region.touches(st.at, lo - region.CELL_PAD_M, hi + region.CELL_PAD_M) for st in strips)
+    side = next(st for st in strips if st.parts[0][0] == "s2")
+    assert [q[:2] for q in side.parts] in ([("s2", "set"), ("s2", "deck"), ("s2", "set")],)       # (a road over its bridge is one ribbon)
+    sf = ribbons.surface(strips)
+    for i, st in enumerate(strips):
+        for (fid, mode, a), b in zip(st.parts, [q[2] for q in st.parts[1:]] + [len(st.at) - 1]):
+            np.testing.assert_array_equal(region.heights(parts, fid, mode, st.at[a:b + 1, :2]), st.at[a:b + 1, outputs.Z])
+        # (the first road in the solve's order keeps its line; the others meet it at their own heights here, none at one level)
+        assert np.abs(sf.at(st.at[:, :2], i).z - st.at[:, outputs.Z]).max() < 1e-6
+
+
+def _road(x, parts, rank=(50.0, 4.0, 400.0), turn=0.0):
+    """A Strip along x (turned by turn) on z = 0.03 x + 1e-4 x^2, leaning 0.02 to its left."""
+    x = np.asarray(x, np.float64)
+    xy = np.c_[x * np.cos(turn), x * np.sin(turn)]
+    return outputs.Strip(np.c_[xy, x - x[0], 0.03 * x + 1e-4 * x * x, 0.03 + 2e-4 * x, np.full(len(x), 0.02), np.full(len(x), 4.0)], parts, rank)
+
+
+def test_a_road_solved_in_two_askings_is_one_ribbon_whichever_was_first_and_whichever_way_each_was_read():
+    x = np.arange(0.0, 401.0, 10.0)
+    whole = _road(x, [("r", "set", 0), ("r", "deck", 15), ("r", "set", 25)])
+    a = _road(x[:16], [("r", "set", 0), ("r~lanes0-1", "deck", 15)])        # (it ends where the bridge starts)
+    b = _road(x[15:31], [("r", "set", 0), ("r", "deck", 0), ("r", "set", 10)], rank=(50.0, 4.0, 900.0))
+    c = _road(x[30:], [("r", "set", 0)])
+    fork = _road(x[15:31] - 150.0, [("q", "set", 0)], turn=0.2)
+    fork.at[:, :2] += a.at[-1, :2]
+    for order in ([a, b, c, fork], [fork, c, b, a], [b.back(), a, c.back(), fork], [a.back(), fork.back(), b, c]):
+        got = outputs.joined(order)
+        assert len(got) == 2
+        one, = (st for st in got if len(st.at) == len(x))
+        np.testing.assert_allclose(one.at, whole.at, rtol=0, atol=1e-12)
+        assert one.rank == (50.0, 4.0, 900.0)
+        assert [(f.partition("~")[0], m, i) for f, m, i in one.parts] == whole.parts
+    back = whole.back()
+    assert back.parts == [("r", "set", 0), ("r", "deck", 15), ("r", "set", 25)] and back.at[0, outputs.GRADE] == -whole.at[-1, outputs.GRADE]
+    np.testing.assert_allclose(back.back().at, whole.at, rtol=0, atol=1e-12)
 
 
 def test_a_cell_is_solved_once(monkeypatch):
@@ -467,7 +510,8 @@ def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_wit
 def test_a_part_read_back_from_the_shared_cache_has_the_ends_its_junctions_left(tmp_path):
     import plancache
     rows = np.arange(14.0).reshape(2, 7)
-    part = region.Part({"k": None}, {}, 1.0, {}, ends={("r", "set"): rows, ("s", "deck"): rows[:1] + 0.5})
+    part = region.Part({"k": None}, {}, 1.0, {}, ends={("r", "set"): rows, ("s", "deck"): rows[:1] + 0.5},
+                       strips=[outputs.Strip(rows, [("r", "set", 0), ("r", "deck", 1)], (50.0, 4.0, 300.5)), outputs.Strip(rows + 0.1, [("s", "set", 0)], (30.0, 3.0, 9.0))])
     pc = plancache.PlanCache.__new__(plancache.PlanCache)
     pc.dir = str(tmp_path)
     assert pc.part_store("1_2", 0, part)
@@ -475,6 +519,9 @@ def test_a_part_read_back_from_the_shared_cache_has_the_ends_its_junctions_left(
     assert set(back.ends) == set(part.ends)
     for k in part.ends:
         np.testing.assert_array_equal(back.ends[k], part.ends[k])
+    assert [(st.parts, st.rank) for st in back.strips] == [(st.parts, st.rank) for st in part.strips]
+    for st, was in zip(back.strips, part.strips):
+        np.testing.assert_array_equal(st.at, was.at)
 
 
 def test_a_road_going_on_from_a_part_s_end_is_read_off_the_part_it_is_in():

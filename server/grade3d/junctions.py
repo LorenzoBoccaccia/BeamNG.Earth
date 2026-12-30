@@ -97,6 +97,11 @@ def _pieces(s, a, b):
     return a, b
 
 
+def _slope(ch, x):
+    """The grade at each sample of the chain ch solved to the unknowns x."""
+    return np.asarray(_curves.basis(ch["curve"], ch["s"], 1) @ x[:ch["curve"].n_control]).ravel()
+
+
 def _why(r):
     """The groups of the rows that contradict each other in a program with no answer, the heaviest first."""
     y = np.abs(r.ray) if r.ray is not None else np.zeros(0)
@@ -122,6 +127,7 @@ class Junctions:
         self.links = []                     # ([dict] one per connector laid)
         self.past, self.parted = [], []     # (solve.past, solve.parted of what was solved)
         self.failed = []                    # ((samples (k,), why) of each junction, connector and lone road with no answer)
+        self.slope = np.full(n, np.nan)     # (the grade along its path of what was solved, at each sample: with the heights the whole curve)
         self.want = np.zeros(n, bool)
         kind = np.array([m.kind for m in network.members], dtype=object)[samples.member]
         self.deck = np.isin(kind, _gsh.STRUCTURES)
@@ -503,7 +509,7 @@ class Junctions:
         for ch, x, z in self._solved(chains, cps, why, len(roots), "junction", self.log):
             u, v = ch["own"]
             o = int(self.off[ch["path"]]) + ch["first"]
-            self.z[o + u:o + v + 1] = z[u:v + 1]
+            self.z[o + u:o + v + 1], self.slope[o + u:o + v + 1] = z[u:v + 1], _slope(ch, x)[u:v + 1]
             # (only where a connector leaves it: on the other side the junction's own heights go on to the road's end, u or v.
             # That end's height, kept as the core's, was a second height at one place: the S1's tunnel at Rautenweg, solved
             # with the cell after, began 4.1 m over the road it goes on from, at the height that road has 530 m back)
@@ -591,15 +597,16 @@ class Junctions:
             piece = connected_components(sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(m, m)), directed=False)[1]
         for ch, g in zip(chains, piece.tolist()):
             ch["piece"] = g
-        for ch, _x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
+        for ch, x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
             o = int(self.off[ch["path"]]) + ch["first"]
-            self.z[o:o + len(z)] = z            # (its ends too: its first and last metres have heights with it)
+            # (its ends too: its first and last metres have heights with it)
+            self.z[o:o + len(z)], self.slope[o:o + len(z)] = z, _slope(ch, x)
 
     def _lone(self, paths):
         """The paths no road meets, each alone."""
         chains = [self._part(p, 0, int(self.off[p + 1] - self.off[p]) - 1, n) for n, p in enumerate(paths)]
-        for ch, _x, z in self._solved(chains, [], [], len(chains), "road alone", []):
-            self.z[self.sm.of(ch["path"])] = z
+        for ch, x, z in self._solved(chains, [], [], len(chains), "road alone", []):
+            self.z[self.sm.of(ch["path"])], self.slope[self.sm.of(ch["path"])] = z, _slope(ch, x)
 
     def _solved(self, chains, cps, why, count, what, log):
         """[(chain, its unknowns, its heights)] of those with an answer, of count pieces (each chain's "piece") posed as one
