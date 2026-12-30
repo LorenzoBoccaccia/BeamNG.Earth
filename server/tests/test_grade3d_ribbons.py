@@ -6,8 +6,10 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from grade3d import curves  # noqa: E402
-from grade3d.ribbons import BAND_M, Ribbon, Surface  # noqa: E402
+import fast  # noqa: E402
+import grading  # noqa: E402
+from grade3d import curves, outputs  # noqa: E402
+from grade3d.ribbons import BAND_M, Ribbon, Surface, ground  # noqa: E402
 
 TRACK_IN_M = 0.8        # (tests/drivability.py's: the outer wheel tracks, from the carriageway's edge)
 STEP_LIMIT = 0.01       # m: |z(s - 1) - 2 z(s) + z(s + 1)| at 1 m along a wheel track
@@ -292,3 +294,149 @@ def test_a_point_on_no_road_has_no_height():
     line = _line((0, 0), (50, 0))
     got = Surface([Ribbon(*line, (0.0, 0.0), 0.0, 3.0)]).at([(25.0, 3.0 + BAND_M + 0.1), (-9.0, 0.0), (25.0, 4.0)])
     assert np.isnan(got.z[:2]).all() and (got.own[:2] == -1).all() and abs(got.out[2] - 1.0) < 1e-9
+
+
+# ---- the kernel ----
+
+def test_the_answers_do_not_depend_on_the_threads_or_the_other_points():
+    sf = Surface(_merge())
+    xy = np.random.default_rng(7).uniform((-160, -30), (160, 30), (20000, 2))
+    ef = fast._ef
+    try:
+        got = []
+        for n in (1, 2, 8):
+            ef.set_native_threads(n)
+            got.append(sf.at(xy))
+    finally:
+        ef.set_native_threads(0)
+    part = sf.at(xy[5000:5100])
+    for name in ("z", "grad", "own", "out", "share", "count"):
+        a, b, c = (getattr(g, name) for g in got)
+        assert np.array_equal(a, b, equal_nan=True) and np.array_equal(a, c, equal_nan=True), name
+        assert np.array_equal(a[5000:5100], getattr(part, name), equal_nan=True), name
+
+
+def test_a_point_that_is_no_place_has_no_height():
+    got = Surface(_merge()).at([(np.nan, 0.0), (0.0, np.inf), (1e9, -1e9)])
+    assert np.isnan(got.z).all() and (got.own == -1).all() and np.isinf(got.out).all() and (got.count == 0).all()
+    assert len(Surface(_merge()).at(np.zeros((0, 2))).z) == 0
+
+
+def test_the_kernel_refuses_tables_and_points_that_do_not_fit():
+    sf = Surface(_merge())
+    with pytest.raises(ValueError):
+        sf.at(np.zeros((5, 2)), [0, 1])
+    one, i32 = np.zeros(1), np.zeros(1, np.int32)
+    with pytest.raises(ValueError):                         # (a chord of a piece that is not there)
+        fast._ef.RoadSurface(one, np.zeros((1, 8, 4)), np.zeros((1, 7)), i32 + 1, np.zeros((1, 6)), np.zeros(1, np.uint8), i32, i32, 16.0, 1.0)
+
+
+# ---- what of the roads is ground ----
+
+def _strip(z=0.0, parts=(("a", "set", 0),), length=200.0, y=0.0, rank=(50.0, 3.0, 200.0), half=3.0):
+    """A level straight road along x at height z, a sample every 4 m."""
+    s = np.arange(0.0, length + 0.1, 4.0)
+    o = np.zeros(len(s))
+    return outputs.Strip(np.c_[s, o + y, s, o + z, o, o, o + half], list(parts), rank)
+
+
+def _plan(a, b, half=3.0, y=0.0, less=None, trench=False, step=4.0, shoulder=0.0):
+    """The plan of a road from x = a to x = b (either way round), its carriageway half wide and its core the shoulder more, built narrower
+    than its core by less (its left, its right)."""
+    x = np.linspace(a, b, int(abs(b - a) / step) + 1)
+    p = grading.Plan(np.c_[x, np.full(len(x), y)], np.zeros(len(x)), half + shoulder, road_half=half)
+    p.tunnel_section = trench
+    if less is not None:
+        p.cut = np.full((len(x) - 1, grading.CUT_COLS), np.nan)
+        p.cut[:, 8:10], p.cut[:, 10:12] = less
+    return p
+
+
+def test_a_bridge_is_not_ground_and_the_road_goes_on_a_band_past_its_end():
+    st = _strip(parts=[("a", "set", 0), ("a", "deck", 15), ("a", "set", 35)])          # (a deck from 60 to 140 m)
+    sf = ground([st], [("a", _plan(0.0, 60.0)), ("a", _plan(140.0, 200.0))])
+    z = sf.at([(30.0, 0.0), (62.0, 0.0), (100.0, 0.0), (138.0, 0.0), (170.0, 0.0)]).z
+    assert np.isfinite(z).tolist() == [True, True, False, True, True]
+
+
+def test_past_its_end_a_road_yields_to_one_that_runs_on_there_at_another_level():
+    """A road up to its deck's abutment, 6 m over one along the abutment's foot."""
+    up = _strip(z=6.0, parts=[("a", "set", 0), ("a", "deck", 15)], rank=(90.0, 6.0, 200.0), half=6.0)
+    foot = outputs.Strip(np.c_[np.full(41, 64.0), np.arange(-80.0, 81.0, 4.0), np.arange(0.0, 161.0, 4.0), np.zeros((41, 3)), np.full(41, 3.0)],
+                         [("b", "set", 0)], (30.0, 3.0, 160.0))
+    under = grading.Plan(foot.at[:, :2].copy(), np.zeros(41), 3.0)
+    sf = ground([up, foot], [("a", _plan(0.0, 60.0, half=6.0)), ("b", under)])
+    assert np.allclose(sf.at([(61.5, 0.0), (64.0, 0.0), (66.0, 0.0)]).z, 0.0) and np.allclose(sf.at([(59.0, 0.0)]).z, 6.0)
+
+
+def test_a_road_ends_at_a_tunnel_s_cover():
+    st = _strip(parts=[("a", "set", 0), ("a", "cut", 15), ("a", "set", 35)])
+    sf = ground([st], [("a", _plan(0.0, 60.0)), ("a", _plan(140.0, 200.0))])
+    z = sf.at([(59.0, 0.0), (61.4, 0.0), (61.6, 0.0), (138.4, 0.0), (138.6, 0.0)]).z
+    assert np.isfinite(z).tolist() == [True, True, False, False, True]
+
+
+@pytest.mark.parametrize("way", [1, -1])
+def test_a_road_is_as_wide_as_its_plan_is_built_on_each_side(way):
+    """Its left 1 m narrower, its right 0.5 m, of a core of 4 m; the plan read the other way has them the other way round."""
+    ends, less = ((0.0, 200.0), (1.0, 0.5)) if way > 0 else ((200.0, 0.0), (0.5, 1.0))
+    sf = ground([_strip()], [("a", _plan(*ends, half=4.0, less=less))])
+    got = sf.at([(100.0, 3.2), (100.0, -3.2)])
+    assert np.allclose(got.out, [0.2, -0.3], atol=1e-9)
+
+
+def test_a_road_narrowed_on_one_side_is_smooth():
+    p = _plan(0.0, 200.0, half=6.0, less=(2.0, 2.0), step=1.0, shoulder=2.0)
+    x = 0.5 * (p.xy[1:, 0] + p.xy[:-1, 0])
+    p.cut[:, 8] = p.cut[:, 9] = 2.0 + np.clip((x - 95.0) / 10.0, 0.0, 1.0) * 2.5
+    side = _strip(y=9.0, z=0.05, parts=[("b", "set", 0)], rank=(50.0, 2.0, 200.0))
+    _is_c1(ground([_strip(), side], [("a", p), ("b", _plan(0.0, 200.0, y=9.0, shoulder=2.0))]), (60, -8), (140, 14))
+
+
+def test_the_cells_copies_of_a_plan_are_one_road():
+    st = _strip()
+    one, two = ground([st], [("a", _plan(0.0, 200.0))]), ground([st], [("a", _plan(0.0, 120.0)), ("a", _plan(80.0, 200.0)), ("a", _plan(0.0, 120.0))])
+    assert len(two.ribbons) == 1
+    p = np.random.default_rng(3).uniform((0, -4), (200, 4), (500, 2))
+    assert np.allclose(one.at(p).z, two.at(p).z, equal_nan=True) and np.allclose(one.at(p).out, two.at(p).out)
+
+
+def test_a_trench_yields_to_the_road_over_it_and_joins_the_one_at_its_level():
+    """However deep in the trench the point lies, and whichever is first in rank."""
+    trench = _strip(parts=[("t", "cut", 0)], rank=(90.0, 6.0, 200.0), half=6.0)
+    plans = [("t", _plan(0.0, 200.0, half=6.0, trench=True)), ("a", _plan(0.0, 200.0, y=5.0))]
+    over = ground([trench, _strip(z=6.0, y=5.0)], plans)
+    assert np.allclose(over.at([(100.0, 0.0), (100.0, 3.0), (100.0, 5.0)]).z, [0.0, 6.0, 6.0])
+    level = ground([trench, _strip(z=0.1, y=5.0)], plans).at([(100.0, 3.0)])
+    assert level.count[0] == 2 and 0.0 < level.z[0] < 0.1
+
+
+def test_a_tunnel_s_mouth_and_its_open_section_are_that_road_s():
+    """Their plans are named for the tunnel's part and section; the ground ends where the mouth's plan does, between two samples."""
+    st = _strip(parts=[("a", "set", 0), ("a", "cut", 15)])
+    sf = ground([st], [("a", _plan(0.0, 60.0)), ("a.77#0:tunm0", _plan(60.0, 65.0, step=1.0)), ("a.77#1:tun", _plan(100.0, 200.0, trench=True))])
+    assert [r.yields for r in sf.ribbons] == [False, True]
+    z = sf.at([(63.0, 0.0), (66.4, 0.0), (66.6, 0.0), (90.0, 0.0), (150.0, 0.0)]).z
+    assert np.isfinite(z).tolist() == [True, True, False, False, True]
+
+
+def test_the_ground_is_the_road_s_to_its_wall_and_no_further():
+    """All of it on the carriageway; from its edge the road's share falls to none, over a band or, where a wall stands nearer, there."""
+    p = _plan(0.0, 200.0, less=(0.0, 0.0), shoulder=3.0)
+    p.cut[:, 0] = 3.5                                       # (a wall on its left, half a metre past the carriageway)
+    sf = ground([_strip()], [("a", p)])
+    y = np.array([0.0, 2.99, 3.25, 3.49, 3.51, -2.99, -4.0, -4.99, -5.01])
+    got = sf.at(np.c_[np.full(len(y), 100.0), y]).share
+    assert np.allclose(got, [1.0, 1.0, 0.5, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0], atol=2e-3) and got[4] == got[8] == 0.0
+
+
+def test_a_wall_is_on_its_own_side_whichever_way_the_plan_runs():
+    p = _plan(200.0, 0.0, less=(0.0, 0.0), shoulder=3.0)
+    p.cut[:, 0] = 3.5                                       # (its left: y < 0)
+    got = ground([_strip()], [("a", p)]).at([(100.0, -4.0), (100.0, 4.0)])
+    assert np.allclose(got.share, [0.0, 0.5], atol=1e-9)
+
+
+def test_a_road_with_no_plan_is_no_ground():
+    st = _strip()
+    assert len(ground([st], []).ribbons) == 0 and np.isnan(ground([st], []).at([(100.0, 0.0)]).z).all()
