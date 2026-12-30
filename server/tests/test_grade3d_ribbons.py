@@ -290,6 +290,17 @@ def test_two_levels_are_two_surfaces():
     assert np.allclose(sf.at(p, 0).z, 0.0) and np.allclose(sf.at(p, 1).z, 6.0)
 
 
+def test_a_road_keeps_its_lanes_beside_and_under_one_at_another_level():
+    """A side road 6.7 m over a motorway beside it, its band over the motorway's edge (Capitol Crossing, #775); and a small road
+    under a motorway, where the map's bridge ends short of it (the A20)."""
+    line = lambda y: _line((0, y), (100, y))
+    sf = Surface([Ribbon(*line(0.0), (5.4, 0.0), 0.0, 7.0), Ribbon(*line(8.0), (12.1, 0.0), 0.0, 2.0)])
+    y = np.r_[np.linspace(-6.9, 5.9, 65), 6.4, 6.6, 8.0, 9.9]
+    assert np.allclose(sf.at(np.c_[np.full(len(y), 50.0), y]).z, np.where(y < 6.5, 5.4, 12.1))         # (as deep in both at 6.5 m)
+    under = Surface([Ribbon(*line(1.0), (24.6, 0.0), 0.0, 1.75), Ribbon(*line(0.0), (34.0, 0.0), 0.0, 7.0)])
+    assert np.allclose(under.at([(50.0, 0.0), (50.0, 1.0), (50.0, 2.0)]).z, 34.0)
+
+
 def test_a_point_on_no_road_has_no_height():
     line = _line((0, 0), (50, 0))
     got = Surface([Ribbon(*line, (0.0, 0.0), 0.0, 3.0)]).at([(25.0, 3.0 + BAND_M + 0.1), (-9.0, 0.0), (25.0, 4.0)])
@@ -369,6 +380,74 @@ def test_past_its_end_a_road_yields_to_one_that_runs_on_there_at_another_level()
     assert np.allclose(sf.at([(61.5, 0.0), (64.0, 0.0), (66.0, 0.0)]).z, 0.0) and np.allclose(sf.at([(59.0, 0.0)]).z, 6.0)
 
 
+def test_a_road_that_leaves_a_road_and_comes_back_to_it_is_not_its_ground_between():
+    """A side road from one end of a deck to the other, by the ground under it: its plan is on the deck's line at both its ends."""
+    st = _strip(parts=[("a", "set", 0), ("b", "set", 14), ("a", "deck", 15), ("b", "set", 35), ("a", "set", 36)])
+    x = np.r_[56.0, 60.0, np.arange(64.0, 137.0, 4.0), 140.0, 144.0]
+    side = grading.Plan(np.c_[x, np.where((x > 60.0) & (x < 140.0), 12.0, 0.0)], np.zeros(len(x)), 3.0)
+    sf = ground([st], [("a", _plan(0.0, 56.0)), ("b", side), ("a", _plan(144.0, 200.0))])
+    z = sf.at([(30.0, 0.0), (58.0, 0.0), (80.0, 0.0), (100.0, 0.0), (142.0, 0.0), (170.0, 0.0)]).z
+    assert np.isfinite(z).tolist() == [True, True, False, False, True, True]
+
+
+@pytest.mark.parametrize("way", [1, -1])
+def test_a_plan_beside_the_solve_s_line_has_its_edges_where_it_is_built(way):
+    """Its last 20 m drift 2 m to the left of the line, as where the solve moved the road's end to a junction."""
+    p = _plan(*((0.0, 200.0) if way > 0 else (200.0, 0.0)), half=4.0, shoulder=2.0)
+    p.xy[:, 1] = np.interp(p.xy[:, 0], [180.0, 200.0], [0.0, 2.0])
+    got = ground([_strip()], [("a", p)]).at([(100.0, 3.9), (100.0, -3.9), (196.0, 5.4), (196.0, -2.6)])
+    assert np.isfinite(got.z).all()
+    assert np.allclose(got.out, [-0.1, -0.1, -0.2, 0.2], atol=0.01)
+
+
+def test_a_road_reaches_the_junction_the_solve_moved_its_end_to():
+    """Its plan goes straight on where the solve's line turns aside to the node, 2 m off (Riva's 78010210)."""
+    st = _strip(half=1.75)
+    st.at[-1, outputs.Y] = -2.2
+    st.at[:, outputs.S] = np.r_[0.0, np.cumsum(np.hypot(*np.diff(st.at[:, :2], axis=0).T))]
+    p = _plan(0.0, 200.0, half=1.75, shoulder=1.0)
+    sf = ground([st], [("a", p)])
+    assert abs(sf.ribbons[0].length - st.at[-1, outputs.S]) < 1.5
+
+
+def test_a_sharp_corner_the_solve_s_samples_cut_parts_no_road():
+    x = np.r_[np.arange(0.0, 97.0, 4.0), np.full(25, 98.0)]
+    y = np.r_[np.zeros(25), np.arange(2.0, 99.0, 4.0)]
+    s = np.r_[0.0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
+    o = np.zeros(len(s))
+    st = outputs.Strip(np.c_[x, y, s, o, o, o, o + 2.0], [("a", "set", 0)], (30.0, 2.0, s[-1]))
+    line = np.r_[np.c_[np.arange(0.0, 99.0, 2.0), np.zeros(50)], np.c_[np.full(49, 98.0), np.arange(2.0, 99.0, 2.0)]]
+    assert len(ground([st], [("a", grading.Plan(line, np.zeros(len(line)), 2.0))]).ribbons) == 1
+
+
+def test_a_wider_road_is_as_wide_from_its_start():
+    """A road 2 m each side goes on as one 4 m each side."""
+    st = _strip(parts=[("a", "set", 0), ("b", "set", 25)])
+    sf = ground([st], [("a", _plan(0.0, 100.0, half=2.0, shoulder=1.0)), ("b", _plan(100.0, 200.0, half=4.0))])
+    assert np.allclose(sf.at([(100.1, 3.9), (102.0, 3.9), (150.0, 3.9), (90.0, 2.5)]).out, [-0.1, -0.1, -0.1, 0.5], atol=0.01)
+
+
+def test_a_road_holds_the_joint_at_a_tunnel_s_mouth():
+    """Beside it a road 0.9 m higher, whose shoulder reaches the joint."""
+    st = _strip(parts=[("a", "set", 0), ("a", "cut", 15)])
+    sf = ground([st, _strip(z=0.9, y=6.0, parts=[("b", "set", 0)])], [("a", _plan(0.0, 60.0)), ("b", _plan(0.0, 200.0, y=6.0, shoulder=2.0))])
+    assert np.allclose(sf.at([(59.0, 1.5), (60.0, 1.5), (61.0, 1.5)]).z, 0.0, atol=0.05)
+
+
+def test_a_road_ending_at_a_tunnel_s_cover_leaves_no_ledge_across_the_road_beside_it():
+    """The road beside it runs on 0.6 m higher, its lanes under the other's band (Bologna's b855a5bd: 0.29 m from one side of the line to
+    the other)."""
+    st = _strip(parts=[("a", "set", 0), ("a", "cut", 15)], rank=(90.0, 3.0, 200.0))
+    sf = ground([st, _strip(z=0.6, y=6.0, parts=[("b", "set", 0)])], [("a", _plan(0.0, 60.0, shoulder=2.0)), ("b", _plan(0.0, 200.0, y=6.0, shoulder=2.0))])
+    x = np.linspace(55.0, 65.0, 1001)
+    z = sf.at(np.c_[x, np.full(len(x), 3.2)]).z
+    assert z[0] < 0.4 and np.allclose(z[x > 61.5], 0.6)     # (it takes part before its end, and none past its reach)
+    assert np.abs(np.diff(z)).max() < 0.01                  # (each cm)
+    p = np.c_[np.linspace(60.05, 61.45, 57), np.full(57, 3.2)]
+    slope = (sf.at(p + [5e-6, 0.0]).z - sf.at(p - [5e-6, 0.0]).z) / 1e-5
+    assert np.allclose(sf.at(p).grad[:, 0], slope, atol=1e-4)
+
+
 def test_a_road_ends_at_a_tunnel_s_cover():
     st = _strip(parts=[("a", "set", 0), ("a", "cut", 15), ("a", "set", 35)])
     sf = ground([st], [("a", _plan(0.0, 60.0)), ("a", _plan(140.0, 200.0))])
@@ -411,13 +490,13 @@ def test_a_trench_yields_to_the_road_over_it_and_joins_the_one_at_its_level():
     assert level.count[0] == 2 and 0.0 < level.z[0] < 0.1
 
 
-def test_a_tunnel_s_mouth_and_its_open_section_are_that_road_s():
-    """Their plans are named for the tunnel's part and section; the ground ends where the mouth's plan does, between two samples."""
+def test_a_tunnel_s_open_section_is_its_road_s_and_its_mouth_is_not():
+    """Their plans are named for the tunnel's part and section. A mouth's goes in under the cover: the road ends at the joint before it."""
     st = _strip(parts=[("a", "set", 0), ("a", "cut", 15)])
     sf = ground([st], [("a", _plan(0.0, 60.0)), ("a.77#0:tunm0", _plan(60.0, 65.0, step=1.0)), ("a.77#1:tun", _plan(100.0, 200.0, trench=True))])
     assert [r.yields for r in sf.ribbons] == [False, True]
-    z = sf.at([(63.0, 0.0), (66.4, 0.0), (66.6, 0.0), (90.0, 0.0), (150.0, 0.0)]).z
-    assert np.isfinite(z).tolist() == [True, True, False, False, True]
+    z = sf.at([(61.4, 0.0), (61.6, 0.0), (98.4, 0.0), (98.6, 0.0), (150.0, 0.0)]).z
+    assert np.isfinite(z).tolist() == [True, False, False, True, True]
 
 
 def test_the_ground_is_the_road_s_to_its_wall_and_no_further():
@@ -435,6 +514,49 @@ def test_a_wall_is_on_its_own_side_whichever_way_the_plan_runs():
     p.cut[:, 0] = 3.5                                       # (its left: y < 0)
     got = ground([_strip()], [("a", p)]).at([(100.0, -4.0), (100.0, 4.0)])
     assert np.allclose(got.share, [0.0, 0.5], atol=1e-9)
+
+
+def test_a_road_is_as_wide_as_built_up_to_where_the_next_wall_begins():
+    """A wall 2 m from its line on its left from 100 m on: before it the road has its 4 m."""
+    p = _plan(0.0, 200.0, half=4.0, less=(0.0, 0.0), shoulder=1.0)
+    p.cut[25:, 0] = 2.0
+    got = ground([_strip()], [("a", p)]).at([(97.0, 3.5), (99.5, 3.5), (100.5, 3.5), (103.0, 3.5)])
+    assert np.allclose(got.share, [1.0, 1.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_road_that_comes_back_to_its_own_start_reaches_it(back):
+    """A slip road off its end, round a block and into the node the slip road left (Perth's 9d0aab9a into 6ced9292)."""
+    a = np.arange(0.0, 60.1, 4.0)
+    turn = np.radians(np.arange(-90.0, 180.1, 6.0))
+    xy = np.r_[np.c_[a, 0.0 * a], np.c_[60.0 + 40.0 * np.cos(turn[1:]), 40.0 + 40.0 * np.sin(turn[1:])], np.c_[np.full(10, 20.0), np.linspace(36.0, 0.0, 10)]]
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+    o, k = np.zeros(len(s)), len(a) - 1
+    st = outputs.Strip(np.c_[xy, s, o, o, o, o + 3.0], [("a", "set", 0), ("b", "set", k)], (30.0, 3.0, s[-1]))
+    flat = lambda line: grading.Plan(line.copy(), np.zeros(len(line)), 3.0)
+    sf = ground([st.back() if back else st], [("a", flat(xy[:k + 1])), ("b", flat(xy[k:]))])
+    assert len(sf.ribbons) == 1 and abs(sf.ribbons[0].length - s[-1]) < 1e-6
+
+
+def test_a_road_s_end_line_is_its_own_whichever_side_of_it_a_point_s_round_off_falls():
+    """A side road square to a deck's end, the deck falling away at 10 % (Italy's 5d5e68dc): past its end by the round-off alone a wheel
+    track's first point was held under the deck beside it, 0.1 m down."""
+    st = _strip(z=10.0, length=100.0)
+    roads = ground([st], [("a", _plan(0.0, 100.0, shoulder=2.0))])
+    deck = np.c_[np.full(31, 100.0), np.linspace(-30.0, 0.0, 31), np.linspace(7.0, 10.0, 31)]
+    x = np.array([100.0 - 1e-7, 100.0, 100.0 + 1e-7, 100.5])
+    z, share = grading.road_ground(x, np.full(4, -2.5), roads, grading.ROAD_LIFT, grading.DeckPack([(deck, 4.35)]))
+    assert (share > 0).all() and np.allclose(z, [10.0, 10.0, 10.0, 9.75])
+
+
+def test_past_its_end_a_road_s_ground_is_no_higher_than_the_deck_it_goes_on_into():
+    """Fuji's Subaru Line (#235): the deck falls at 10 % from its road. With no deck its last height goes on."""
+    roads = ground([_strip(z=10.0, length=100.0)], [("a", _plan(0.0, 100.0, shoulder=2.0))])
+    deck = np.c_[np.linspace(100.0, 123.0, 24), np.zeros(24), np.linspace(10.0, 7.7, 24)]
+    x = np.array([98.0, 100.0, 100.5, 101.5])
+    for decks, want in ((None, [10.0] * 4), (grading.DeckPack([(deck, 4.35)]), [10.0, 10.0, 9.95, 9.85])):
+        z, share = grading.road_ground(x, np.zeros(4), roads, grading.ROAD_LIFT, decks)
+        assert (share > 0).all() and np.allclose(z, want)
 
 
 def test_a_road_with_no_plan_is_no_ground():

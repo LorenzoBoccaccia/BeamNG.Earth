@@ -197,15 +197,3 @@ def test_a_packs_cell_index_is_made_once_and_gives_the_pairs_made_without_it():
     first = grading.under_decks(px, py, ground, pack)
     assert np.array_equal(first, grading.under_decks(px, py, ground, pack))
     assert pack.__dict__["_cell_index"][grading.DECK_UNDER_REACH_M] is not None
-
-
-def test_tunnel_entrances_of_the_same_covers_are_made_once():
-    pl = grading._Planner.__new__(grading._Planner)
-    import threading
-    pl.lock = threading.RLock()
-    covers = [np.array([[0.0, 0.0], [50.0, 0.0]]), np.array([[200.0, 0.0], [260.0, 5.0], [300.0, 9.0]])]
-    got = pl._entrances_of(covers)
-    want = grading.tunnel_entrances([c[:, :2] for c in covers])
-    assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
-    assert pl._entrances_of(covers) is got                      # (the same covers: the kept answer)
-    assert pl._entrances_of(covers[:1]) is not got

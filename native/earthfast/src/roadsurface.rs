@@ -48,13 +48,16 @@ struct At {
 const OFF: At = At { z: f64::NAN, grad: [f64::NAN; 2], out: f64::INFINITY, share: 0.0, own: -1, count: 0 };
 
 /// One ribbon's surface at a point: its height, its weight, their gradients, m past its carriageway, how much of the ground there
-/// is the road's (1 on its carriageway, 0 with slope 0 at its band's edge).
+/// is the road's (1 on its carriageway, 0 with slope 0 at its band's edge). ebb: what is left of its weight in another road's ground,
+/// from 1 at its end to 0 where it reaches no further (its own joint there it holds).
 #[derive(Clone, Copy)]
 struct Part {
     z: f64,
     dz: [f64; 2],
     b: f64,
     db: [f64; 2],
+    ebb: f64,
+    debb: [f64; 2],
     past: f64,
     share: f64,
     ribbon: i32,
@@ -146,7 +149,10 @@ impl RoadSurface {
         let (ds, du) = ([d[0] / turn, d[1] / turn], [-ty, tx]);
         let climb = d[2] + d[3] * u;
         let over = if s < p.core[0] { s - p.core[0] } else { (s - p.core[1]).max(0.0) };
-        if over.abs() > p.reach[usize::from(over > 0.0)] { return None; }
+        let reach = p.reach[usize::from(over > 0.0)];
+        if over.abs() > reach { return None; }
+        let run = over / reach;
+        let left = 1.0 - run * run;
         let ended = over != 0.0 && !p.open[usize::from(over > 0.0)];
         let side = usize::from(u < 0.0);
         let (wide, band, widens) = (value(&c[4 + side], t), value(&c[6 + side], t), slope(&c[6 + side], t));
@@ -168,15 +174,17 @@ impl RoadSurface {
             dz: std::array::from_fn(|k| climb * ds[k] + v[3] * du[k]),
             b: m * m,
             db: std::array::from_fn(|k| -2.0 * m * ((2.0 * u * du[k] + along * ds[k]) / r2)),
+            ebb: left * left,
+            debb: std::array::from_fn(|k| -4.0 * left * run / reach * ds[k]),
             past,
             share: 1.0 - f * f * (3.0 - 2.0 * f),
             ribbon: p.ribbon,
-            yields: p.yields || ended,
+            yields: p.yields || (ended && p.reach[usize::from(over > 0.0)].is_infinite()),
         })
     }
 
-    /// The surface at (x, y), as ribbon `of` has it (None: the one whose band the point is deepest in, one that yields, or is past its
-    /// road's end, only where no other is).
+    /// The surface at (x, y), as ribbon `of` has it (None: the one whose carriageway the point is deepest in, or nearest to;
+    /// one that yields, or is past its road's end and not in the joint it holds there (a reach), only where no other is).
     fn at_point(&self, x: f64, y: f64, of: Option<i32>, w: &mut Scratch) -> At {
         let mut out = OFF;
         if !(x.is_finite() && y.is_finite()) { return out; }
@@ -202,7 +210,7 @@ impl RoadSurface {
             let p = &self.pieces[p as usize];
             let Some(part) = self.part(p, x, y, self.foot(p, x, y, s)) else { continue };
             if part.b > 0.0 {
-                let first = |v: Part| if part.yields == v.yields { part.b > v.b } else { v.yields };
+                let first = |v: Part| if part.yields == v.yields { part.past < v.past } else { v.yields };
                 if of.is_none_or(|r| r == part.ribbon) && seen.is_none_or(first) { seen = Some(part); }
                 w.parts.push(part);
             }
@@ -219,14 +227,16 @@ impl RoadSurface {
             let near = 1.0 - g * g * (3.0 - 2.0 * g);
             let sign = if off > 0.0 { 1.0 } else if off < 0.0 { -1.0 } else { 0.0 };
             let fall = -6.0 * g * (1.0 - g) * sign / half;
-            let w = p.b * near;
+            let (b, db) = if p.ribbon == seen.ribbon { (p.b, p.db) }
+                else { (p.b * p.ebb, std::array::from_fn(|k| p.db[k] * p.ebb + p.b * p.debb[k])) };
+            let w = b * near;
             if w <= 0.0 { continue; }
             out.count += 1;
             out.out = out.out.min(p.past);
             out.share = out.share.max(p.share * near);
             let share = left * w;
             for k in 0..2 {
-                let dw = p.db[k] * near + p.b * (fall * (p.dz[k] - seen.dz[k]));
+                let dw = db[k] * near + b * (fall * (p.dz[k] - seen.dz[k]));
                 dnum[k] += (dleft[k] * w + left * dw) * p.z + share * p.dz[k];
                 dleft[k] = dleft[k] * (1.0 - w) - left * dw;
             }
