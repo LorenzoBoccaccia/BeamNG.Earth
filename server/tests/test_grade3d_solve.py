@@ -1409,3 +1409,21 @@ def test_the_loose_end_of_a_road_follows_its_ground_whatever_is_solved_with_it()
     at = sm.of(net.at[0][0])
     off = sol.z[at] - np.interp(sm.xy[at][:, 0], s, t)
     assert abs(off[-1]) < 0.05 and np.abs(off).max() < 0.1, off
+
+
+def test_of_two_roads_as_fast_the_one_that_ends_on_the_other_lies_on_it():
+    """However much wider it is (Marseille's stub down a quay, #1049); a faster road goes before either, a road that ends on a loop's
+    seam lies on the loop, and roads that end on each other in a ring go by width."""
+    from types import SimpleNamespace
+    from grade3d import surfaces
+
+    def order(roads, joins):
+        chains = [dict(kmh=np.full(5, float(v)), lane=np.full(5, w), s=np.arange(5) * 4.0) for v, w in roads]
+        return np.argsort(surfaces.order(SimpleNamespace(joins=joins), chains)).tolist()
+    assert order([(40, 2.5), (40, 1.5)], [(0, 4, 1, 2)]) == [1, 0]
+    assert order([(40, 2.5), (40, 1.5)], [(1, 2, 0, 4)]) == [1, 0]
+    assert order([(40, 2.5), (40, 1.5)], [(0, 4, 1, 0)]) == [0, 1]                     # (end to end: the wider)
+    assert order([(60, 2.5), (40, 1.5)], [(0, 4, 1, 2)]) == [0, 1]                     # (the faster, wherever it ends)
+    assert order([(40, 2.5), (40, 1.5)], [(1, 0, 1, 4), (0, 4, 1, 0)]) == [1, 0]       # (a loop has no ends)
+    ring = [(0, 4, 1, 2), (1, 4, 2, 2), (2, 4, 0, 2)]
+    assert order([(40, 2.5), (40, 1.5), (40, 3.0), (30, 9.0)], ring) == [2, 1, 0, 3]
