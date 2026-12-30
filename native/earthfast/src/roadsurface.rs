@@ -13,8 +13,9 @@ const LEAST: f64 = 0.05;
 /// At most one thread per this many points (1 to 10 us each).
 const POINTS_PER_THREAD: usize = 2048;
 
-/// A span's cubics, per channel the highest power first: x, y, height, cross slope, half width, band.
-type Span = [[f64; 4]; 6];
+/// A span's cubics, per channel the highest power first: x, y, height, cross slope, the half widths on the left and the right,
+/// the bands there.
+type Span = [[f64; 4]; 8];
 
 struct Chord {
     a: [f64; 2],
@@ -27,7 +28,9 @@ struct Chord {
 struct Piece {
     core: [f64; 2],
     ends: [f64; 2],
+    reach: [f64; 2],
     open: [bool; 2],
+    yields: bool,
     ribbon: i32,
     order: u32,
 }
@@ -52,6 +55,7 @@ struct Part {
     db: [f64; 2],
     past: f64,
     ribbon: i32,
+    yields: bool,
 }
 
 /// A thread's own lists: (order, piece, r2, station) of a point's pieces, and what each gives.
@@ -126,10 +130,11 @@ impl RoadSurface {
         s
     }
 
-    fn part(&self, p: &Piece, x: f64, y: f64, s: f64) -> Part {
+    /// None past the piece's end by more than it reaches.
+    fn part(&self, p: &Piece, x: f64, y: f64, s: f64) -> Option<Part> {
         let (c, t) = self.span(s);
-        let v: [f64; 6] = std::array::from_fn(|k| value(&c[k], t));
-        let d: [f64; 6] = std::array::from_fn(|k| slope(&c[k], t));
+        let v: [f64; 4] = std::array::from_fn(|k| value(&c[k], t));
+        let d: [f64; 4] = std::array::from_fn(|k| slope(&c[k], t));
         let (ex, ey) = (x - v[0], y - v[1]);
         let speed = d[0].dhypot(d[1]).max(1e-9);
         let (tx, ty) = (d[0] / speed, d[1] / speed);
@@ -138,29 +143,34 @@ impl RoadSurface {
         let (ds, du) = ([d[0] / turn, d[1] / turn], [-ty, tx]);
         let climb = d[2] + d[3] * u;
         let over = if s < p.core[0] { s - p.core[0] } else { (s - p.core[1]).max(0.0) };
-        let r2 = v[5].sq();
+        if over.abs() > p.reach[usize::from(over > 0.0)] { return None; }
+        let side = usize::from(u < 0.0);
+        let (wide, band, widens) = (value(&c[4 + side], t), value(&c[6 + side], t), slope(&c[6 + side], t));
+        let r2 = band.sq();
         let rho = (u * u + over * over) / r2;
         let m = (1.0 - rho).max(0.0);
-        let along = 2.0 * over - rho * 2.0 * v[5] * d[5];
-        let side = u.abs() - v[4];
+        let along = 2.0 * over - rho * 2.0 * band * widens;
+        let side = u.abs() - wide;
         let past = if over == 0.0 {
             side
         } else if p.open[usize::from(over > 0.0)] {
-            u.dhypot(over) - v[4]
+            u.dhypot(over) - wide
         } else {
             side.max(0.0).dhypot(over)
         };
-        Part {
+        Some(Part {
             z: v[2] + v[3] * u,
             dz: std::array::from_fn(|k| climb * ds[k] + v[3] * du[k]),
             b: m * m,
             db: std::array::from_fn(|k| -2.0 * m * ((2.0 * u * du[k] + along * ds[k]) / r2)),
             past,
             ribbon: p.ribbon,
-        }
+            yields: p.yields,
+        })
     }
 
-    /// The surface at (x, y), as ribbon `of` has it (None: the one whose band the point is deepest in).
+    /// The surface at (x, y), as ribbon `of` has it (None: the one whose band the point is deepest in, one that yields only
+    /// where no other is).
     fn at_point(&self, x: f64, y: f64, of: Option<i32>, w: &mut Scratch) -> At {
         let mut out = OFF;
         if !(x.is_finite() && y.is_finite()) { return out; }
@@ -184,9 +194,10 @@ impl RoadSurface {
         let mut seen: Option<Part> = None;
         for &(_, p, _, s) in &w.near {
             let p = &self.pieces[p as usize];
-            let part = self.part(p, x, y, self.foot(p, x, y, s));
+            let Some(part) = self.part(p, x, y, self.foot(p, x, y, s)) else { continue };
             if part.b > 0.0 {
-                if of.is_none_or(|r| r == part.ribbon) && seen.is_none_or(|v| part.b > v.b) { seen = Some(part); }
+                let first = |v: Part| if part.yields == v.yields { part.b > v.b } else { v.yields };
+                if of.is_none_or(|r| r == part.ribbon) && seen.is_none_or(first) { seen = Some(part); }
                 w.parts.push(part);
             }
         }
@@ -229,9 +240,10 @@ type Answer<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<
 
 #[pymethods]
 impl RoadSurface {
-    /// brk (m,), coef (m, 6, 4): the spans of all lines on one axis of stations; seg (k, 7), seg_piece (k,): the chords (a, b,
-    /// their stations, m their points are within) and their pieces; piece (p, 4), piece_open, piece_rib, piece_order (p,): core
-    /// and leg from and to, which ends are corners (bits 1, 2), ribbon, place in the blend. cell: the grid's side; level: m
+    /// brk (m,), coef (m, 8, 4): the spans of all lines on one axis of stations; seg (k, 7), seg_piece (k,): the chords (a, b,
+    /// their stations, m their points are within) and their pieces; piece (p, 6), piece_open, piece_rib, piece_order (p,): core
+    /// and leg from and to and m it reaches past either end, which ends are corners (bits 1, 2) and whether it yields (4), ribbon,
+    /// place in the blend. cell: the grid's side; level: m
     /// apart from which two ribbons are two surfaces. ValueError where the tables don't fit each other.
     #[new]
     #[allow(clippy::too_many_arguments)]
@@ -241,7 +253,7 @@ impl RoadSurface {
         let (brk, coef, seg, of) = (brk.as_array(), coef.as_array(), seg.as_array(), seg_piece.as_array());
         let (piece, open, rib, order) = (piece.as_array(), piece_open.as_array(), piece_rib.as_array(), piece_order.as_array());
         let n = piece.nrows();
-        let fit = coef.dim() == (brk.len(), 6, 4) && seg.dim() == (of.len(), 7) && piece.ncols() == 4
+        let fit = coef.dim() == (brk.len(), 8, 4) && seg.dim() == (of.len(), 7) && piece.ncols() == 6
             && [open.len(), rib.len(), order.len()] == [n; 3] && !brk.is_empty() && cell > 0.0 && level > 0.0
             && of.iter().all(|&p| p >= 0 && (p as usize) < n) && seg.iter().all(|v| v.is_finite());
         if !fit { return Err(PyValueError::new_err("RoadSurface: the tables don't fit each other")); }
@@ -252,6 +264,7 @@ impl RoadSurface {
                 a: [r[0], r[1]], b: [r[2], r[3]], s: [r[4], r[5]], reach: r[6], piece: p as u32 }).collect(),
             pieces: (0..n).map(|i| Piece {
                 core: [piece[[i, 0]], piece[[i, 1]]], ends: [piece[[i, 2]], piece[[i, 3]]],
+                reach: [piece[[i, 4]], piece[[i, 5]]], yields: open[i] & 4 > 0,
                 open: [open[i] & 1 > 0, open[i] & 2 > 0], ribbon: rib[i], order: order[i] as u32 }).collect(),
             cell, level, cells: Vec::new(), listed: Vec::new(),
         };

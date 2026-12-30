@@ -6,9 +6,11 @@
         .on(i, s, u)                      the places (s, u) of ribbon i
         .edge(i, side, step)              an edge of ribbon i's carriageway
     surface(strips) -> Surface            of the solve's roads (outputs.Strip)
+    ground(strips, plans) -> Surface      of what of them lies on the ground, as wide as built
 
 A ribbon's height at s m along and u m to the left of its line is z(s) + lean(s) u: z the solve's own curve, the
-cubics with its heights and grades at the stations; lean and half (the carriageway's half width) C1 cubics through theirs. Its line is the
+cubics with its heights and grades at the stations; lean and the carriageway's half widths (its left's and its right's) C1 cubics through
+theirs. Its line is the
 natural cubic spline through the path's points, so that s and u are smooth in x and y. A spline as tight as the road is wide
 would fold, so the line is cut at such a corner into legs, each running straight on past its ends, and the legs meet as two
 roads do. A leg leans into its corner so that both lie on the one plane that has the road's grade along each of them. Where the
@@ -36,6 +38,8 @@ from scipy.interpolate import CubicHermiteSpline, CubicSpline, PchipInterpolator
 
 import dnp
 import fast
+import grading as _grading
+import roads as _roads
 
 from . import outputs as _outputs
 from . import surfaces as _surfaces
@@ -47,8 +51,10 @@ TURN = np.pi / 2        # the most a stretch of a leg turns: its two ends are ne
 ASIDE = 1.5             # a line whose points are this many times as far apart as their stations steps aside there
 LEVEL_M = 1.0           # m between two ribbons over one point from which they are two surfaces
 SPREAD_M = 0.5          # m: a line's spline is this near its chords at most (the search for a point's stretches)
+NEAR_M = 0.5            # m: a plan's point this near a road's line is on it, and two of its plans this near go on into each other
 CELL_M = 16.0           # m: the side of the grid that pairs points and chords
-X, Y, Z, LEAN, HALF, BAND = range(6)
+X, Y, Z, LEAN, HALF, BAND = 0, 1, 2, 3, 4, 6       # a table's channels: HALF and BAND the left's, then the right's
+CHANNELS = 8
 
 
 def _cubic(f, at):
@@ -66,17 +72,30 @@ def _smooth(s, v):
 
 class Ribbon:
     """One path's surface: its points xy (n, 2) at stations s (ascending from 0), height: (the heights at s, the
-    grades there); lean: its cross slope at s (m per m toward its left); half: its carriageway's half width at s, or one."""
+    grades there); lean: its cross slope at s (m per m toward its left); half: its carriageway's half width: one, one at each s, or
+    (stations, (k, 2) left and right there). reach: m the surface goes on past its first and its last point (as far as its band: inf).
+    yields: a road at another level over it has the point."""
 
-    def __init__(self, xy, s, height, lean=0.0, half=3.0):
+    def __init__(self, xy, s, height, lean=0.0, half=3.0, reach=(np.inf, np.inf), yields=False):
         s, xy = np.asarray(s, np.float64), np.asarray(xy, np.float64)[:, :2]
         keep = np.r_[True, np.diff(s) > 1e-6]
         self.s, self.xy = s[keep], xy[keep]
         if len(self.s) < 2:
             raise ValueError("a ribbon has two points at least")
         self.z = CubicHermiteSpline(self.s, *(np.broadcast_to(np.asarray(v, np.float64), s.shape)[keep] for v in height))
-        self.lean, self.half = (_smooth(self.s, v if np.ndim(v) == 0 else np.asarray(v)[keep]) for v in (lean, half))
+        self.lean = _smooth(self.s, lean if np.ndim(lean) == 0 else np.asarray(lean)[keep])
+        self.reach, self.yields = reach, bool(yields)
+        if isinstance(half, tuple):
+            self.wide = np.asarray(half[0], np.float64), np.asarray(half[1], np.float64)
+        else:
+            v = np.broadcast_to(np.asarray(half, np.float64), s.shape)[keep]
+            self.wide = self.s, np.c_[v, v]
+        self.sides = [_smooth(self.wide[0], v) for v in self.wide[1].T]
         self.legs = self._legs()
+
+    def half(self, s):
+        """The half width of its carriageway's wider side at the stations s."""
+        return np.maximum(*(f(s) for f in self.sides))
 
     @property
     def length(self):
@@ -112,16 +131,20 @@ class Ribbon:
         return float(self.z(s, 1)) * (a + b) / max(1.0 + float(a @ b), 1e-9)
 
     def tables(self):
-        """[(breakpoints (m + 1,), coefficients (4, m, 6) of X .. BAND, core (2,), whether each of its ends is a corner)] of the legs,
+        """[(breakpoints (m + 1,), coefficients (4, m, CHANNELS), core (2,), whether each of its ends is a corner)] of the legs,
         each going straight on past its ends as far as its band reaches."""
         out = []
         corners = {a for a, _b, _l in self.legs} & {b for _a, b, _l in self.legs}
         for a, b, line in self.legs:
             s = self.s[a:b + 1]
             s0, s1 = s[0], s[-1]
-            half = self.half(s)
-            wide = _smooth(s, half)             # (the leg's own: past a step aside the carriageway may be another width)
-            band = _smooth(s, np.minimum(half + BAND_M, BEND / np.maximum(_bend(line, s), 1e-9)))
+            # (the leg's own widths: past a step aside the carriageway may be another width)
+            ws, wv = self.wide
+            at = np.unique(np.r_[s0, s1, s, ws[(ws > s0) & (ws < s1)]])
+            most = BEND / np.maximum(_bend(line, at), 1e-9)
+            half = [np.interp(at, ws, v) for v in wv.T]
+            wide = [_smooth(at, v) for v in half]
+            band = [_smooth(at, np.minimum(v + BAND_M, most)) for v in half]
             ease = []                           # (the corners' leans: (where, what is added there, over how far))
             for k, at in ((a, s0), (b, s1)):
                 if k in corners:
@@ -129,17 +152,17 @@ class Ribbon:
                     want = float(self._corner(k) @ np.array([-t[1], t[0]])) / max(float(dnp.hypot(*t)), 1e-9)
                     add = float(np.clip(want, -_surfaces.STEEPEST, _surfaces.STEEPEST)) - float(self.lean(at))
                     # (1.5: a smoothstep's steepest slope over its mean one; the edge's climb by the slowest road's rate)
-                    far = max(1.5 * abs(add) * float(self.half(at)) / _surfaces.EASE_GRADE[0], 2.0 * float(band(at)))
+                    far = max(1.5 * abs(add) * float(self.half(at)) / _surfaces.EASE_GRADE[0], 2.0 * max(float(f(at)) for f in band))
                     ease.append((at, add, min(far, s1 - s0)))
             cut = [c for at, _d, far in ease for c in (at - far, at + far)]
-            brk = np.unique(np.r_[s, cut])
+            brk = np.unique(np.r_[wide[0].x, cut])
             brk = brk[(brk >= s0) & (brk <= s1)]
             brk = brk[np.r_[True, np.diff(brk) > 1e-9]]
             brk[-1] = s1
             left = brk[:-1]
-            C = np.empty((4, len(left), 6))
+            C = np.empty((4, len(left), CHANNELS))
             C[:, :, X:Z] = _cubic(line, left)
-            for ch, f in ((Z, self.z), (LEAN, self.lean), (HALF, wide), (BAND, band)):
+            for ch, f in enumerate((self.z, self.lean, *wide, *band), Z):
                 C[:, :, ch] = _cubic(f, left)
             for at, add, far in ease:           # (add (1 - 3 v^2 + 2 v^3), v = |s - at| / far)
                 on = np.abs((left + brk[1:]) / 2.0 - at) < far
@@ -147,7 +170,7 @@ class Ribbon:
                 C[:, on, LEAN] += add * np.stack([2.0 * dv ** 3, (6.0 * v - 3.0) * dv ** 2, (6.0 * v * v - 6.0 * v) * dv,
                                                   1.0 - 3.0 * v * v + 2.0 * v ** 3])
             # (straight on past either end: its place and its slope there; the widths as they are)
-            on = float(band.c[3].max(initial=0.0) + float(band(s1))) + 1.0
+            on = max(float(f.c[3].max(initial=0.0)) + float(f(s1)) for f in band) + 1.0
             d = brk[-1] - brk[-2]
             c3, c2, c1, c0 = C[:, -1]
             end = np.stack([0 * c0, 0 * c0, ((3 * c3 * d) + 2 * c2) * d + c1, ((c3 * d + c2) * d + c1) * d + c0])
@@ -181,6 +204,9 @@ class Surface:
 
     def __init__(self, ribbons, rank=None):
         self.ribbons = list(ribbons)
+        self.kernel = None                      # (no ribbon: no point has a surface)
+        if not self.ribbons:
+            return
         rank = np.arange(len(self.ribbons)) if rank is None else np.asarray(rank)
         brk, coef, seg, pieces, at, rows = [], [], [], [], 0.0, 0
         self.leg0 = []                          # (each ribbon's legs: (core, what is added to a station in the tables))
@@ -190,16 +216,17 @@ class Surface:
                 move = at - g[0]
                 at += g[-1] - g[0] + 1.0
                 brk.append(g + move)
-                coef.append(np.concatenate([c, np.zeros((4, 1, 6))], axis=1))       # (the gap to the next leg's: never read)
+                coef.append(np.concatenate([c, np.zeros((4, 1, CHANNELS))], axis=1))       # (the gap to the next leg's: never read)
                 mine.append((*core, move, g[0], g[-1]))
                 s, xy = rib.s[a:b + 1], rib.xy[a:b + 1]
                 turn = np.r_[0.0, np.cumsum(np.abs(_turns(line(s, 1))))]
                 part = np.minimum((turn[:-1] / TURN).astype(np.int64), int(turn[-1] / TURN)) if len(s) > 2 else np.zeros(1, np.int64)
-                far = float(np.max(c[3, :, BAND])) + SPREAD_M
+                far = float(np.max(c[3, :, BAND:])) + SPREAD_M
                 for q in np.unique(part):
                     k = np.flatnonzero(part == q)
                     pieces.append((r, s[k[0]] + move, s[k[-1] + 1] + move, open_[0] if k[0] == 0 else True,
-                                   open_[1] if k[-1] == len(s) - 2 else True, g[0] + move, g[-1] + move))
+                                   open_[1] if k[-1] == len(s) - 2 else True, g[0] + move, g[-1] + move,
+                                   rib.reach[0] if a + k[0] == 0 else np.inf, rib.reach[1] if a + k[-1] == len(rib.s) - 2 else np.inf, rib.yields))
                     seg.append(np.c_[xy[k], xy[k + 1], s[k] + move, s[k + 1] + move, np.full(len(k), len(pieces) - 1), np.full(len(k), far)])
             self.leg0.append(np.array(mine))
         coef = np.concatenate(coef, axis=1)
@@ -212,13 +239,16 @@ class Surface:
         fast.require(713, "RoadSurface")
         c, p, i32 = np.ascontiguousarray, self.piece, np.int32
         self.kernel = fast._ef.RoadSurface(
-            self.brk, c(coef.transpose(1, 2, 0)), c(self.seg[:, [0, 1, 2, 3, 4, 5, 7]]), self.seg[:, 6].astype(i32), c(p[:, [1, 2, 5, 6]]),
-            ((p[:, 3] > 0) + 2 * (p[:, 4] > 0)).astype(np.uint8), self.rib.astype(i32), self.order.astype(i32), CELL_M, LEVEL_M)
+            self.brk, c(coef.transpose(1, 2, 0)), c(self.seg[:, [0, 1, 2, 3, 4, 5, 7]]), self.seg[:, 6].astype(i32), c(p[:, [1, 2, 5, 6, 7, 8]]),
+            (p[:, [3, 4, 9]] > 0) @ np.array([1, 2, 4], np.uint8), self.rib.astype(i32), self.order.astype(i32), CELL_M, LEVEL_M)
 
     def at(self, xy, of=None):
         """The surface at the points xy (n, 2) (At): of the road whose band each is deepest in, or as ribbon of (one, or one a
         point) has it: nan where that ribbon's own band does not reach."""
         x, y = np.asarray(xy, np.float64).reshape(-1, 2).T
+        if self.kernel is None:
+            n = len(x)
+            return At(np.full(n, np.nan), np.full((n, 2), np.nan), np.full(n, -1, np.int32), np.full(n, np.inf), np.zeros(n, np.int32))
         z, gx, gy, out, own, count = self.kernel.at(x, y, None if of is None else np.atleast_1d(np.asarray(of)).astype(np.int32))
         return At(z, np.c_[gx, gy], own, out, count)
 
@@ -239,7 +269,7 @@ class Surface:
         stations. Inside a corner the two legs' edges cross: a place on the other leg's pavement is left out."""
         rib = self.ribbons[i]
         s = np.linspace(0.0, rib.length, max(int(np.ceil(rib.length / step)), 1) + 1)
-        xy = self.on(i, s, side * rib.half(s))
+        xy = self.on(i, s, side * rib.sides[0 if side > 0 else 1](s))
         got = self.at(xy, i)
         keep = got.out >= -0.05
         return np.c_[xy, got.z][keep], s[keep]
@@ -252,6 +282,97 @@ def surface(strips):
     rank = np.empty(len(ribs), np.int64)
     rank[sorted(range(len(ribs)), key=lambda i: ([-v for v in strips[i].rank], strips[i].at[0].tolist()))] = np.arange(len(ribs))
     return Surface(ribs, rank)
+
+
+def ground(strips, plans):
+    """The Surface of what of the roads strips lies on the ground: where a plan of plans [(feature id, grading.Plan)] is of that road and
+    along it, as wide on each side as the plan is built. It goes on past the end of such a stretch as far as its band (a deck's
+    start), at a tunnel's cover by the joint alone. A tunnel's open section yields to a road at another level."""
+    by = {}
+    for fid, p in plans:
+        by.setdefault(_outputs.road_of(_grading._tunnel_feature(str(fid))), []).append(p)
+    out, o = [], _outputs
+    for st in strips:
+        roads = {o.road_of(f) for f, _m, _a in st.parts}
+        got = [g for road in sorted(roads) for p in by.get(road, ()) for g in [_along(st, p)] if g is not None]
+        for a, b, trench, at, wide in _stretches(st, got):
+            cut = _between(st.at, a, b)
+            tube = [not trench and _covered(st, v) for v in (a, b)]
+            rib = Ribbon(cut[:, [o.X, o.Y]], cut[:, o.S] - a, (cut[:, o.Z], cut[:, o.GRADE]), cut[:, o.LEAN], (at - a, wide),
+                         [_roads.PORTAL_JOIN_M if t else np.inf for t in tube], trench)
+            out.append((([-v for v in st.rank], st.at[0].tolist(), a), rib))
+    out.sort(key=lambda q: q[0])
+    return Surface([r for _k, r in out])
+
+
+def _between(at, a, b):
+    """The strip's samples at between the stations a and b, with one of its own at each of the two: on its solved curve."""
+    o, s = _outputs, at[:, _outputs.S]
+    ends = np.array([a, b])
+    row = np.stack([np.interp(ends, s, v) for v in at.T], axis=1)
+    z = CubicHermiteSpline(s, at[:, o.Z], at[:, o.GRADE])
+    row[:, o.Z], row[:, o.GRADE] = z(ends), z(ends, 1)
+    mid = (s > a + NEAR_M) & (s < b - NEAR_M)
+    return np.concatenate([row[:1], at[mid], row[1:]])
+
+
+def _covered(st, s):
+    """Is the station s of the strip st in a tunnel, or at its entrance?"""
+    v = st.at[:, _outputs.S]
+    return any(m == "cut" and v[a] - NEAR_M <= s <= v[b] + NEAR_M for (_f, m, a), b in zip(st.parts, st.to()))
+
+
+def _along(st, p):
+    """(stations (k,), half widths (k, 2) left and right, trench) of the plan p along the strip st, ascending; None where it runs beside it."""
+    o, xy = _outputs, np.asarray(p.xy, np.float64)[:, :2]
+    line = st.at[:, [o.X, o.Y]]
+    lo, hi = np.minimum(line[:-1], line[1:]), np.maximum(line[:-1], line[1:])
+    near = np.flatnonzero(((hi >= xy.min(0) - NEAR_M) & (lo <= xy.max(0) + NEAR_M)).all(1))
+    if not len(near):
+        return None
+    a, d = line[near], line[near + 1] - line[near]
+    q = xy[:, None] - a[None]
+    t = np.clip((q * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
+    r = dnp.hypot(q[..., 0] - t * d[:, 0], q[..., 1] - t * d[:, 1])
+    k = r.argmin(1)
+    i = np.arange(len(xy))
+    g = near[k]
+    s = st.at[g, o.S] + t[i, k] * (st.at[g + 1, o.S] - st.at[g, o.S])
+    on = r[i, k] <= NEAR_M
+    if on.sum() < 2:
+        return None
+    more = 0.0 if p.widen is None else np.asarray(p.widen, np.float64)
+    less = np.zeros((len(xy), 2))
+    if p.cut is not None and p.cut.shape[1] >= 12:
+        c = np.nan_to_num(np.asarray(p.cut, np.float64)[:, 8:12])
+        less = np.c_[np.r_[c[:, 0], c[-1, 1]], np.r_[c[:, 2], c[-1, 3]]]
+    wide = np.minimum(np.reshape(p.road_half + more, (-1, 1)), np.maximum(np.reshape(p.half + more, (-1, 1)) - less, 0.0))
+    s, wide = s[on], np.broadcast_to(wide, less.shape)[on]
+    if s[-1] < s[0]:
+        s, wide = s[::-1], wide[::-1, ::-1]
+    keep = np.r_[True, np.diff(np.maximum.accumulate(s)) > 1e-3]
+    if keep.sum() < 2:
+        return None
+    return s[keep], wide[keep], bool(p.open_tunnel or p.tunnel_section)
+
+
+def _stretches(st, plans):
+    """[(first station, last, trench, stations (k,), half widths (k, 2))] of the strip st's stretches with a plan (_along's plans): the
+    cells' copies of one plan are one, and a trench is a stretch of its own."""
+    out = []
+    for trench in (False, True):
+        mine = sorted((p for p in plans if p[2] == trench), key=lambda p: (p[0][0], -p[0][-1]))
+        runs = []
+        for at, wide, _t in mine:
+            if runs and at[0] <= runs[-1][0][-1] + NEAR_M:
+                new = at > runs[-1][0][-1] + 1e-3
+                runs[-1] = np.r_[runs[-1][0], at[new]], np.r_[runs[-1][1], wide[new]]
+            else:
+                runs.append((at, wide))
+        for at, wide in runs:
+            if at[-1] - at[0] > NEAR_M:
+                out.append((float(at[0]), float(at[-1]), trench, at, wide))
+    return sorted(out, key=lambda q: q[0])
 
 
 def _turns(d):
