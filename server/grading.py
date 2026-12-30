@@ -4283,27 +4283,31 @@ class _Planner:
 
     def _road_surface(self, keys, roads_only):
         """The roads of cells keys as one surface where they lie on the ground (grade3d.ribbons.ground, #1100): their pieces as solved,
-        where they have plans (_plans_of). None where no road is. Kept per cell set, as _plan_set's."""
+        where they have plans (_plans_of). None where no road is. Kept per cell set for as long as its cells' plans and pieces are the
+        ones it was made of. A cell short of something is read as short at each call (its marks), and its surface is made once."""
         mk = (tuple(sorted(str(k) for k in keys)), bool(roads_only))
+        of = []
+        for k in sorted(keys, key=str):
+            # (a cell's roads' plans of another region are mapped anew at each read: that region's own)
+            ps = (self._foreign(k) or self)._cell_road_plans(k) if roads_only else self._cell_plans(k)
+            of += [*(p for _f, p in ps), *(self._cell_strips(k) or ())]
         memo = self.__dict__.setdefault("_road_surfaces", OrderedDict())
         with self.lock:
-            if mk in memo:
+            had = memo.get(mk)
+            if had is not None and len(had[0]) == len(of) and all(a is b for a, b in zip(had[0], of)):
                 memo.move_to_end(mk)
-                return memo[mk]
+                return had[1]
         from grade3d import outputs as _outputs
         from grade3d import ribbons as _ribbons
-        import revisit
-        gaps = getattr(_GAPS, "n", 0)
-        with revisit.scope() as b:
-            named = self._plans_of(keys, roads_only)
-            recs = [self._cell_strips(k) for k in keys]
+        named = self._plans_of(keys, roads_only)
+        recs = [self._cell_strips(k) for k in keys]
         got = _ribbons.ground(_outputs.joined([st for r in recs for st in r or ()]), [(k[0], named[k]) for k in sorted(named)])
         got = got if got.ribbons else None
-        if all(r is not None for r in recs) and not (b.n or b.lidar) and getattr(_GAPS, "n", 0) == gaps:
-            with self.lock:
-                memo[mk] = got
-                while len(memo) > PLAN_SETS_MAX:
-                    memo.popitem(last=False)
+        with self.lock:
+            memo[mk] = of, got
+            memo.move_to_end(mk)
+            while len(memo) > PLAN_SETS_MAX:
+                memo.popitem(last=False)
         return got
 
     def _under_pack(self, keys):
