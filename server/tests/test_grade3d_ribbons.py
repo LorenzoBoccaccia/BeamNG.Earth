@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import fast  # noqa: E402
 from grade3d import curves  # noqa: E402
 from grade3d.ribbons import BAND_M, Ribbon, Surface  # noqa: E402
 
@@ -292,3 +293,38 @@ def test_a_point_on_no_road_has_no_height():
     line = _line((0, 0), (50, 0))
     got = Surface([Ribbon(*line, (0.0, 0.0), 0.0, 3.0)]).at([(25.0, 3.0 + BAND_M + 0.1), (-9.0, 0.0), (25.0, 4.0)])
     assert np.isnan(got.z[:2]).all() and (got.own[:2] == -1).all() and abs(got.out[2] - 1.0) < 1e-9
+
+
+# ---- the kernel ----
+
+def test_the_answers_do_not_depend_on_the_threads_or_the_other_points():
+    sf = Surface(_merge())
+    xy = np.random.default_rng(7).uniform((-160, -30), (160, 30), (20000, 2))
+    ef = fast._ef
+    try:
+        got = []
+        for n in (1, 2, 8):
+            ef.set_native_threads(n)
+            got.append(sf.at(xy))
+    finally:
+        ef.set_native_threads(0)
+    part = sf.at(xy[5000:5100])
+    for name in ("z", "grad", "own", "out", "count"):
+        a, b, c = (getattr(g, name) for g in got)
+        assert np.array_equal(a, b, equal_nan=True) and np.array_equal(a, c, equal_nan=True), name
+        assert np.array_equal(a[5000:5100], getattr(part, name), equal_nan=True), name
+
+
+def test_a_point_that_is_no_place_has_no_height():
+    got = Surface(_merge()).at([(np.nan, 0.0), (0.0, np.inf), (1e9, -1e9)])
+    assert np.isnan(got.z).all() and (got.own == -1).all() and np.isinf(got.out).all() and (got.count == 0).all()
+    assert len(Surface(_merge()).at(np.zeros((0, 2))).z) == 0
+
+
+def test_the_kernel_refuses_tables_and_points_that_do_not_fit():
+    sf = Surface(_merge())
+    with pytest.raises(ValueError):
+        sf.at(np.zeros((5, 2)), [0, 1])
+    one, i32 = np.zeros(1), np.zeros(1, np.int32)
+    with pytest.raises(ValueError):                         # (a chord of a piece that is not there)
+        fast._ef.RoadSurface(one, np.zeros((1, 6, 4)), np.zeros((1, 7)), i32 + 1, np.zeros((1, 4)), np.zeros(1, np.uint8), i32, i32, 16.0, 1.0)
