@@ -45,6 +45,7 @@ sides at two levels: "a large jump to join unless we get them an approximate ini
 - A junction solved before stays as it is: a connector asked later starts from the height, grade and cross slope it was left
   with, where its heights end (more of the map read may have its core longer or shorter: _known_ends)."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import time
 
 import numpy as np
@@ -111,6 +112,23 @@ def _slope(ch, x):
     return np.asarray(_curves.basis(ch["curve"], ch["s"], 1) @ x[:ch["curve"].n_control]).ravel()
 
 
+def _digest(v, h):
+    """The content of v (numbers, names, arrays, None, and lists and dicts of them) into the hash h."""
+    if isinstance(v, np.ndarray):
+        h.update(repr((v.dtype.str, v.shape)).encode())
+        h.update(np.ascontiguousarray(v).tobytes())
+    elif isinstance(v, dict):
+        _digest([x for kv in sorted(v.items()) for x in kv], h)
+    elif isinstance(v, (list, tuple)):
+        h.update(b"[%d" % len(v))
+        for x in v:
+            _digest(x, h)
+    elif v is None or isinstance(v, (str, bool, int, float, np.generic)):
+        h.update((repr(v) + ";").encode())
+    else:
+        raise TypeError("no digest of a %s" % type(v).__name__)
+
+
 def _why(r):
     """The groups of the rows that contradict each other in a program with no answer, the heaviest first."""
     y = np.abs(r.ray) if r.ray is not None else np.zeros(0)
@@ -119,7 +137,7 @@ def _why(r):
 
 
 class Junctions:
-    def __init__(self, network, samples, problem, given=None, leans=None, grades=None, cuts=None):
+    def __init__(self, network, samples, problem, given=None, leans=None, grades=None, cuts=None, tested=None):
         n = len(samples)
         self.net, self.sm, self.pr = network, samples, problem
         self.given = np.full(n, np.nan) if given is None else np.asarray(given, np.float64)
@@ -142,6 +160,7 @@ class Junctions:
         self.deck = np.isin(kind, _gsh.STRUCTURES)
         self.own = {}                       # (_lines)
         self.one = set()                    # ({(sample, sample)}: the ends of the connectors whose two junctions are one, settle)
+        self.tested = {} if tested is None else tested      # (_apart's, of this area and of the others solved before)
         self.settled = False
         self.ends = {}                      # ({(core, which end): (height, grade, cross slope)} where a junction solved leaves a
                                             # road to a connector)
@@ -636,11 +655,37 @@ class Junctions:
 
     def _apart(self, roots):
         """{connector}: those of the junctions roots where one's road is off its meeting place in the first solve of its program: it
-        cannot be there within its laws."""
+        cannot be there within its laws. self.tested {a junction's roads as they are posed (_digest): [(which of them, which end)]}: one
+        asked again, by the next map cell, is not solved again."""
         chains, cps, why = self._pose(roots)
-        if not chains:
-            return set()
-        chains, _cps, _why, _problem_, lp, progs = self._programs(chains, cps, why, len(roots))
+        own, at = [[] for _ in roots], []       # (own: each junction's chains; at: a chain's place among its junction's)
+        for c, ch in enumerate(chains):
+            at.append(len(own[ch["piece"]]))
+            own[ch["piece"]].append(c)
+        ties = [[] for _ in roots]
+        for c in cps:
+            ties[chains[c[0]]["piece"]].append((at[c[0]], c[1], at[c[2]], *c[3:]))
+        keys = []
+        for mine, tie in zip(own, ties):
+            h = hashlib.blake2b(digest_size=16)
+            _digest([{k: v for k, v in chains[c].items() if k not in ("piece", "path", "first", "name", "core")} for c in mine] + tie, h)
+            keys.append(h.digest())
+        new = {n: i for i, n in enumerate(n for n, k in enumerate(keys) if k not in self.tested)}
+        if new:
+            to = {c: i for i, c in enumerate(c for c, ch in enumerate(chains) if ch["piece"] in new)}
+            ks = [k for k, c in enumerate(cps) if c[0] in to]
+            got = self._missed([{**chains[c], "piece": new[chains[c]["piece"]], "core": c} for c in to],
+                               [(to[cps[k][0]], cps[k][1], to[cps[k][2]], *cps[k][3:]) for k in ks], [why[k] for k in ks], len(new))
+            for n in new:
+                self.tested[keys[n]] = [(at[c], end) for c, end in got if chains[c]["piece"] == n]
+        of = {(ln.a, 1): k for k, ln in enumerate(self.all)} | {(ln.b, 0): k for k, ln in enumerate(self.all)}
+        out = {of[chains[mine[i]]["core"], end] for mine, k in zip(own, keys) for i, end in self.tested[k]}
+        # (one with a junction solved before is not for this one to say: that junction's own test had this one in it)
+        return {k for k in out if not {int(self.of[self.all[k].a]), int(self.of[self.all[k].b])} & self.had}
+
+    def _missed(self, chains, cps, why, count):
+        """[(the chain's "core", which end)]: the meeting places the roads chains of count junctions miss, _apart's."""
+        chains, _cps, _why, _problem_, lp, progs = self._programs(chains, cps, why, count)
         first, meets = lp.A.shape[1] - 6 * len(lp.lay["meets"]), lp.lay["meets"]
 
         def missed(g):
@@ -651,11 +696,7 @@ class Junctions:
             if r.status != "Optimal":                   # (it contradicts itself: joined to another it would still)
                 return ()
             return {meets[(c - first) % (3 * len(meets)) // 3] for c in g.cols[at[r.x[at] > MEET_M]].tolist()}
-        out, of = set(), {(ln.a, 1): k for k, ln in enumerate(self.all)} | {(ln.b, 0): k for k, ln in enumerate(self.all)}
-        for got in _map(missed, progs):
-            out |= {of[chains[c]["core"], end] for c, end in got}
-        # (one with a junction solved before is not for this one to say: that junction's own test had this one in it)
-        return {k for k in out if not {int(self.of[self.all[k].a]), int(self.of[self.all[k].b])} & self.had}
+        return [(chains[c]["core"], end) for got in _map(missed, progs) for c, end in sorted(got)]
 
     def _junctions(self, roots):
         """The junctions roots, each a program: the heights of their cores and of the roads' ends past them, and self.ends."""

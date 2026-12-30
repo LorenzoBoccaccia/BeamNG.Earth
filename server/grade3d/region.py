@@ -66,6 +66,7 @@ class _Parts:
 
     def __init__(self):
         self.lock, self.parts, self.asked = threading.RLock(), [], {}
+        self.tested = {}                    # (junctions.Junctions.tested)
         self.area = None                    # (_posed's last: the next asking is mostly round the same roads)
 
     def add(self, part):
@@ -296,7 +297,7 @@ def _solve(planner, key, pts, got):
         _read, net, sm, pr = posed
         want = np.isfinite(tree.query(sm.xy, distance_upper_bound=NEAR_M)[0])
         known = (*_given(net, sm, got.parts), _cuts(planner, sm))
-        js = junctions.Junctions(net, sm, pr, *known)
+        js = junctions.Junctions(net, sm, pr, *known, tested=got.tested)
         beyond = lambda out: _tiles_round(planner, *_needs(net, sm, out)) - read
         more = beyond(js.extent(want))
         if not more:                    # (the junctions next to those asked for are read: which of them are one)

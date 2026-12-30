@@ -160,7 +160,7 @@ def test_a_cell_is_solved_once(monkeypatch):
 def test_the_junctions_are_made_once_for_each_map_read(monkeypatch):
     # (#1032: once to see how far they reach and again to be solved, 12 of the 54 at Vienna's Suedtiroler Platz)
     made, posed, init, pose = [], [], junctions.Junctions.__init__, region._posed
-    monkeypatch.setattr(junctions.Junctions, "__init__", lambda js, net, sm, *a: made.append(sm) or init(js, net, sm, *a))
+    monkeypatch.setattr(junctions.Junctions, "__init__", lambda js, net, sm, *a, **kw: made.append(sm) or init(js, net, sm, *a, **kw))
     monkeypatch.setattr(region, "_posed", lambda *a: posed.append(pose(*a)) or posed[-1])
     part, = region.solved(_Planner(_city(-800, 800)), [mapcells.cell_of(45.0, 7.0)])
     assert part.diagnostics["rounds"] == [len(sm) for _read, _net, sm, _pr in posed] and part.diagnostics["posing"] > 0.0

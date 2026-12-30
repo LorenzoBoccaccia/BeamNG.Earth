@@ -292,6 +292,21 @@ def test_joining_two_junctions_cuts_neither():
     assert not [k for k in js.all if js.of[k.a] == js.of[k.b]]
 
 
+def test_a_junction_tested_for_an_earlier_asking_is_not_solved_again_for_the_next(monkeypatch):
+    # (Prague: 154 tests of 102 junctions, a third of its solve's time)
+    net, sm, pr, js = _posed(_stack(600.0) + _bridge(-300.0, "a"))
+    solved, missed = [], junctions.Junctions._missed
+    monkeypatch.setattr(junctions.Junctions, "_missed", lambda self, chains, *a: solved.append(len(chains)) or missed(self, chains, *a))
+    roots = sorted(set(js.of.tolist()))
+    first = js._apart(roots)
+    later = junctions.Junctions(net, sm, pr, tested=js.tested)
+    assert later._apart(roots) == first and len(solved) == 1
+    # (another height asked of one road there: that junction's test alone is another)
+    pr.chains[_path(net, "two")]["t"] = pr.chains[_path(net, "two")]["t"] + 1.0
+    later._apart(roots)
+    assert len(solved) == 2 and 0 < solved[1] < solved[0]
+
+
 def test_what_is_asked_later_meets_what_was_solved():
     # (one junction and its connectors alone, then the rest, its heights and cross slopes given: the same world)
     ms = _stack(600.0) + _bridge(-300.0, "a") + _bridge(-900.0, "b") + [_m("w", _line(-1500, 0, -600, 0))]
