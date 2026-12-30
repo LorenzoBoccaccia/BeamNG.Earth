@@ -4,7 +4,8 @@
                                                     solve yet); given, leans, grades (N,): the heights and cross slopes already
                                                     solved and the grades where a junction solved leaves a road, NaN at the
                                                     others; cuts (N,) bool: where a road on the ground may be cut
-    Junctions.extent(want (N,) bool) -> (N,) bool   the samples that answering the wanted ones takes
+    Junctions.extent(want (N,) bool) -> (N,) bool   the samples that answering the wanted ones takes, before any are joined
+    Junctions.settle() -> (N,) bool                 the same, once the junctions that cannot be solved apart are one
     Junctions.place() -> z                          their heights; NaN elsewhere, and where there is no answer (self.failed)
 
 The user, 2026-12-24: "by construction we solve the intersection - we solve intersection tilt + ground connectors to other
@@ -29,10 +30,16 @@ sides at two levels: "a large jump to join unless we get them an approximate ini
 - A road on the ground with no intersection within FAR_M of a place is cut there too: a core of its own, tied to nothing. The
   places are the map's own (region._cuts), so they are the same however much of it is read. Without them a railway that
   crosses nothing was one piece to its far end: Compiegne's read 17 km of it, over 73 map cells, for a roundabout.
-- A junction's program (solve.program) holds its cores and each connector whole, to the next core (FAR_M of it at most), where it aims at the
-  road's own height and grade: so it knows what its own end costs the road that goes on. Held to half of it, Bologna's
-  junction at the trunk's tunnel left a ramp 7 m to climb in the 95 m to the next, 25 m too few, and it began with a 0.9 g
-  crest. In the air both sides aim at one line, from the one starting height to the other (_aim).
+- The junctions either side of a connector meet at a place half way along it (_meets; FAR_M from each where it is longer than
+  that both ways): its height, its grade and its bend there are those of the connector's own line, solved with nothing at its ends and
+  with the roads along it (_lines), so they are read off the map alone and are within its laws. A junction's program (solve.program) holds its cores and
+  each connector as far as that place, and is held to it there. So the connector has a curve within its laws whatever the two
+  junctions do: the one's half and the other's. Each only aiming at the next one's end, Compiegne's fork and overpass left
+  15 m of road 1.4 m to climb, 1.3 g past the drive law (#1097).
+- Where a junction cannot hold such a place within its drive and grade laws (_apart), it and the junction the connector goes to are
+  one, and so is the road between (settle). Each is tested by itself, as if no other were joined, and once: whether two are one hangs on the
+  map alone, never on what else is asked or on the heights a junction was solved to. So the junctions next to those asked for are
+  tested too, but a cut's: a road there meets nothing, and is on its own line.
 - Then each connector is one curve of its own, from the height, the grade and the cross slope the one junction leaves it with
   to the other's. The connectors the junctions were solved with are nobody's answer: each core's end has one height and grade.
 - A junction solved before stays as it is: a connector asked later starts from the height, grade and cross slope it was left
@@ -50,6 +57,7 @@ from . import curves as _curves, problem as _problem, solve as _solve
 KNOT_M = _curves.MIN_KNOT_M             # m: the shortest piece of a curve
 ROOM_M = 4.0 * KNOT_M                   # m: the shortest connector but a street's on its ground: four pieces of a curve, so it has
                                         # control heights of its own between the heights and grades of its two ends
+MEET_M = 1.0e-3                         # m: a junction that comes this near its meeting places holds them
 FAR_M = 500.0                           # m: a road on the ground is cut where nothing meets it this far either way (the user's 500 m)
 
 
@@ -131,7 +139,9 @@ class Junctions:
         self.want = np.zeros(n, bool)
         kind = np.array([m.kind for m in network.members], dtype=object)[samples.member]
         self.deck = np.isin(kind, _gsh.STRUCTURES)
-        self.own = {}                       # (_roads)
+        self.own = {}                       # (_lines)
+        self.one = set()                    # ({(sample, sample)}: the ends of the connectors whose two junctions are one, settle)
+        self.settled = False
         self.ends = {}                      # ({(core, which end): (height, grade, cross slope)} where a junction solved leaves a
                                             # road to a connector)
         self._cores()
@@ -170,7 +180,8 @@ class Junctions:
         # roads were the ends of junctions, all of them one, of which a part was solved)
         ends = np.unique(np.r_[off[:-1], off[1:] - 1])
         ends = ends[np.isin(ends, sides)]
-        t, hard = np.r_[t, np.c_[ends, ends]], np.r_[hard, np.ones(len(ends), bool)]
+        one = np.array(sorted(self.one), np.int64).reshape(-1, 2)
+        t, hard = np.r_[t, np.c_[ends, ends], one], np.r_[hard, np.ones(len(ends), bool), np.zeros(len(one), bool)]
         met = np.zeros(len(off) - 1, bool)  # (a road that meets no other and runs along one: a core where that starts)
         met[self.pid[t]] = True
         for v in np.unique(sides).tolist():
@@ -366,16 +377,20 @@ class Junctions:
         least = KNOT_M if street and not self.deck[self.off[p] + i:self.off[p] + j + 1].any() else ROOM_M
         return s[j] - s[i] >= max(least, sum(self._climbs(p, i, j)))
 
-    def _stretches(self, p):
-        """[(first sample, last sample, core, the connector before it, the one after it)] of path p: each core with its
-        connectors, FAR_M of each at most, and the road past the last of them."""
-        ids, links = self.of_path[p]
-        s = self.sm.s[self.sm.of(p)]
-        last = len(s) - 1
+    def _meets(self, ln):
+        """(k, k'): the samples of ln's path where the junction at its start and the one at its end hold its road's own line: one place
+        half way, or each FAR_M from its own core where the connector is longer than twice that."""
+        s = self.sm.s[self.sm.of(ln.path)]
+        mid = ln.i + int(np.argmin(np.abs(s[ln.i:ln.j + 1] - 0.5 * (s[ln.i] + s[ln.j]))))
+        mid = min(max(mid, ln.i + 1), max(ln.j - 1, ln.i + 1))
+        return (min(mid, int(np.searchsorted(s, s[ln.i] + FAR_M, side="right")) - 1), max(mid, int(np.searchsorted(s, s[ln.j] - FAR_M))))
 
-        def far(k, end):                    # (the connector's sample furthest from its core's own end k, to its other end)
-            return max(end, int(np.searchsorted(s, s[k] - FAR_M))) if end < k else min(end, int(np.searchsorted(s, s[k] + FAR_M, side="right")) - 1)
-        return [(far(a.j, a.i) if a else 0, far(b.i, b.j) if b else last, q, a, b) for q, a, b in zip(ids, [None] + links, links + [None])]
+    def _stretches(self, p):
+        """[(first sample, last sample, core, the connector before it, the one after it)] of path p: each core with its connectors
+        as far as they are its (_meets), and the road past the last of them."""
+        ids, links = self.of_path[p]
+        last = int(self.off[p + 1] - self.off[p]) - 1
+        return [(self._meets(a)[1] if a else 0, self._meets(b)[0] if b else last, q, a, b) for q, a, b in zip(ids, [None] + links, links + [None])]
 
     def _aim(self, p):
         """(k,): what a height of path p that costs no earthwork is measured from: its starting height; along a connector in the
@@ -387,12 +402,39 @@ class Junctions:
                 out[ln.i:ln.j + 1] = np.interp(s[ln.i:ln.j + 1], s[[ln.i, ln.j]], out[[ln.i, ln.j]])
         return np.where(ch["ground"], ch["t"], out)
 
-    def _roads(self, paths):
-        """self.own {path: its heights with nothing tied to it}: of the paths with a drive law, whose terrain may not hold it, so
-        both sides of a connector aim at one road that does."""
-        paths = [p for p in sorted(paths) if p not in self.own and (np.asarray(self.pr.chains[p]["drive"]) > 0).any()]
-        chains = [self._part(p, 0, int(self.off[p + 1] - self.off[p]) - 1, n) for n, p in enumerate(paths)]
-        self.own.update((ch["path"], z) for ch, _x, z in self._solved(chains, [], [], len(chains), "road alone", None))
+    def _windows(self, js):
+        """{(connector, its first sample, its last)}: the stretches whose own lines hold the meeting places of the junctions js: each
+        connector of theirs, whole or as far as it is the one's (_meets), and those of the roads along it."""
+        out, todo = set(), [(k, e) for k, ln in enumerate(self.all) for e, q in enumerate((ln.a, ln.b)) if int(self.of[q]) in js]
+        while todo:
+            k, e = todo.pop()
+            ln = self.all[k]
+            u, v = self._meets(ln)
+            w = (k, ln.i, ln.j) if u == v else (k, v, ln.j) if e else (k, ln.i, u)
+            if w not in out:
+                out.add(w)
+                todo += [(m, x) for m in self.beside.get(k, ((), ()))[0] for x in (0, 1)]
+        return out
+
+    def _lines(self, js):
+        """self.own {(path, sample): (height, grade, bend z'')} at the meeting places of the junctions js: of each connector's own line,
+        solved with nothing at its ends, the roads along each other together: apart, a viaduct's was lower over its
+        street's than the clearance between them. Its terrain may be past its laws; the line is not."""
+        wins = []
+        for k, a, b in sorted(self._windows(js)):
+            ln = self.all[k]
+            meet = [v for v in dict.fromkeys(self._meets(ln)) if a <= v <= b]
+            if any((ln.path, v) not in self.own for v in meet):
+                wins.append((ln, a, b, meet))
+        chains, at = [], {}
+        for ln, a, b, meet in wins:
+            at.update((int(self.off[ln.path]) + v, (len(chains), v - a)) for v in range(a, b + 1))
+            chains.append(self._part(ln.path, a, b, len(chains), beside=None, meet_at=meet))
+        cps, why, count = self._along(chains, at, np.full(len(self.sm), np.nan))
+        for ch, x, _z in self._solved(chains, cps, why, count, "road alone", None):
+            for v in ch["meet_at"]:
+                s, c = [float(ch["s"][v - ch["first"]])], ch["curve"]
+                self.own[ch["path"], v] = tuple(float((_curves.basis(c, s, d) @ x[:c.n_control])[0]) for d in range(3))
 
     # ---- what is asked ----
 
@@ -400,6 +442,42 @@ class Junctions:
         """The module's docstring."""
         self.want = np.asarray(want, bool) & ~np.isfinite(self.given)
         links, js, lone = self._asked()
+        return self._samples(links, js | self._next(js), lone)
+
+    def settle(self):
+        """The module's docstring: tests the junctions asked for, those they are one with and those next to them (_apart), and joins them.
+        self.one, and with it the cores, are the joined ones' after it."""
+        self.settled = True
+        links, js, lone = self._asked()
+        out, own, tested = self._samples(links, js, lone), set(), set()     # (own: the connectors whose two junctions are one)
+        while True:
+            new = (js | self._next(js)) - tested
+            if not new:
+                break
+            out |= self._samples((), new, ())
+            tested |= new
+            own |= self._apart(sorted(new - self._bare()))
+            pairs = [{int(self.of[self.all[k].a]), int(self.of[self.all[k].b])} for k in own]
+            while any(p & js and p - js for p in pairs):
+                js |= set().union(*(p for p in pairs if p & js))
+        if own:
+            self.one |= {tuple(int(self.off[ln.path]) + v for v in (ln.i, ln.j)) for ln in (self.all[k] for k in own)}
+            self._cores()
+            out |= self._samples(*self._asked())
+        return out
+
+    def _next(self, js):
+        """{the junctions, not solved before, a connector from one of js goes to}, but a cut's."""
+        ends = [(int(self.of[ln.a]), int(self.of[ln.b])) for ln in self.all]
+        return {v for a, b in ends for u, v in ((a, b), (b, a)) if u in js} - js - self.had - self._bare()
+
+    def _bare(self):
+        """{the junctions that are a cut of a road that meets nothing there}."""
+        return {int(self.of[q]) for q, (p, a, b) in enumerate(self.cores) if self.cuts[self.off[p] + a:self.off[p] + b + 1].any()}
+
+    def _samples(self, links, js, lone):
+        """(N,) bool: the samples of the connectors links, the junctions js, each with its connectors as far as they are its, and the
+        roads lone."""
         out = np.zeros(len(self.sm), bool)
         for ln in links:
             out[self.off[ln.path] + ln.i:self.off[ln.path] + ln.j + 1] = True
@@ -410,6 +488,8 @@ class Junctions:
                     out[o + i0:o + i1 + 1] = True
                     if self.cuts[o + a:o + b + 1].any():    # (it is one only while nothing meets the road within FAR_M)
                         out[o:o + len(s)] |= (s >= s[a] - FAR_M) & (s <= s[b] + FAR_M)
+        for k, a, b in self._windows(js):
+            out[self.off[self.all[k].path] + a:self.off[self.all[k].path] + b + 1] = True
         for p in lone:
             out[self.off[p]:self.off[p + 1]] = True
         return out
@@ -443,19 +523,13 @@ class Junctions:
 
     def place(self):
         """The module's docstring."""
+        if not self.settled:
+            self.settle()
         links, js, lone = self._asked()
         self._junctions(sorted(js))
         self._connect(links)
         self._lone(lone)
         return self.z
-
-    def _line(self, p, k):
-        """(height, grade) of the line a connector of path p aims along (_roads, else _aim) at its sample k."""
-        s, z = self.sm.s[self.sm.of(p)], self.own.get(p)
-        if z is None:
-            z = self._aim(p)
-        a, b = max(0, k - 1), min(len(s) - 1, k + 1)
-        return float(z[k]), float((z[b] - z[a]) / (s[b] - s[a]))
 
     def _part(self, p, i0, i1, piece, more=(), **kw):
         """The chain of the samples i0 .. i1 of path p, in the program's piece; more: stations its curve has breakpoints at."""
@@ -468,10 +542,10 @@ class Junctions:
             ch["events"] = np.sort(np.r_[ev[np.abs(ev[:, None] - np.asarray(more)).min(axis=1) >= KNOT_M], more])
         return ch
 
-    def _junctions(self, roots):
-        """The junctions roots, each a program: the heights of their cores and of the roads' ends past them, and self.ends."""
+    def _pose(self, roots):
+        """(chains, couplings, their why) of the junctions roots, each one's its number in roots ("piece")."""
         number, chains, where, out = {r: n for n, r in enumerate(roots)}, [], {}, {}
-        self._roads({self.cores[q][0] for q, r in enumerate(self.of.tolist()) if r in number})
+        self._lines(set(roots))
         for p in self.of_path if roots else ():
             s = self.sm.s[self.sm.of(p)]
             for i0, i1, q, a, b in self._stretches(p):
@@ -484,12 +558,11 @@ class Junctions:
                     if self.link[self.off[p] + i] >= 0:
                         out.setdefault(int(self.off[p]) + i, {})[n] = len(chains), i - i0
                 L, x, y = (float(s[k] - s[i0]) for k in (i1, u, v))
-                aim = [(at, *self._line(p, k), float(abs(s[own] - s[k]))) for ln, at, k, own in
-                       ((a, 0.0, i0, u), (b, L, i1, v)) if ln]
+                meet = [(at, end, self.own[p, k]) for ln, at, end, k in ((a, 0.0, 0, i0), (b, L, 1, i1)) if ln]
                 # (each connector two pieces of its curve of its own)
                 more = ([0.5 * x, x] if x >= 2.0 * KNOT_M else []) + ([y, 0.5 * (y + L)] if L - y >= 2.0 * KNOT_M else [])
                 chains.append(self._part(p, i0, i1, n, more, core=q, own=(u - i0, v - i0), left=(a is not None, b is not None),
-                                         kept=(x, y), aim=aim))
+                                         kept=(x, y), meet=meet))
         cps, why, z = [], [], np.where(np.isfinite(self.given), self.given, self.z)
         for c, w, along in zip(self.pr.couplings, self.pr.why, self.along) if chains else ():
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
@@ -506,6 +579,43 @@ class Junctions:
             elif x is not None and y is not None:
                 cps.append((x[0], a - int(self.off[c[0]]) - x[1], y[0], b - int(self.off[c[2]]) - y[1]) + tuple(c[4:]))
                 why.append(w)
+        return chains, cps, why
+
+    def _apart(self, roots):
+        """{connector}: those of the junctions roots at whose meeting places (_meets) one cannot be, held to its drive and grade laws: where the
+        least they are missed by, in m over the half of the connector, is not 0."""
+        chains, cps, why = self._pose(roots)
+        if not chains:
+            return set()
+        chains, _cps, _why, _problem_, lp, progs = self._programs(chains, cps, why, len(roots))
+        law = np.zeros(lp.A.shape[1], bool)
+        on = np.array([g[0] in ("drive", "grade") for g in lp.lay["laws"]["group"]], bool)
+        law[lp.lay["base"]:lp.lay["base"] + 4 * len(on)] = np.tile(on, 4)
+
+        def links(g):
+            rows = [(r, w[1], w[2]) for r, w in enumerate(g.groups) if w is not None and w[0] == "meet"]
+            if not rows:
+                return ()
+            n, k = g.A.shape[1], len(rows)
+            half = [float(ch["s"][-1] - y if end else x) for _r, c, end in rows for ch, (x, y) in [(chains[c], chains[c]["kept"])]]
+            unit = [max(h, 1.0) ** (d % 3) for d, h in enumerate(half)]        # (each place's height, its grade and its bend: rows of three)
+            T = sp.csr_matrix((1.0 / np.array(unit), ([r for r, _c, _e in rows], np.arange(k))), shape=(g.A.shape[0], k))
+            hi = np.where(law[g.cols], 0.0, g.col_hi)
+            r = _solve.highs(_solve.LP(np.r_[np.zeros(n), np.ones(2 * k)], sp.hstack([g.A, -T, T], format="csr"), g.lo, g.hi,
+                                       np.r_[g.col_lo, np.zeros(2 * k)], np.r_[hi, np.full(2 * k, np.inf)], g.groups))
+            if r.status != "Optimal":                   # (it contradicts itself: joined to another it would still)
+                return ()
+            miss = r.x[n:n + k] + r.x[n + k:]
+            return {(chains[c]["core"], end) for (_r, c, end), v in zip(rows, miss) if v > MEET_M}
+        out, of = set(), {(ln.a, 1): k for k, ln in enumerate(self.all)} | {(ln.b, 0): k for k, ln in enumerate(self.all)}
+        for got in _map(links, progs):
+            out |= {of[q] for q in got}
+        # (one with a junction solved before is not for this one to say: that junction's own test had this one in it)
+        return {k for k in out if not {int(self.of[self.all[k].a]), int(self.of[self.all[k].b])} & self.had}
+
+    def _junctions(self, roots):
+        """The junctions roots, each a program: the heights of their cores and of the roads' ends past them, and self.ends."""
+        chains, cps, why = self._pose(roots)
         for ch, x, z in self._solved(chains, cps, why, len(roots), "junction", self.log):
             u, v = ch["own"]
             o = int(self.off[ch["path"]]) + ch["first"]
@@ -575,9 +685,23 @@ class Junctions:
                 continue
             L = float(s[ln.j] - s[ln.i])
             at.update((int(self.off[ln.path]) + v, (len(chains), v - ln.i)) for v in range(ln.i, ln.j + 1))
-            chains.append(self._part(ln.path, ln.i, ln.j, len(chains), L * np.arange(1, 4) / 4.0 if L >= ROOM_M else (), held=[(0.0, 0, ends[0]), (L, 1, ends[1])],
+            # (the breakpoints of its two halves, as the junctions had them)
+            u, v = (float(s[k] - s[ln.i]) for k in self._meets(ln))
+            chains.append(self._part(ln.path, ln.i, ln.j, len(chains), np.unique([0.5 * u, u, v, 0.5 * (v + L)]) if L >= ROOM_M else (), held=[(0.0, 0, ends[0]), (L, 1, ends[1])],
                                      beside=None))
-        cps, why, z = [], [], np.where(np.isfinite(self.given), self.given, self.z)
+        cps, why, count = self._along(chains, at, np.where(np.isfinite(self.given), self.given, self.z))
+        for ch, x, z in self._solved(chains, cps, why, count, "connector", self.links):
+            o = int(self.off[ch["path"]]) + ch["first"]
+            # (its ends too: its first and last metres have heights with it. They are what its junctions left, not its curve's
+            # there, which is that to the solver's rounding: a road solved after it began elsewhere by it, #1099)
+            self.z[o:o + len(z)], self.slope[o:o + len(z)] = z, _slope(ch, x)
+            for k, (_at, _end, left) in zip((o, o + len(z) - 1), ch["held"]):
+                self.z[k], self.slope[k], self.lean[k] = left
+
+    def _along(self, chains, at, z):
+        """(couplings, their why, how many pieces) of the connectors chains, at {sample: (chain, its sample)}: what ties roads along
+        each other, those of them that have their heights already (z) as laws of the others alone; each chain's "piece" is set."""
+        cps, why = [], []
         for c, w, along in zip(self.pr.couplings, self.pr.why, self.along) if chains else ():
             a, b = self._flat(c[0], c[1]), self._flat(c[2], c[3])
             if not along or self.link[a] < 0 and self.link[b] < 0:
@@ -597,13 +721,7 @@ class Junctions:
             piece = connected_components(sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(m, m)), directed=False)[1]
         for ch, g in zip(chains, piece.tolist()):
             ch["piece"] = g
-        for ch, x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
-            o = int(self.off[ch["path"]]) + ch["first"]
-            # (its ends too: its first and last metres have heights with it. They are what its junctions left, not its curve's
-            # there, which is that to the solver's rounding: a road solved after it began elsewhere by it, #1099)
-            self.z[o:o + len(z)], self.slope[o:o + len(z)] = z, _slope(ch, x)
-            for k, (_at, _end, left) in zip((o, o + len(z) - 1), ch["held"]):
-                self.z[k], self.slope[k], self.lean[k] = left
+        return cps, why, int(piece.max(initial=-1)) + 1
 
     def _lone(self, paths):
         """The paths no road meets, each alone."""
@@ -614,24 +732,10 @@ class Junctions:
     def _solved(self, chains, cps, why, count, what, log):
         """[(chain, its unknowns, its heights)] of those with an answer, of count pieces (each chain's "piece") posed as one
         program and solved each by itself. What each is goes to log, self.past, .parted, .joined and .failed, the cross slopes to
-        self.lean; nothing where log is None. They are posed in the order of their own places, and what ties them in theirs: a
-        path's number is its members' least key, another where more of the map is read, and a program in another order is
-        solved to other last bits."""
+        self.lean; nothing where log is None."""
         if not chains:
             return []
-        xy = [ch["xy"].tolist() for ch in chains]
-        order = sorted(range(len(chains)), key=xy.__getitem__)
-        to = {c: n for n, c in enumerate(order)}
-        chains = [chains[c] for c in order]
-        for ch in chains:
-            if "near" in ch:
-                ch["near"] = sorted(ch["near"])
-        cps = [(to[c[0]], c[1], to[c[2]], *c[3:]) for c in cps]
-        rows = sorted(range(len(cps)), key=lambda k: cps[k][:5])
-        cps, why = [cps[k] for k in rows], [why[k] for k in rows]
-        _problem.shape(chains)
-        problem = _problem.Problem(chains, cps, why, [ch["name"] for ch in chains])
-        lp, progs = self._split(problem, count)
+        chains, cps, why, problem, lp, progs = self._programs(chains, cps, why, count)
 
         def run(g):
             t0 = time.perf_counter()
@@ -671,6 +775,24 @@ class Junctions:
         self.past += _solve.past(problem, lp, whole)
         self.parted += _solve.parted(problem, lp, whole)
         return out
+
+    def _programs(self, chains, cps, why, count):
+        """(chains, couplings, their why, Problem, LP, [_Program]) of count pieces. They are posed in the order of their own places, and what ties them in theirs: a
+        path's number is its members' least key, another where more of the map is read, and a program in another order is
+        solved to other last bits."""
+        xy = [ch["xy"].tolist() for ch in chains]
+        order = sorted(range(len(chains)), key=xy.__getitem__)
+        to = {c: n for n, c in enumerate(order)}
+        chains = [chains[c] for c in order]
+        for ch in chains:
+            if "near" in ch:
+                ch["near"] = sorted(ch["near"])
+        cps = [(to[c[0]], c[1], to[c[2]], *c[3:]) for c in cps]
+        rows = sorted(range(len(cps)), key=lambda k: cps[k][:5])
+        cps, why = [cps[k] for k in rows], [why[k] for k in rows]
+        _problem.shape(chains)
+        problem = _problem.Problem(chains, cps, why, [ch["name"] for ch in chains])
+        return (chains, cps, why, problem, *self._split(problem, count))
 
     @staticmethod
     def _split(problem, count):
