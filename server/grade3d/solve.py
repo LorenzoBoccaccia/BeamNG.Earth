@@ -962,53 +962,65 @@ def _slope_map(chains, off, coff, N):
 
 def _surface_rows(problem, off, coff, N, Z, E, bank0):
     """(csr (k, N), rhs (k,), [coupling]) of the "on" couplings (surfaces): the heights, the tangents, the cross slopes."""
-    chains, M, rhs, who = problem.chains, [], [], []
-    for k, c in enumerate(problem.couplings):
-        if c[4] != "on":
-            continue
-        pa, ia, pb, jb, _kind, d, t, (cos, sin), height, tangent = c
-        a, j = int(off[pa]) + ia, int(off[pb]) + jb
-        j1 = min(j + 1, int(off[pb + 1]) - 1)
-        e, b = (1.0 - t) * E[j] + t * E[j1], (1.0 - t) * bank0[j] + t * bank0[j1]
-        sb = np.asarray(chains[pb]["s"], np.float64)
-        ds = float(sb[j1 - off[pb]] - sb[jb])
-        grade = _shift(_curves.basis(chains[pb]["curve"], [sb[jb] + t * ds], 1), int(coff[pb]), N)
-        if height:
-            M.append(Z[a] - (1.0 - t) * Z[j] - t * Z[j1] - d * e)
-            rhs.append(d * b)
-            who.append(k)
-        if tangent:
-            own = _shift(_curves.basis(chains[pa]["curve"], [float(chains[pa]["s"][ia])], 1), int(coff[pa]), N)
-            de, db = ((E[j1] - E[j]) / ds, (bank0[j1] - bank0[j]) / ds) if ds > 0 else (0.0 * E[j], 0.0)
-            M.append(own - cos * grade + sin * e - d * cos * de)
-            rhs.append(d * cos * db - sin * b)
-            who.append(k)
-        if E[a].nnz:
-            M.append(E[a] - sin * grade - cos * e)
-            rhs.append(cos * b - bank0[a])
-            who.append(k)
-    if not M:
+    chains = problem.chains
+    who = [k for k, c in enumerate(problem.couplings) if c[4] == "on"]
+    if not who:
         return None
-    return _curves.exact(sp.vstack(M, format="csr")), np.asarray(rhs), who
+    cs = [problem.couplings[k] for k in who]
+    pa, ia, pb, jb = np.array([c[:4] for c in cs], np.int64).T
+    d, t, cos, sin = np.array([(c[5], c[6], *c[7]) for c in cs], np.float64).T
+    height, tangent = np.array([(bool(c[8]), bool(c[9])) for c in cs]).T
+    s, off = np.concatenate([np.asarray(c["s"], np.float64) for c in chains]), np.asarray(off, np.int64)
+    a, j = off[pa] + ia, off[pb] + jb
+    j1 = np.minimum(j + 1, off[pb + 1] - 1)
+    ds = s[j1] - s[j]
+    by = lambda v, M: sp.diags(v) @ M
+    e, b = by(1.0 - t, E[j]) + by(t, E[j1]), (1.0 - t) * bank0[j] + t * bank0[j1]
+    grade = _grades(chains, coff, N, pb, s[j] + t * ds)
+    per = np.where(ds > 0, 1.0 / np.where(ds > 0, ds, 1.0), 0.0)
+    de, db = by(per, E[j1] - E[j]), np.where(ds > 0, (bank0[j1] - bank0[j]) / np.where(ds > 0, ds, 1.0), 0.0)
+    leans = np.diff(E.indptr)[a] > 0
+    rows = (Z[a] - by(1.0 - t, Z[j]) - by(t, Z[j1]) - by(d, e),
+            _grades(chains, coff, N, pa, s[a]) - by(cos, grade) + by(sin, e) - by(d * cos, de),
+            E[a] - by(sin, grade) - by(cos, e))
+    rhs = np.stack([d * b, d * cos * db - sin * b, cos * b - bank0[a]], axis=1)
+    use = np.stack([height, tangent, leans], axis=1)
+    k, what = np.nonzero(use)           # (a coupling's rows after each other: its height, its tangent, its cross slope)
+    if not len(k):
+        return None
+    return _curves.exact(sp.vstack(rows, format="csr")[what * len(who) + k]), rhs[k, what], [who[i] for i in k.tolist()]
+
+
+def _grades(chains, coff, N, p, s):
+    """csr (k, N): the grade of chain p[i]'s curve at its station s[i]."""
+    order = np.argsort(p, kind="stable")
+    M = sp.vstack([_shift(_curves.basis(chains[q]["curve"], s[at], 1), int(coff[q]), N)
+                   for at in np.split(order, np.flatnonzero(np.diff(p[order])) + 1) for q in (int(p[at[0]]),)], format="csr")
+    back = np.empty(len(order), np.int64)
+    back[order] = np.arange(len(order))
+    return M[back]
 
 
 def _ease_rows(chains, off, E):
     """{as _tie_rows'}, its "k" the chain p as -1 - p: the height of a carriageway's
     edge over its line changes by what it may ease to the next sample (surfaces), to a road level across where the unknowns
     stop. It gives way where two surfaces the road joins are nearer each other than that takes."""
-    M, lim, m, k = [], [], [], []
+    at, edge, ease, m, k = [], [], [], [], []
     for p, c in enumerate(chains):
         on = np.asarray(c.get("tilt", ()), bool)
         if not on.any():
             continue
-        s, given, o = np.asarray(c["s"], np.float64), on & ~np.isfinite(np.asarray(c["leans"], np.float64)), int(off[p])
-        for i in np.flatnonzero((on[:-1] | on[1:]) & ~(given[:-1] & given[1:])).tolist():      # (both on a surface: it decides)
-            edge, ds = float(c["lane"][i]), float(s[i + 1] - s[i])
-            M.append(edge * (E[o + i + 1] - E[o + i]))
-            lim.append(edge * float(c["ease"][i]) * ds)
-            m.append(ds)
-            k.append(-1 - p)
-    return dict(M=M, lim=lim, m=m, k=k)
+        s, given = np.asarray(c["s"], np.float64), on & ~np.isfinite(np.asarray(c["leans"], np.float64))
+        i = np.flatnonzero((on[:-1] | on[1:]) & ~(given[:-1] & given[1:]))      # (both on a surface: it decides)
+        at.append(int(off[p]) + i)
+        edge.append(np.asarray(c["lane"], np.float64)[i])
+        ease.append(np.asarray(c["ease"], np.float64)[i])
+        m.append(s[i + 1] - s[i])
+        k += [-1 - p] * len(i)
+    if not k:
+        return dict(M=[], lim=[], m=[], k=[])
+    at, edge, ease, m = (np.concatenate(v) for v in (at, edge, ease, m))
+    return dict(M=[sp.csr_matrix(sp.diags(edge) @ (E[at + 1] - E[at]))], lim=edge * ease * m, m=m, k=k)
 
 
 def _near_rows(chains, off, Z, E, bank0, sl, under):
@@ -1016,22 +1028,21 @@ def _near_rows(chains, off, Z, E, bank0, sl, under):
     heights already (its "near", junctions): at t of the way from its sample j to the next, d m to its left, the height v there
     within most. And a connector's ground under a structure (under, _under's): its ends are its junctions', and held to it to the
     last mm as a junction's roads are it had no answer (the M1's), so there it gives way as little as it must."""
-    M, lim, m, k = [], [], [], []
     near = [[(j, t, d, v - most, v + most) for j, t, d, v, most in c.get("near", ())] for c in chains]
     for p, idx in under.items():
         if chains[p].get("held"):
             floor = np.asarray(Z[off[p] + idx] @ _taus(chains)).ravel() - _curves.FIT_TOL_M
             near[p] += [(int(i), 0.0, 0.0, float(v), np.inf) for i, v in zip(idx, floor)]
-    for p, c in enumerate(chains):
-        for j, t, d, lo, hi in near[p]:
-            a = int(off[p]) + j
-            b = min(a + 1, int(off[p + 1]) - 1)
-            row = (1.0 - t) * (Z[a] + d * E[a]) + t * (Z[b] + d * E[b])
-            M.append(row)
-            lim.append((lo - d * ((1.0 - t) * bank0[a] + t * bank0[b]), hi - d * ((1.0 - t) * bank0[a] + t * bank0[b])))
-            m.append(float(sl[a]))
-            k.append(-1 - p)
-    return dict(M=M, lo=[v for v, _w in lim], hi=[w for _v, w in lim], m=m, k=k)
+    p = np.repeat(np.arange(len(chains)), [len(v) for v in near])
+    if not len(p):
+        return dict(M=[], lo=[], hi=[], m=[], k=[])
+    j, t, d, lo, hi = np.array([v for rows in near for v in rows], np.float64).T
+    a = np.asarray(off, np.int64)[p] + j.astype(np.int64)
+    b = np.minimum(a + 1, np.asarray(off, np.int64)[p + 1] - 1)
+    by = lambda v, M: sp.diags(v) @ M
+    M = by(1.0 - t, Z[a] + by(d, E[a])) + by(t, Z[b] + by(d, E[b]))
+    bank = d * ((1.0 - t) * bank0[a] + t * bank0[b])
+    return dict(M=[sp.csr_matrix(M)], lo=(lo - bank).tolist(), hi=(hi - bank).tolist(), m=sl[a].tolist(), k=(-1 - p).tolist())
 
 
 def _corner_rows(chains, off, coff, N, E, bank0, unit):
@@ -1153,11 +1164,11 @@ def program(problem):
     for name, more in corner.items():
         near[name] = near[name] + more
     if ease["M"] or near["M"]:
-        ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"], np.zeros(len(near["M"]))],
+        ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"], np.zeros(len(near["m"]))],
                     m=np.r_[ties["m"], ease["m"], near["m"]], k=ties["k"] + ease["k"] + near["k"])
     kq = len(ties["lim"])
     wq = np.r_[np.zeros(kq - len(price)), price]
-    own = ties["lim"][:kq - len(near["M"])]
+    own = ties["lim"][:kq - len(near["m"])]
     ties["lo"], ties["hi"] = np.r_[-own, near["lo"]], np.r_[own, near["hi"]]
     meets = [(p, end, *_curves.held_end(c["curve"], end, at)) for p, c in enumerate(chains) for end, at in c.get("meet", ())]
     km = 3 * len(meets)
