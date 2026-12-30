@@ -50,15 +50,24 @@ def _deck(x0, x1, z0, z1, y=0.0, half=4.35):
     return np.c_[x, np.full_like(x, y), np.linspace(z0, z1, len(x))], half
 
 
-def test_the_carriageway_is_the_solved_line_and_its_shoulder_and_its_end_fade():
-    z, share = ground_at([_plan(0.0, 10.0, 20.0)], [(50, 0), (50, 3.4), (50, -3.4), (50, 4.25), (50, 5.1), (0, 0), (-0.75, 0), (-1.6, 0),
-                                                    (100.75, 0)], lift=0.04)
+def test_the_carriageway_is_the_solved_line_its_shoulder_fades_and_its_core_ends_round():
+    z, share = ground_at([_plan(0.0, 10.0, 20.0)], [(50, 0), (50, 3.4), (50, -3.4), (50, 4.25), (50, 5.1), (0, 0), (-3, 0), (-5.1, 0),
+                                                    (103, 0), (-4.25, 0)], lift=0.04)
     assert np.allclose(z[:3], 15.04) and np.allclose(share[:3], 1.0)
     assert np.isclose(z[3], 15.04) and np.isclose(share[3], 0.5)        # (half way over its 1.5 m shoulder)
     assert share[4] == 0.0
-    # (past its end its line goes straight on, as far as its shoulder is wide)
-    assert np.isclose(share[5], 1.0) and np.isclose(share[6], 0.5) and share[7] == 0.0
-    assert np.isclose(z[6], 9.965) and np.isclose(z[8], 20.115)
+    # (past its end, round as the grading's core, its line straight on: the first metres under the deck it goes on into, #1115)
+    assert np.allclose(share[5:7], 1.0) and share[7] == 0.0 and np.isclose(share[8], 1.0) and np.isclose(share[9], 0.5)
+    assert np.isclose(z[6], 9.74) and np.isclose(z[8], 20.34)
+
+
+def test_the_ground_has_a_height_wherever_a_road_has_a_share_of_it():
+    # (a point a whole number of metres past a road's end lay on its band's edge to 1e-6 m: a share of 1e-13 of no height, Silistra, #1115)
+    inside = np.r_[0.0, 10.0 ** -np.arange(3.0, 16.0)]
+    edge = np.r_[5.0 - inside, 5.0 + inside]
+    for pts in (np.c_[100.0 + edge, 0.0 * edge], np.c_[0.0 * edge + 50.0, edge]):
+        z, share = ground_at([_plan(0.0, 10.0, 20.0)], pts)
+        assert (share > 0.0).any() and np.isfinite(z[share > 0.0]).all()
 
 
 def test_a_banked_road_tilts_across_its_carriageway_toward_its_left():

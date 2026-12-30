@@ -168,7 +168,10 @@ impl RoadSurface {
         } else {
             u.dhypot(over) - wide
         };
-        let f = (past / (band - wide).max(1e-9)).clamp(0.0, 1.0);
+        // (past a road's end its ground goes on round it, as wide as its carriageway: under the first metres of the deck it goes on into)
+        let onward = ended && reach.is_infinite();
+        let beyond = if onward { u.dhypot(over) - wide } else { past };
+        let f = (beyond / (band - wide).max(1e-9)).clamp(0.0, 1.0);
         Some(Part {
             z: v[2] + v[3] * u,
             dz: std::array::from_fn(|k| climb * ds[k] + v[3] * du[k]),
@@ -179,7 +182,7 @@ impl RoadSurface {
             past,
             share: 1.0 - f * f * (3.0 - 2.0 * f),
             ribbon: p.ribbon,
-            yields: p.yields || (ended && p.reach[usize::from(over > 0.0)].is_infinite()),
+            yields: p.yields || onward,
         })
     }
 
@@ -244,10 +247,10 @@ impl RoadSurface {
             left *= 1.0 - w;
         }
         let den = 1.0 - left;
-        if den > 1e-12 {
-            out.z = num / den;
-            out.grad = std::array::from_fn(|k| (dnum[k] + out.z * dleft[k]) / den);
-        }
+        // (on a band's very edge there is no height left to give: no road reaches there, #1115)
+        if den <= 1e-12 { return OFF; }
+        out.z = num / den;
+        out.grad = std::array::from_fn(|k| (dnum[k] + out.z * dleft[k]) / den);
         out
     }
 }

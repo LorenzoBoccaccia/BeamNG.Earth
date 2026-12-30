@@ -240,7 +240,7 @@ class Surface:
         # (a ribbon's own stretches: the longest first, so that a sliver between two corners bends nothing)
         self.order = np.empty(len(pieces), np.int64)
         self.order[np.lexsort((self.piece[:, 1] - self.piece[:, 2], rank[self.rib]))] = np.arange(len(pieces))
-        fast.require(714, "RoadSurface")
+        fast.require(715, "RoadSurface")
         c, p, i32 = np.ascontiguousarray, self.piece, np.int32
         self.kernel = fast._ef.RoadSurface(
             self.brk, c(coef.transpose(1, 2, 0)), c(self.seg[:, [0, 1, 2, 3, 4, 5, 7]]), self.seg[:, 6].astype(i32), c(p[:, [1, 2, 5, 6, 7, 8]]),
@@ -297,8 +297,8 @@ def surface(strips):
 
 def ground(strips, plans):
     """The Surface of what of the roads strips lies on the ground: where a plan of plans [(feature id, grading.Plan)] is of that road and
-    along it, as wide on each side as the plan is built. It goes on past the end of such a stretch as far as its band (a deck's
-    start), at a tunnel's cover by the joint alone: the plan of a tunnel's mouth, which goes in under the cover, is no road's ground. A
+    along it, as wide on each side as the plan is built. It goes on past the end of such a stretch, round it as far as its band is from
+    its line (the first metres of the deck it goes on into), at a tunnel's cover by the joint alone: the plan of a tunnel's mouth, which goes in under the cover, is no road's ground. A
     tunnel's open section yields to a road at another level, and goes on past its ends by the joint alone."""
     by = {}
     for fid, p in plans:
