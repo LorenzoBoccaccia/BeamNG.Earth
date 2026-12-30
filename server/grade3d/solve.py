@@ -1,7 +1,7 @@
 """Step 7 of the 3D solve: each path's height as a curve (curves.py), the least earthwork that holds every join, clearance
-and law, one linear program on the curves' control heights.
+and law, one convex quadratic program on the curves' control heights.
 
-    solve(problem) -> Solution        the area's problem, one linear program
+    solve(problem) -> Solution        the area's problem, one program
     conflict(problem) -> [str]        the contradiction of a problem with no answer
     measure(problem, sol) -> dict     what the answer did, read off the curves every metre
 
@@ -32,15 +32,22 @@ carries (laws' weight per sample, spread by the basis: a deck and a tunnel cost 
 ground (_lifts: that line stays near its ground), and then yields as little as they need: an order of solves, not a weight. A
 block with entrances is solved first for the least sum of |z - the approach road's line| at them under every row, with
 DIG_FIRST a metre each metre of road on the ground is off its ground, so an entrance yields before a road is dug for it (#1064); then
-for the least cost with that sum held (to PORTAL_HOLD_M), from the first's basis (LP.first; the coordinator's ruling on
+for the least cost with that sum held (to PORTAL_HOLD_M; LP.first; the coordinator's ruling on
 #728: invariant 1 is lexicographic). As a weight (1000 times the approach's earthwork per m) it stood 10x over the
 earthwork's largest: lower, Popoli's portals moved 4.7 m; at it, HiGHS took 629 s to find no answer at Vienna's A23,
-proved in 2.6 s at a tenth (#709). What the earthwork leaves free is smoothed: LAMBDA times
-the earthwork's weight per m on |z''| at each breakpoint (a deck's or a tunnel's shape between its ends). A tunnel's
-controls are held to its profile between its ends (_profile, TUBE_W). A height that costs no
-earthwork (a deck's, a tunnel's, an approach's that may rise at no cost) pays a millionth of it, TIE_FREE, for each
-metre off its reference (problem.reference: a structure's the line between its landings, a ground road's its terrain):
-nothing else holds a viaduct down, and its decks stood 109 m over the ground at the Nanpu Bridge (#941).
+proved in 2.6 s at a tenth (#709). A tunnel's
+controls are held to its profile between its ends (_profile, TUBE_W).
+
+A linear cost alone has many answers of one cost, and which one came out hung on the order of the rows: 14 of 124 programs
+moved over 1 cm when they were shuffled, one 0.67 m (#1099). So three quadratic costs are beside it (_energy), and the
+program has one answer:
+- the bending of each path's curve, BEND times the integral of (z'')^2, exact (z'' is linear between breakpoints);
+- the twist of its lean where that is solved, BEND times the integral of the slope of its edge's height over its line,
+  squared; both BEND_GROUND times it where the path costs earthwork (_stiff);
+- a tie, TIE times (z - its reference)^2 a metre (problem.reference: a structure's the line between its landings, a ground
+  road's its terrain). It holds what nothing else does: a viaduct stood 109 m over the ground at the Nanpu Bridge (#941).
+The first solve of the order is linear and asks for its least costs alone: HiGHS's, exact. The program is Clarabel's
+(answer).
 
 With no answer the problem contradicts itself and nothing is made of it (NotSolved, naming where it is: the block, its
 region and its place, #210). What contradicts is searched on the test and eval side, never where a player waits for
@@ -60,10 +67,16 @@ from scipy.sparse.linalg import spsolve
 
 from . import curves as _curves, surfaces as _surfaces
 
-LAMBDA = 1.0e-3             # of the median earthwork weight per m: the smoothness of what the earthwork leaves free
+BEND = 500.0                # m2, of the median earthwork weight per m: the integral of a path's (z'')^2, and of the slope of its edge
+                            # over its line, squared (_energy), where it costs no earthwork: a deck, a tunnel
+BEND_GROUND = 50.0          # ... and where it does, and has its ground to follow: at 500 the loose end of a service road at Compiegne was
+                            # dug 0.86 m to run straighter, one at Popoli 2.1 m (#1099)
+TIE = 2.0e-4                # 1/m, of the same: a metre of road a metre off its reference, squared. At 1e-3 it bent a deck 400 m long
+                            # 1.6 times as sharply; at 1e-5 Bowker's answers moved up to 0.5 m when shuffled (#1099)
 PORTAL_HOLD_M = 0.01        # m: the entrances' least total offset (the first solve's) is held to within this after it
 PROFILE_EVERY = 3           # samples: the tunnel's profile is held at every this many of them
-TUBE_W = 1.0e-3             # of the median earthwork weight per m: a tube's control height off its profile
+TUBE_W = 3.0e-2             # of the median earthwork weight per m: a tube's control height off its profile. More than the tie of the
+                            # deck over it, or the tube dips to let the deck down (1.3 m under one 600 m long at 1e-3, #1099)
 LAW_W = 1000.0              # of the median earthwork weight per m: a metre of road past a law by 1 g (_law_rows), and ...
 LAW_RISE = 10.0             # ... this many times it past LAW_KNEE_G, so an excess spreads along the road
 LAW_KNEE_G = 0.05           # g
@@ -89,7 +102,6 @@ DRIVE_HOLD_GM = 1.0e-3      # g m: the drive law's least excess (the first solve
 TIE_FIRST = 1.0             # m of a tunnel entrance's offset a m2 of an inferred tie's excess costs in the first solve (a m past
                             # its limit over a m of road, _tie_rows): 100 m2 of it weigh as much as 1 g m of grade or curve
 TIE_HOLD_M2 = 1.0e-5        # m2: the ties' least excess (the first solve's) is held to within this after it
-TIE_FREE = 1.0e-6           # of the median earthwork weight per m: a height that costs no earthwork, off its reference
 AIM_M = 100.0               # m of road: a metre an end that goes on past the program (a chain's "aim") is off where it aims costs what the
                             # earth of so much road a metre up does
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
@@ -98,6 +110,9 @@ COST_MAX = 1.0e4            # the largest cost HiGHS is given, the objective in 
                             # law's price) its simplex stopped on Prague's trunk fork, its dual values too large, "Not Set";
                             # at 1e5 on three streets at Bologna's 929, a reduced cost 2.5e-7 off by rounding alone where HiGHS
                             # allows 1e-7 whatever the costs are (#791)
+QP_COST = 1.0e2             # the largest cost Clarabel is given, as COST_MAX
+QUAD_LEAST = 1.0e-9         # m of road the tie counts at the least: a height that stands for none has one answer too
+QP_ZERO = 1.0e-12           # a row's coefficient under this is rounding, not a coefficient: on it Clarabel's steps broke down (#1099)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -112,8 +127,8 @@ _HIGHS_RUNNING = []
 
 @dataclass
 class Result:
-    """What HiGHS made of an LP: status ("Optimal", "Infeasible", or the model status it ended on), x, fun, row_dual (one
-    per row), nit (simplex and IPM iterations), ray (an "Infeasible" end's certificate, one multiplier per row: the rows
+    """What a solver made of an LP: status ("Optimal", "Infeasible", or the model status it ended on), x, fun, row_dual (one
+    per row), nit (its iterations), ray (an "Infeasible" end's certificate, one multiplier per row: the rows
     whose combination no x holds, Farkas'), queued_s, wall_s (s), cpu_s (its thread's); first_s: the first solve's wall
     time of an LP solved as an order of solves (LP.first; None for one solve)."""
     status: str
@@ -128,10 +143,10 @@ class Result:
     first_s: float = None
 
 
-def _scaled(cost):
-    """(cost over k, k): its largest COST_MAX at most."""
+def _scaled(cost, most=COST_MAX):
+    """(cost over k, k): its largest most at most."""
     cost = np.asarray(cost, np.float64)
-    k = max(1.0, float(np.abs(cost).max(initial=0.0)) / COST_MAX)
+    k = max(1.0, float(np.abs(cost).max(initial=0.0)) / most)
     return cost / k, k
 
 
@@ -153,35 +168,17 @@ def _run(lp, options):
     m.a_matrix_.index_ = A.indices.astype(np.int32)
     m.a_matrix_.value_ = A.data.astype(np.float64)
     m.a_matrix_.num_col_, m.a_matrix_.num_row_ = m.num_col_, m.num_row_
-    first_s, nit0 = None, 0
-    if lp.first is not None:
-        # (the first of an order of solves: its own costs; then the LP's, with what it reached held by a row more each,
-        # from its basis)
-        m.col_cost_ = _scaled(lp.first)[0]
     h.passModel(m)
-    t0 = time.perf_counter()
     h.run()
     status = h.modelStatusToString(h.getModelStatus())
-    if lp.first is not None and status == "Optimal":
-        first_s = time.perf_counter() - t0
-        info = h.getInfo()
-        nit0 = int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
-        x = np.asarray(h.getSolution().col_value, np.float64)
-        for held, slack in lp.held:
-            idx = np.flatnonzero(held).astype(np.int32)
-            h.addRow(-inf, float(held @ x) + slack, len(idx), idx, np.asarray(held, np.float64)[idx])
-        n = int(A.shape[1])
-        h.changeColsCost(n, np.arange(n, dtype=np.int32), _scaled(lp.cost)[0])
-        h.run()
-        status = h.modelStatusToString(h.getModelStatus())
     sol, info, k = h.getSolution(), h.getInfo(), _scaled(lp.cost)[1]
-    nit = nit0 + int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
+    nit = int(info.simplex_iteration_count) + max(0, int(info.ipm_iteration_count))
     ray = None
     if status == "Infeasible":
         _st, has, vals = h.getDualRay()
         ray = np.asarray(vals, np.float64)[:A.shape[0]] if has else None
     return Result(status, np.asarray(sol.col_value, np.float64), k * float(info.objective_function_value),
-                  k * np.asarray(sol.row_dual, np.float64)[:A.shape[0]], nit, ray=ray, first_s=first_s)
+                  k * np.asarray(sol.row_dual, np.float64)[:A.shape[0]], nit, ray=ray)
 
 
 def _highs_worker():
@@ -200,7 +197,7 @@ def _highs_worker():
 
 
 def highs(lp, options=None):
-    """The Result of HiGHS on the LP, run on one of the process's HiGHS threads and waited for. Without HiGHS's presolve,
+    """The Result of HiGHS on the LP's cost alone (neither its quad nor its first), run on one of the process's HiGHS threads and waited for. Without HiGHS's presolve,
     for every program: its presolve failed on programs that solve as they are (Popoli's block (-3, -2), its least-cost
     program optimal in 2 s with presolve off and "Solve error", Status 4, with it on; Storrow's and Bowker's "Not Set"
     alike: found by agent de0f6896). One setting for every solve, no retry; options adds HiGHS options (the elastic
@@ -214,6 +211,71 @@ def highs(lp, options=None):
     fut = Future()
     _HIGHS_Q.put((fut, lp, options, time.perf_counter()))
     return fut.result()
+
+
+def answer(lp):
+    """The Result of the program: the first of its order of solves, where it has one, by HiGHS, whose simplex reaches its least
+    exactly (an interior point stopped up to 9 % over it, #1099); then the least of its costs with what that reached held, by
+    Clarabel. A first with no answer is the program's."""
+    A, lo, hi, first = sp.csr_matrix(lp.A), lp.lo, lp.hi, None
+    if lp.first is not None:
+        first = highs(LP(lp.first, A, lo, hi, lp.col_lo, lp.col_hi, lp.groups))
+        if first.status != "Optimal":
+            return first
+        A = sp.vstack([A, sp.csr_matrix(np.array([h for h, _slack in lp.held]).reshape(-1, A.shape[1]))], format="csr")
+        lo = np.r_[lo, np.full(len(lp.held), -np.inf)]
+        hi = np.r_[hi, [float(h @ first.x) + slack for h, slack in lp.held]]
+    res = _clarabel(lp, A, lo, hi)
+    res.row_dual = res.row_dual[:lp.A.shape[0]]
+    res.ray = None if res.ray is None else res.ray[:lp.A.shape[0]]
+    if first is not None:
+        res.nit, res.first_s = res.nit + first.nit, first.wall_s
+        res.queued_s, res.wall_s, res.cpu_s = first.queued_s, res.wall_s + first.wall_s, res.cpu_s + first.cpu_s
+    return res
+
+
+def _clarabel(lp, A, lo, hi):
+    """The Result of the LP's cost and quad under lo <= A x <= hi and its columns' bounds, by Clarabel (native quadprog)."""
+    import fast
+    t0, c0 = time.perf_counter(), time.thread_time()
+    n = A.shape[1]
+    eq = lo == hi
+    up, down = np.isfinite(hi) & ~eq, np.isfinite(lo) & ~eq
+    cu, cl = np.isfinite(lp.col_hi), np.isfinite(lp.col_lo)
+    # (the rows in the cones' order: the equalities, the upper sides, the lower ones, the columns' bounds. Laid out in one go:
+    # stacked by scipy, block on block, it took as long as Clarabel does)
+    ends = np.cumsum([eq.sum(), up.sum(), down.sum(), cu.sum(), cl.sum()])
+    row, on = np.repeat(np.arange(A.shape[0]), np.diff(A.indptr)), np.abs(A.data) >= QP_ZERO
+    r, c, v = [], [], []
+    for mask, first, sign in ((eq, 0, 1.0), (up, ends[0], 1.0), (down, ends[1], -1.0)):
+        at = on & mask[row]
+        r.append((np.cumsum(mask) - 1 + first)[row[at]])
+        c.append(A.indices[at])
+        v.append(sign * A.data[at])
+    for mask, first, sign in ((cu, ends[2], 1.0), (cl, ends[3], -1.0)):
+        c.append(np.flatnonzero(mask))
+        r.append(first + np.arange(len(c[-1])))
+        v.append(np.full(len(c[-1]), sign))
+    M = sp.csc_matrix((np.concatenate(v), (np.concatenate(r), np.concatenate(c))), shape=(int(ends[-1]), n))
+    M.sort_indices()
+    cost, k = _scaled(lp.cost, QP_COST)
+    H = sp.csr_matrix((n, n)) if lp.quad is None else sp.csr_matrix(
+        (lp.quad.data, lp.quad.indices, np.r_[lp.quad.indptr, np.full(n - lp.quad.shape[0], lp.quad.nnz)]), shape=(n, n))
+    row = np.repeat(np.arange(n), np.diff(H.indptr))
+    up_ = H.indices >= row
+    P = sp.csc_matrix((H.data[up_] * (1.0 / k), (row[up_], H.indices[up_])), shape=(n, n))
+    P.sort_indices()
+    status, x, z, nit = fast.native(712, "grade3d's solve").quadratic_program(
+        P.indptr.astype(np.int64), P.indices.astype(np.int64), P.data, cost, M.indptr.astype(np.int64),
+        M.indices.astype(np.int64), M.data, np.r_[hi[eq], hi[up], -lo[down], lp.col_hi[cu], -lp.col_lo[cl]], int(eq.sum()))
+    a, b = int(eq.sum()), int(eq.sum() + up.sum())
+    y = np.zeros(A.shape[0])            # (each row's multiplier, its upper side's less its lower's)
+    y[eq], y[up] = z[:a], z[a:b]
+    y[down] -= z[b:b + int(down.sum())]
+    ray = y if status == "PrimalInfeasible" else None
+    status = {"Solved": "Optimal", "PrimalInfeasible": "Infeasible"}.get(status, status)
+    return Result(status, x, float(lp.cost @ x + 0.5 * x @ (H @ x)), -k * y, nit, ray=ray, wall_s=time.perf_counter() - t0,
+                  cpu_s=time.thread_time() - c0)
 
 
 @dataclass
@@ -288,13 +350,12 @@ def _shift(M, col0, ncol):
 
 @dataclass
 class LP:
-    """min cost x over lo <= A x <= hi, col_lo <= x <= col_hi: one row per law (a |.| <= lim is one ranged row, a join
+    """min cost x + 0.5 y' quad y, y the first columns of x (quad csr, symmetric; None: linear), over lo <= A x <= hi, col_lo <= x <= col_hi: one row per law (a |.| <= lim is one ranged row, a join
     one equality, #709); groups one per row (a join, one crossing's clearances, a path's law; None for the rows that
     define the costs' parts, never relaxed); lay the layout (Z, off, coff, N, ...).
 
     first (costs, or None): an order of solves. The least of first x under the rows comes first; then the least of cost x
-    with each of held [(costs, slack)] kept at what it was there plus its slack (a row more each, from the first solve's
-    basis)."""
+    with each of held [(costs, slack)] kept at what it was there plus its slack (a row more each: answer)."""
     cost: np.ndarray
     A: sp.csr_matrix
     lo: np.ndarray
@@ -305,6 +366,7 @@ class LP:
     lay: dict = field(default_factory=dict)
     first: np.ndarray = None
     held: list = ()
+    quad: sp.csr_matrix = None
 
 
 def lp_of(cost, A_ub=None, b_ub=None, A_eq=None, b_eq=None, bounds=None):
@@ -987,9 +1049,37 @@ def _taus(chains):
     return np.concatenate([np.r_[np.asarray(c["tau"], np.float64), np.zeros(width(c) - c["curve"].n_control)] for c in chains])
 
 
+def _stiff(c, at):
+    """The price of bending and twist at stations at of the chain: BEND_GROUND where it costs earthwork, BEND where not."""
+    return BEND + (BEND_GROUND - BEND) * np.interp(at, np.asarray(c["s"], np.float64), np.asarray(c["w"], np.float64) > 0)
+
+
+def _energy(chains, off, N, Z, E, bp_at, Dd, unit, w, sl, lane, ref):
+    """(csr (N, N), (N,)): the quadratic costs 0.5 y'H y + q'y of the first N unknowns y, positive definite: each path's
+    bending and its lean's twist, exact integrals, and the tie to the reference (the module's docstring). Dd: z'' at the
+    breakpoints bp_at. One product for all the paths: a product a path, each as wide as the program, costs paths x controls."""
+    H = sp.csr_matrix((N, N))
+    if bp_at:
+        # (z'' runs straight from a to b over h m: its square's integral is h (a^2 + a b + b^2) / 3; a span's price is its mean.
+        # h: the span after each breakpoint, none after a path's last)
+        h = np.concatenate([np.r_[2.0 * unit[p] * np.diff(u) * _stiff(chains[p], u[:-1, None] + np.diff(u)[:, None] * np.linspace(0.1, 0.9, 5)).mean(axis=1), 0.0]
+                            for p, u in bp_at])
+        H = Dd.T @ sp.diags([(h + np.r_[0.0, h[:-1]]) / 3.0, h[:-1] / 6.0, h[:-1] / 6.0], [0, 1, -1]) @ Dd
+    if E.nnz:
+        pid = np.repeat(np.arange(len(chains)), np.diff(off))
+        s, stiff = np.concatenate([np.asarray(c["s"], np.float64) for c in chains]), np.where(w > 0, BEND_GROUND, BEND)
+        half = np.maximum.reduceat(lane, off[:-1])[pid[1:]]
+        G = E[1:] - E[:-1]
+        price = np.where(pid[1:] == pid[:-1], (stiff[1:] + stiff[:-1]) * unit[pid[1:]] * half ** 2 / np.maximum(np.diff(s), JOINT_M), 0.0)
+        H = H + G.T @ sp.diags(price) @ G
+    per = np.repeat(unit, np.diff(off)) * sl
+    mass = 2.0 * TIE * np.maximum(np.asarray(Z.T @ per).ravel() + np.asarray(E.T @ (per * lane ** 2)).ravel(), QUAD_LEAST)
+    return sp.csr_matrix(H + sp.diags(mass)), -mass * ref
+
+
 def program(problem):
     """The LP of the problem, x = [c (N control heights), P, Q (z's controls that cost: c - ref = P - Q, the earthwork's
-    P + Q), VP, VQ (z'' at each breakpoint VP - VQ, its |.| VP + VQ), PP, PQ (a tunnel entrance's height off its
+    P + Q), PP, PQ (a tunnel entrance's height off its
     approach's), TP, TQ (a tube's control height off its profile, _profile)]."""
     chains, couplings, why = problem.chains, problem.couplings, problem.why
     off, ab = _flat(chains, couplings)
@@ -1013,9 +1103,9 @@ def program(problem):
     # (the median earthwork weight per m, of each piece solved on its own: chain "piece", intersections)
     piece = np.array([c.get("piece", 0) for c in chains], np.int64)
     of = piece[pid]
-    unit = np.array([float(np.median(per_m[cost & (of == g)])) if (cost & (of == g)).any() else 1.0
+    unit = np.array([float(np.median(per_m[(per_m > 0) & (of == g)])) if ((per_m > 0) & (of == g)).any() else 1.0
                      for g in range(int(piece.max(initial=0)) + 1)])[piece]              # (per chain)
-    wc = np.asarray(Z.T @ w).ravel() + TIE_FREE * np.asarray(Z.T @ (sl * ~cost * unit[pid])).ravel()
+    wc = np.asarray(Z.T @ w).ravel()
     # (leaning costs the earth it moves: half its half width, m of height a unit of cross slope)
     lane = np.concatenate([np.asarray(c.get("lane", np.zeros(len(c["s"]))), np.float64) for c in chains])
     wc += np.asarray(E.T @ (w * lane / 2.0)).ravel()
@@ -1027,7 +1117,6 @@ def program(problem):
     bp_at = [(p, c["curve"].knots) for p, c in enumerate(chains) if c["curve"].length > 0]
     Dd = sp.vstack([_shift(_curves.basis(chains[p]["curve"], u, 2), int(coff[p]), N) for p, u in bp_at], format="csr") \
         if bp_at else sp.csr_matrix((0, N))
-    K = Dd.shape[0]
     span = np.concatenate([(np.r_[u[1:], u[-1]] - np.r_[u[0], u[:-1]]) / 2.0 for _p, u in bp_at]) if bp_at else np.zeros(0)
     portals = _portals(chains)
     kp = len(portals)
@@ -1041,7 +1130,7 @@ def program(problem):
     kl = len(laws["lim"])
     lifts = _lifts(chains, couplings, ab, np.asarray(Z @ tau).ravel(), off)
     ku = len(lifts)
-    base = N + 2 * m + 2 * K + 2 * kp + 2 * kt + ku
+    base = N + 2 * m + 2 * kp + 2 * kt + ku
     ties = _tie_rows(couplings, off, ab, Z, chains, sl)
     under = _under(chains, couplings)
     ease, near = _ease_rows(chains, off, E), _near_rows(chains, off, Z, E, bank0, sl, under)
@@ -1115,15 +1204,12 @@ def program(problem):
     # (the costs' parts, never relaxed)
     if m:   # (c - P + Q = ref: tau where it costs earthwork)
         rows.eq(sp.hstack([sp.csr_matrix((np.ones(m), (np.arange(m), mw)), shape=(m, N)), -sp.identity(m), sp.identity(m),
-                           sp.csr_matrix((m, 2 * K + 2 * kp + 2 * kt + ku + past_))], format="csr"), ref[mw], None)
-    if K:   # (z'' = VP - VQ)
-        rows.eq(sp.hstack([Dd, sp.csr_matrix((K, 2 * m)), -sp.identity(K), sp.identity(K), sp.csr_matrix((K, 2 * kp + 2 * kt + ku + past_))],
-                          format="csr"), 0.0, None)
+                           sp.csr_matrix((m, 2 * kp + 2 * kt + ku + past_))], format="csr"), ref[mw], None)
     if kp:  # (z at the entrance - PP + PQ = the approach's line)
-        rows.eq(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m + 2 * K)), -sp.identity(kp), sp.identity(kp),
+        rows.eq(sp.hstack([Zp, sp.csr_matrix((kp, 2 * m)), -sp.identity(kp), sp.identity(kp),
                            sp.csr_matrix((kp, 2 * kt + ku + past_))], format="csr"), np.array([h for _p, _s, h in portals]), None)
     if kt:  # (z at the tube's stations - its profile = TP - TQ)
-        rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * K + 2 * kp)), -sp.identity(kt), sp.identity(kt),
+        rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * kp)), -sp.identity(kt), sp.identity(kt),
                            sp.csr_matrix((kt, ku + past_))],
                           format="csr"), 0.0, None)
     wa = np.zeros(ka)
@@ -1132,12 +1218,12 @@ def program(problem):
         rows.eq(sp.hstack([at_, sp.csr_matrix((ka, ncol - N - 2 * ka)), -sp.identity(ka), sp.identity(ka)], format="csr"),
                 np.array([v for _p, _u, z, q, _m in aims for v in (z, q)]), None)
         wa = AIM_M * np.array([unit[p] * v for p, _u, _z, _q, m_ in aims for v in (1.0, m_)])
-    lam = LAMBDA * span * (np.repeat(unit[[p for p, _u in bp_at]], [len(u) for _p, u in bp_at]) if bp_at else 1.0)
     wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
     wl = LAW_W * laws["m"] * (unit[[g[1] for g in laws["group"]]] if kl else 1.0)
     first = np.where([g[0] == "curve" for g in laws["group"]], CURVE_SHARE, 1.0) if kl else 1.0
-    cvec = np.r_[np.zeros(N), wc[mw], wc[mw], lam, lam, np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), wq, wq, wa, wa]
-    lay = dict(lifts=lifts, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, K=K, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
+    H, q = _energy(chains, off, N, Z, E, bp_at, Dd, unit, w, sl, lane, ref)
+    cvec = np.r_[q, wc[mw], wc[mw], np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), wq, wq, wa, wa]
+    lay = dict(lifts=lifts, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
     hi = np.full(ncol, np.inf)
     hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G
     lo = np.r_[np.full(N, -np.inf), np.zeros(ncol - N)]
@@ -1146,6 +1232,7 @@ def program(problem):
         most = np.concatenate([np.asarray(c.get("leans", np.zeros(len(c["s"]))), np.float64) for c in chains])[at.row]
         lo[at.col], hi[at.col] = np.minimum(-most - bank0[at.row], 0.0), np.maximum(most - bank0[at.row], 0.0)
     lp = rows.lp(cvec, lo, hi, lay)
+    lp.quad = H
     drive = np.array([g[0] == "drive" for g in laws["group"]], bool)
     if kp or ku or drive.any() or kq:
         # (an order of solves: invariant 3's 0.20 g for a major road, the only roads with a drive law, gives way only
@@ -1155,13 +1242,13 @@ def program(problem):
         # street 20 m up to bring a car park's lane in 0.17 steep)
         dw = np.where(drive, laws["m"], 0.0)
         excess = np.tile(np.r_[dw, LAW_RISE * dw], 2)
-        zero = np.zeros(N + 2 * m + 2 * K)
+        zero = np.zeros(N + 2 * m)
         dig = np.zeros(m)
         if kp:
             # (of the pieces with an entrance alone: the others' first solve is what it is without one beside them)
             on = np.concatenate([np.asarray(c["ground"], bool) for c in chains]) & np.isin(of, piece[[p for p, _s, _h in portals]])
             dig = DIG_FIRST * np.asarray(Z.T @ (sl * on)).ravel()[mw]
-        lp.first = np.r_[np.zeros(N), dig, dig, np.zeros(2 * K), np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
+        lp.first = np.r_[np.zeros(N), dig, dig, np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
                          TIE_FIRST * np.tile(ties["m"], 2), np.zeros(2 * ka)]
         lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq + 2 * ka)], DRIVE_HOLD_GM)] if drive.any() else []
@@ -1305,7 +1392,7 @@ def _irreducible(lp):
 
 
 def _lp_time(res):
-    """{queued_s, wall_s, cpu_s, nit (, first_s)} of a highs() result (its log's; first_s: the portals' solve of the
+    """{queued_s, wall_s, cpu_s, nit (, first_s)} of an answer() (its log's; first_s: the first solve of the
     order, program)."""
     out = dict(queued_s=round(res.queued_s, 2), wall_s=round(res.wall_s, 2), cpu_s=round(res.cpu_s, 2), nit=int(res.nit))
     if res.first_s is not None:
@@ -1314,8 +1401,8 @@ def _lp_time(res):
 
 
 def solve(problem, what="the area"):
-    """The Solution of the problem: one linear program. Where it ends without an answer, its elastic program says why
-    (NotSolved): the groups it cannot hold, each by its place and its paths, or that the program has an answer HiGHS
+    """The Solution of the problem: one program. Where it ends without an answer, its elastic program says why
+    (NotSolved): the groups it cannot hold, each by its place and its paths, or that the program has an answer the solver
     did not reach. A diagnosis: no heights are made of it (#709)."""
     t0 = time.perf_counter()
     if not problem.chains or not sum(len(c["t"]) for c in problem.chains):
@@ -1323,10 +1410,10 @@ def solve(problem, what="the area"):
     lp = program(problem)
     lay = lp.lay
     rows = int(lp.A.shape[0])
-    res = highs(lp)
+    res = answer(lp)
     if res.status != "Optimal":
         head = "grade3d: %s has no answer: its clearances cannot hold together with the map's joins (%d paths, " \
-               "%d rows, HiGHS %s, LP %s" % (what, len(problem.chains), rows, res.status, _lp_time(res))
+               "%d rows, %s, LP %s" % (what, len(problem.chains), rows, res.status, _lp_time(res))
         gid = _gid(lp)
         if res.ray is not None:
             held = _certificate(lp, res.ray)
@@ -1339,7 +1426,7 @@ def solve(problem, what="the area"):
             raise NotSolved("%s; elastic %.3f over %d groups in %.1f s): %s" % (
                 head, sum(slack.values()), len(held), el.wall_s, "; ".join(
                     _named(problem.chains, problem.couplings, problem.why, problem.names, held[:NAMED_MOST]))))
-        raise NotSolved("grade3d: %s not solved: HiGHS %s (LP %s); its elastic program %s, %.3g over its rows" % (
+        raise NotSolved("grade3d: %s not solved: %s (LP %s); its elastic program %s, %.3g over its rows" % (
             what, res.status, _lp_time(res), el.status, sum(slack.values())))
     x = np.asarray(res.x[:lay["N"]], np.float64)
     z = np.asarray(lay["Z"] @ x).ravel()
@@ -1356,7 +1443,7 @@ def conflict(problem):
     if not problem.chains:
         return []
     lp = program(problem)
-    if highs(lp).status == "Optimal":
+    if answer(lp).status == "Optimal":
         return []
     return _named(problem.chains, problem.couplings, problem.why, problem.names, _irreducible(lp))
 

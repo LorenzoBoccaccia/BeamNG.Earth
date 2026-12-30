@@ -200,8 +200,7 @@ def name(network, path):
 
 
 def reference(network, samples, p, ch, lines):
-    """(k,) per sample of path p (its chain ch), the heights a height costing no earthwork is measured from (solve's
-    TIE_FREE, #941): a road on the ground's its terrain, always (AGENTS.md 3), an approach that may rise at no cost
+    """(k,) per sample of path p (its chain ch), the heights a height is measured from (solve's TIE, #941): a road on the ground's its terrain, always (AGENTS.md 3), an approach that may rise at no cost
     (laws.yields) too; a deck's or a tunnel's its landing line (lines: landings.Map). None where all of it costs earthwork,
     and where a structure of it lands nowhere: then the curve of its own terrain."""
     if (np.asarray(ch["w"], np.float64) > 0).all():

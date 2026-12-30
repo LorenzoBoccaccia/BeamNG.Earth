@@ -1,5 +1,6 @@
 """grade3d.junctions: which stretch of each road an intersection holds, and the heights where it hands a road over (#791)."""
 import numpy as np
+from scipy.interpolate import CubicHermiteSpline
 
 import linenet
 from gradeshapes import Member, TRAIN_HALF_M
@@ -40,6 +41,29 @@ def _solve(ms, elev=_hills):
     assert not js.failed, js.failed
     assert np.isfinite(z).all()
     return net, sm, pr, js, z
+
+
+def test_a_road_s_heights_and_grades_at_its_samples_are_its_whole_curve(monkeypatch):
+    # (#1100: the ribbons' heights. Every breakpoint is at a sample, in a junction, in a connector and along a road alone)
+    laid, solved = [], junctions.Junctions._solved
+    monkeypatch.setattr(junctions.Junctions, "_solved", lambda js, chains, cps, why, n, what, log: laid.append((what, solved(
+        js, chains, cps, why, n, what, log))) or laid[-1][1])
+    net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("alone", _line(-600, 900, 600, 900))] + _bridge(-300.0, "a") + _bridge(300.0, "b"))
+    assert np.isfinite(js.slope).all()
+    seen = set()
+    for what, got in laid:
+        for ch, x, _z in got if what != "road alone" or len(js.of_path[got[0][0]["path"]][0]) == 0 else ():
+            seen.add(what)
+            s = np.asarray(ch["s"])
+            u, v = ch.get("own", (0, len(s) - 1))
+            if v == u:
+                continue
+            assert np.abs(ch["curve"].knots[:, None] - s).min(1).max() == 0.0
+            o = int(js.off[ch["path"]]) + ch["first"]
+            fine = np.linspace(s[u], s[v], 400)
+            hermite = CubicHermiteSpline(s[u:v + 1], z[o + u:o + v + 1], js.slope[o + u:o + v + 1])
+            assert np.abs(hermite(fine) - curves.basis(ch["curve"], fine) @ x[:ch["curve"].n_control]).max() < 1e-6, what
+    assert seen == {"junction", "connector", "road alone"}
 
 
 def test_only_the_stretches_solved_get_a_curve():

@@ -62,8 +62,8 @@ class Link:
 
 
 class _Program:
-    """One piece's part of a linear program of several: cols (its columns in it), n control heights the first of them, and its
-    cost, A, bounds, groups, first and held (solve.LP's); chains: its chains."""
+    """One piece's part of a program of several: cols (its columns in it), n control heights the first of them, and its
+    cost, quad, A, bounds, groups, first and held (solve.LP's); chains: its chains."""
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -97,6 +97,11 @@ def _pieces(s, a, b):
     return a, b
 
 
+def _slope(ch, x):
+    """The grade at each sample of the chain ch solved to the unknowns x."""
+    return np.asarray(_curves.basis(ch["curve"], ch["s"], 1) @ x[:ch["curve"].n_control]).ravel()
+
+
 def _why(r):
     """The groups of the rows that contradict each other in a program with no answer, the heaviest first."""
     y = np.abs(r.ray) if r.ray is not None else np.zeros(0)
@@ -122,6 +127,7 @@ class Junctions:
         self.links = []                     # ([dict] one per connector laid)
         self.past, self.parted = [], []     # (solve.past, solve.parted of what was solved)
         self.failed = []                    # ((samples (k,), why) of each junction, connector and lone road with no answer)
+        self.slope = np.full(n, np.nan)     # (the grade along its path of what was solved, at each sample: with the heights the whole curve)
         self.want = np.zeros(n, bool)
         kind = np.array([m.kind for m in network.members], dtype=object)[samples.member]
         self.deck = np.isin(kind, _gsh.STRUCTURES)
@@ -503,7 +509,7 @@ class Junctions:
         for ch, x, z in self._solved(chains, cps, why, len(roots), "junction", self.log):
             u, v = ch["own"]
             o = int(self.off[ch["path"]]) + ch["first"]
-            self.z[o + u:o + v + 1] = z[u:v + 1]
+            self.z[o + u:o + v + 1], self.slope[o + u:o + v + 1] = z[u:v + 1], _slope(ch, x)[u:v + 1]
             # (only where a connector leaves it: on the other side the junction's own heights go on to the road's end, u or v.
             # That end's height, kept as the core's, was a second height at one place: the S1's tunnel at Rautenweg, solved
             # with the cell after, began 4.1 m over the road it goes on from, at the height that road has 530 m back)
@@ -591,15 +597,19 @@ class Junctions:
             piece = connected_components(sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(m, m)), directed=False)[1]
         for ch, g in zip(chains, piece.tolist()):
             ch["piece"] = g
-        for ch, _x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
+        for ch, x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
             o = int(self.off[ch["path"]]) + ch["first"]
-            self.z[o:o + len(z)] = z            # (its ends too: its first and last metres have heights with it)
+            # (its ends too: its first and last metres have heights with it. They are what its junctions left, not its curve's
+            # there, which is that to the solver's rounding: a road solved after it began elsewhere by it, #1099)
+            self.z[o:o + len(z)], self.slope[o:o + len(z)] = z, _slope(ch, x)
+            for k, (_at, _end, left) in zip((o, o + len(z) - 1), ch["held"]):
+                self.z[k], self.slope[k], self.lean[k] = left
 
     def _lone(self, paths):
         """The paths no road meets, each alone."""
         chains = [self._part(p, 0, int(self.off[p + 1] - self.off[p]) - 1, n) for n, p in enumerate(paths)]
-        for ch, _x, z in self._solved(chains, [], [], len(chains), "road alone", []):
-            self.z[self.sm.of(ch["path"])] = z
+        for ch, x, z in self._solved(chains, [], [], len(chains), "road alone", []):
+            self.z[self.sm.of(ch["path"])], self.slope[self.sm.of(ch["path"])] = z, _slope(ch, x)
 
     def _solved(self, chains, cps, why, count, what, log):
         """[(chain, its unknowns, its heights)] of those with an answer, of count pieces (each chain's "piece") posed as one
@@ -669,6 +679,7 @@ class Junctions:
         lp = _solve.program(problem)
         A, N, coff = sp.csr_matrix(lp.A), lp.lay["N"], lp.lay["coff"]
         A.sort_indices()
+        H = sp.csr_matrix(lp.quad)
         piece = np.array([ch["piece"] for ch in problem.chains], np.int64)
         col = np.full(A.shape[1], count, np.int64)
         col[:N] = np.repeat(piece, np.diff(coff))
@@ -687,24 +698,25 @@ class Junctions:
             cs, rs = co[cb[g]:cb[g + 1]], ro[rb[g]:rb[g + 1]]
             S = B[rb[g]:rb[g + 1]]
             S = sp.csr_matrix((S.data, S.indices - cb[g], S.indptr), shape=(len(rs), len(cs)))
-            out.append(_Program(chains=by[g], cols=cs, n=int((cs < N).sum()), cost=lp.cost[cs], A=S, col_lo=lp.col_lo[cs],
+            own = cs[cs < N]
+            out.append(_Program(chains=by[g], cols=cs, n=len(own), cost=lp.cost[cs], quad=H[own][:, own], A=S, col_lo=lp.col_lo[cs],
                                 col_hi=lp.col_hi[cs], lo=lp.lo[rs], hi=lp.hi[rs], groups=[lp.groups[r] for r in rs],
                                 first=None if lp.first is None else lp.first[cs], held=[(h[cs], e) for h, e in lp.held]))
         return lp, out
 
     @staticmethod
     def _run(g):
-        lp = _solve.LP(g.cost, g.A, g.lo, g.hi, g.col_lo, g.col_hi, g.groups)
+        lp = _solve.LP(g.cost, g.A, g.lo, g.hi, g.col_lo, g.col_hi, g.groups, quad=g.quad)
         held = [(h, e) for h, e in g.held if h.any()]
         if held:        # (what it holds first itself: not what another solved with it does)
             lp.first, lp.held = g.first, held
-        r = _solve.highs(lp)
+        r = _solve.answer(lp)
         r.groups = g.groups
         return r
 
 
 def _map(f, items):
-    """[f(x)] on as many threads as HiGHS runs on."""
+    """[f(x)] on as many threads as the solves run on."""
     if len(items) < 2:
         return [f(x) for x in items]
     with ThreadPoolExecutor(_solve.HIGHS_THREADS) as ex:
