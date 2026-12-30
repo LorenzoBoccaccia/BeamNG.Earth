@@ -192,7 +192,9 @@ def _runs(cov):
 
 def _fuse(ms):
     """One kind's copies of one way, each place of it once: _fused until no two of the lines left run along each other (two
-    kept lines, each added to at its end, may come to lie over one stretch: the M1's railway at Dundalk, 1.2 km of it twice)."""
+    kept lines, each added to at its end, may come to lie over one stretch: the M1's railway at Dundalk, 1.2 km of it twice).
+    Each line left holds the map nodes of every copy that lie on it: a road's lane sections hold each their own, and with the
+    longest's alone Bologna's trunk eb778005 lost the node it goes on at into its underpass, a step of 4.7 m (#1049)."""
     size = np.inf
     kept = [(np.asarray(m.line, np.float64), m) for m in ms]
     while len(kept) > 1:
@@ -204,8 +206,23 @@ def _fuse(ms):
     out = []
     for n, (line, m) in enumerate(kept):
         key = m.key if n == 0 else (m.key if isinstance(m.key, tuple) else (m.key,)) + ("copy", n)
-        out.append(m._replace(key=key, line=line) if len(kept) > 1 or len(line) != len(m.line) else m)
+        m = m._replace(key=key, line=line) if len(kept) > 1 or len(line) != len(m.line) else m
+        at = _nodes_on(line, m, ms)
+        out.append(m if at == m.node_xy else m._replace(nodes=frozenset(c for c, _x, _y in at), node_xy=at))
     return out
+
+
+def _nodes_on(line, m, copies):
+    """The node_xy of m, one of its way's copies kept as line, with those of the other copies' map nodes that lie on it, each
+    place once; m's own where they are not known."""
+    if not m.node_xy:
+        return m.node_xy
+    at, L = list(m.node_xy), _gsh.arclen(line)
+    for c, x, y in (q for o in copies for q in o.node_xy or ()):
+        if not any(c == b and np.hypot(x - u, y - v) <= OVERLAP_M for b, u, v in at) \
+                and _gsh.proj(line, L, np.array([x, y], np.float64))[1] <= OVERLAP_M:
+            at.append((c, x, y))
+    return tuple(at)
 
 
 def _fused(ms):
@@ -406,19 +423,37 @@ def _out(net, e):
     return d / n if n > 0 else None
 
 
-def through(net, ends):
+def _beside(net, e, f):
+    """Whether the joined ends e and f (as _out's) of two roads lie side by side: the map has them at one node, and the build has
+    laid one out from it across the road (its lane there, or a carriageway whose lanes change). Ends at one place across the road
+    (gradeshapes.NODE_EPS_M: the lines' own rounding), or apart along it, do not; nor do a way's own parts, whose lanes may shift
+    where it is cut."""
+    if _gsh._road_of(net.m[e // 2]) == _gsh._road_of(net.m[f // 2]):
+        return False
+    a, b = (np.asarray(net.lines[k // 2][-1 if k % 2 else 0][:2], np.float64) for k in (e, f))
+    ways = [d for d in (_out(net, e), _out(net, f)) if d is not None]
+    return bool(ways) and min(abs(float((b[0] - a[0]) * d[1] - (b[1] - a[1]) * d[0])) for d in ways) > _gsh.NODE_EPS_M
+
+
+def through(net, ends, beside=()):
     """(a, b): of the ends meeting at a fork or merge (three or more, of one family), the two of different members that
     go on most nearly straight (their directions into their members within 30 degrees of opposite), the fastest class's
-    first; None when no two do. The motorway through a diverge is one path, its ramp leaving it: two paths ending there
-    joined it at a height only, and its decks kinked there (S1 at Breitenleer and Rautenweg: crests of 20-40x the
-    drivable lift on the solve's own line)."""
+    first; None when no two do. beside: the pairs {(end, end)} side by side (_beside). Such a pair goes on, a carriageway whose
+    lanes shift there (the A2 at Goeschenen, 2 m), unless one of the two goes on at its own place, however it bends: the other
+    then lies on that road and has its height from its surface (surfaces, solve._joined), however far out it is. Gone on into the
+    road entering it 2 m aside, Compiegne's ring stood 0.19 m under itself there (#1049). The motorway through a diverge is one path,
+    its ramp leaving it: two paths ending there joined it at a height only, and its decks kinked there (S1 at Breitenleer
+    and Rautenweg: crests of 20-40x the drivable lift on the solve's own line)."""
     rank = {c: k for k, c in enumerate(("motorway", "trunk", "primary", "secondary", "tertiary"))}
     best = None
     dirs = {e: _out(net, e) for e in ends}
+    here = {e for e in ends if dirs[e] is not None and any(
+        f // 2 != e // 2 and dirs[f] is not None and (e, f) not in beside and float(dirs[e] @ dirs[f]) < 0.0
+        and family(net.m[e // 2].kind) == family(net.m[f // 2].kind) for f in ends)}      # (those that go on at their own place)
     for x in range(len(ends)):
         for y in range(x + 1, len(ends)):
             a, b = ends[x], ends[y]
-            if a // 2 == b // 2 or dirs[a] is None or dirs[b] is None:
+            if a // 2 == b // 2 or dirs[a] is None or dirs[b] is None or ((a, b) in beside and (a in here or b in here)):
                 continue
             ma, mb = net.m[a // 2], net.m[b // 2]
             if family(ma.kind) != family(mb.kind):
@@ -452,6 +487,7 @@ def chain(net, rel, no_chain=(), box=None):
             par[a] = par[par[a]]
             a = par[a]
         return a
+    beside = set()                      # ({(end, end), both ways}: joined side by side, _beside)
     busy = set()                        # (ends something touches on its middle, or another family meets, or past the box)
     if box is not None:
         some = [i for i in range(n) if len(net.lines[i])]
@@ -468,6 +504,8 @@ def chain(net, rel, no_chain=(), box=None):
             a, b = root(2 * i + ei), root(2 * j + ej)
             if a != b:
                 par[max(a, b)] = min(a, b)
+            if _beside(net, 2 * i + ei, 2 * j + ej):
+                beside |= {(2 * i + ei, 2 * j + ej), (2 * j + ej, 2 * i + ei)}
             if family(net.m[i].kind) != family(net.m[j].kind):
                 busy |= {2 * i + ei, 2 * j + ej}
         else:                           # (a T: the end on the other's middle meets a road that goes on)
@@ -485,7 +523,7 @@ def chain(net, rel, no_chain=(), box=None):
             if len(part) == 2 and part[0] // 2 != part[1] // 2 and not (set(part) & busy):
                 nxt[part[0]], nxt[part[1]] = part[1], part[0]
             elif len(part) >= 3:        # (a fork or a merge: the road going straight on goes on through it)
-                pair = through(net, [e for e in part if e not in busy])
+                pair = through(net, [e for e in part if e not in busy], beside)
                 if pair is not None:
                     nxt[pair[0]], nxt[pair[1]] = pair[1], pair[0]
     key = [str(m.key) for m in net.m]

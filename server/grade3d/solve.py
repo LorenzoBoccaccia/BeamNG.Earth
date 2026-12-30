@@ -65,7 +65,7 @@ import scipy.sparse as sp
 from scipy.sparse import csgraph
 from scipy.sparse.linalg import spsolve
 
-from . import curves as _curves
+from . import curves as _curves, surfaces as _surfaces
 
 BEND = 500.0                # m2, of the median earthwork weight per m: the integral of a path's (z'')^2, and of the slope of its edge
                             # over its line, squared (_energy), where it costs no earthwork: a deck, a tunnel
@@ -320,6 +320,26 @@ def _forest(ab, ks):
             parent[a] = b
             out.append(k)
     return out
+
+
+def _joined(couplings, ab):
+    """The joins (coupling indices) whose two samples the program holds at one height: _forest's, of the joins but those of two
+    places apart that lie on one surface (the one on the other's, or both on a third road's). A road's place on another's surface has its
+    height from it (_surface_rows: that road's, and what it leans over the way between their lines); a row for the join too, of
+    a mouth 5.7 m to the side, held the road level across there (#1049). Two ends at one place keep their row: the members' own
+    ends, not the samples, one of which stands for both ends of the members its path goes on over (Compiegne's ring, whose sample
+    at a node was 2.1 m off it, at the exit its path goes on into: the ring stood 0.18 m apart there)."""
+    on = {int(ab[k, 0]): c[2] for k, c in enumerate(couplings) if c[4] == "on"}
+    ks = []
+    for k, c in enumerate(couplings):
+        if c[4] != "eq":
+            continue
+        a, b = (on.get(int(v)) for v in ab[k])
+        if a == c[2] or b == c[0] or (a is not None and a == b):
+            if c[6] >= _surfaces.ONE_PLACE_M:
+                continue
+        ks.append(k)
+    return _forest(ab, ks)
 
 
 def _shift(M, col0, ncol):
@@ -1134,7 +1154,7 @@ def program(problem):
 
     def sample_rows(ia, ib):
         return Zc[ia] - Zc[ib]
-    eq = _forest(ab, [k for k, c in enumerate(couplings) if c[4] == "eq"])
+    eq = _joined(couplings, ab)
     if eq:
         e = np.asarray(eq)
         rows.eq(sample_rows(ab[e, 0], ab[e, 1]), 0.0, [why[k] for k in eq])
@@ -1470,7 +1490,8 @@ def measure(problem, sol):
             out.append(float(max(0.0, np.max(zz[on] - lim[on], initial=0.0))))
     moved = np.concatenate(moved) if moved else np.zeros(1)
     gap, ggap, short, n_short, lean_x = 0.0, 0.0, 0.0, 0, 0.0
-    for c, (what, _k) in zip(problem.couplings, problem.why):
+    one = set(_joined(problem.couplings, _flat(chains, problem.couplings)[1]))
+    for k, (c, (what, _k)) in enumerate(zip(problem.couplings, problem.why)):
         pa, ia, pb, ib = c[:4]
         if c[4] == "lean":
             nb = off[pb + 1] - off[pb]
@@ -1486,7 +1507,7 @@ def measure(problem, sol):
             continue
         v = float(z[off[pa] + ia % (off[pa + 1] - off[pa])] - z[off[pb] + ib % (off[pb + 1] - off[pb])])
         if c[4] == "eq":
-            gap = max(gap, abs(v - c[5]))
+            gap = max(gap, abs(v - c[5]) if k in one else 0.0)
         elif what == "clear":
             sh = max(0.0, c[5] - v)
             short = max(short, sh)
