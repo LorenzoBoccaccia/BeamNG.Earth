@@ -599,8 +599,11 @@ class Junctions:
             ch["piece"] = g
         for ch, x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
             o = int(self.off[ch["path"]]) + ch["first"]
-            # (its ends too: its first and last metres have heights with it)
+            # (its ends too: its first and last metres have heights with it. They are what its junctions left, not its curve's
+            # there, which is that to the solver's rounding: a road solved after it began elsewhere by it, #1099)
             self.z[o:o + len(z)], self.slope[o:o + len(z)] = z, _slope(ch, x)
+            for k, (_at, _end, left) in zip((o, o + len(z) - 1), ch["held"]):
+                self.z[k], self.slope[k], self.lean[k] = left
 
     def _lone(self, paths):
         """The paths no road meets, each alone."""
