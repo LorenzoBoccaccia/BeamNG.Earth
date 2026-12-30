@@ -336,7 +336,7 @@ def _covered(st, s):
 
 def _along(st, p, road):
     """[(stations (k,), widths (k, 4) as Ribbon's half, trench)] of the stretches where the plan p of the road runs along the strip st,
-    ascending: a road that leaves the strip by more than its own carriageway and comes back to it is not along it between. Only where
+    ascending: a road that leaves the strip by more than its own core and comes back to it is not along it between. Only where
     the strip is that road: one that comes back to its own start has two stations there."""
     o, xy = _outputs, np.asarray(p.xy, np.float64)[:, :2]
     line = st.at[:, [o.X, o.Y]]
@@ -357,8 +357,8 @@ def _along(st, p, road):
     g = near[k]
     s = st.at[g, o.S] + t[i, k] * (st.at[g + 1, o.S] - st.at[g, o.S])
     # (the solve moves a road's end to its junction, and its samples cut a sharp corner: the plan is along the road while it is on its
-    # carriageway)
-    on = r[i, k] <= max(p.road_half, NEAR_M)
+    # core)
+    on = r[i, k] <= max(p.half, p.road_half, NEAR_M)
     if on.sum() < 2:
         return []
     more = 0.0 if p.widen is None else np.asarray(p.widen, np.float64)

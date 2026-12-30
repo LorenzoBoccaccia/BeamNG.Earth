@@ -389,6 +389,16 @@ def test_a_plan_beside_the_solve_s_line_has_its_edges_where_it_is_built(way):
     assert np.allclose(got.out, [-0.1, -0.1, -0.2, 0.2], atol=0.01)
 
 
+def test_a_road_reaches_the_junction_the_solve_moved_its_end_to():
+    """Its plan goes straight on where the solve's line turns aside to the node, 2 m off (Riva's 78010210)."""
+    st = _strip(half=1.75)
+    st.at[-1, outputs.Y] = -2.2
+    st.at[:, outputs.S] = np.r_[0.0, np.cumsum(np.hypot(*np.diff(st.at[:, :2], axis=0).T))]
+    p = _plan(0.0, 200.0, half=1.75, shoulder=1.0)
+    sf = ground([st], [("a", p)])
+    assert abs(sf.ribbons[0].length - st.at[-1, outputs.S]) < 1.5
+
+
 def test_a_sharp_corner_the_solve_s_samples_cut_parts_no_road():
     x = np.r_[np.arange(0.0, 97.0, 4.0), np.full(25, 98.0)]
     y = np.r_[np.zeros(25), np.arange(2.0, 99.0, 4.0)]
