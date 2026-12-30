@@ -281,7 +281,7 @@ def test_a_short_stretch_of_ground_between_two_bridges_is_in_their_junction():
 
 def test_what_is_asked_later_meets_what_was_solved():
     # (one junction and its connectors alone, then the rest, its heights and cross slopes given: the same world)
-    ms = _stack(600.0) + _bridge(-300.0, "a")
+    ms = _stack(600.0) + _bridge(-300.0, "a") + _bridge(-900.0, "b") + [_m("w", _line(-1500, 0, -600, 0))]
     net, sm, pr, js, z = _solve(ms)
     want = np.abs(sm.xy[:, 0] - 600.0) < 80.0
     js1 = junctions.Junctions(net, sm, pr)
@@ -507,7 +507,7 @@ def test_a_road_that_meets_nothing_is_cut_where_the_map_cuts_it():
     assert len(xs) == 4 and not [x for x in xs if abs(x - 2800.0) < 50.0], xs         # (2,800: 200 m from the bridge)
     want = np.hypot(sm.xy[:, 0] - 1200.0, sm.xy[:, 1]) < 30.0
     ext = whole.extent(want)
-    assert ext[want].all() and sm.xy[ext][:, 0].max() < 3700.0
+    assert ext[want].all() and sm.xy[ext][:, 0].max() < 4100.0     # (as far as the next cut)
     whole.extent(np.ones(len(sm), bool))
     z = whole.place()
     assert not whole.failed and np.isfinite(z).all()

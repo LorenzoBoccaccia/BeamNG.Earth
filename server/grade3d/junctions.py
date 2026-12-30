@@ -5,7 +5,7 @@
                                                     solved and the grades where a junction solved leaves a road, NaN at the
                                                     others; cuts (N,) bool: where a road on the ground may be cut
     Junctions.extent(want (N,) bool) -> (N,) bool   the samples that answering the wanted ones takes, before any are joined
-    Junctions.settle() -> (N,) bool                 the same, once the junctions that cannot be solved apart are one
+    Junctions.settle(read) -> (N,) bool             the same, once the junctions that cannot be solved apart are one
     Junctions.place() -> z                          their heights; NaN elsewhere, and where there is no answer (self.failed)
 
 The user, 2026-12-24: "by construction we solve the intersection - we solve intersection tilt + ground connectors to other
@@ -57,7 +57,7 @@ from . import curves as _curves, problem as _problem, solve as _solve
 KNOT_M = _curves.MIN_KNOT_M             # m: the shortest piece of a curve
 ROOM_M = 4.0 * KNOT_M                   # m: the shortest connector but a street's on its ground: four pieces of a curve, so it has
                                         # control heights of its own between the heights and grades of its two ends
-MEET_M = 1.0e-3                         # m: a junction that comes this near its meeting places holds them
+MEET_M = 1.0e-6                         # m: a junction that comes this near its meeting places holds them (solve.VIOLATION_M)
 FAR_M = 500.0                           # m: a road on the ground is cut where nothing meets it this far either way (the user's 500 m)
 
 
@@ -446,8 +446,9 @@ class Junctions:
         links, js, lone = self._asked()
         return self._samples(links, js | self._next(js), lone)
 
-    def settle(self):
-        """The module's docstring: tests the junctions asked for, those they are one with and those next to them (_apart), and joins them.
+    def settle(self, read=lambda out: True):
+        """The module's docstring; read(samples (N,) bool): whether the map is read as far as they need: where it is not, the
+        samples needed so far. Tests the junctions asked for, those they are one with and those next to them (_apart), and joins them.
         self.one, and with it the cores, are the joined ones' after it."""
         self.settled = True
         links, js, lone = self._asked()
@@ -457,6 +458,9 @@ class Junctions:
             if not new:
                 break
             out |= self._samples((), new, ())
+            if not read(out):
+                self.settled = False
+                return out
             tested |= new
             own |= self._apart(sorted(new - self._bare()))
             pairs = [{int(self.of[self.all[k].a]), int(self.of[self.all[k].b])} for k in own]
@@ -560,7 +564,7 @@ class Junctions:
                     if self.link[self.off[p] + i] >= 0:
                         out.setdefault(int(self.off[p]) + i, {})[n] = len(chains), i - i0
                 L, x, y = (float(s[k] - s[i0]) for k in (i1, u, v))
-                meet = [(at, end, self.own[p, k]) for ln, at, end, k in ((a, 0.0, 0, i0), (b, L, 1, i1)) if ln]
+                meet = [(end, self.own[p, k]) for ln, end, k in ((a, 0, i0), (b, 1, i1)) if ln]
                 # (each connector two pieces of its curve of its own)
                 more = ([0.5 * x, x] if x >= 2.0 * KNOT_M else []) + ([y, 0.5 * (y + L)] if L - y >= 2.0 * KNOT_M else [])
                 chains.append(self._part(p, i0, i1, n, more, core=q, own=(u - i0, v - i0), left=(a is not None, b is not None),
@@ -585,7 +589,7 @@ class Junctions:
 
     def _apart(self, roots):
         """{connector}: those of the junctions roots at whose meeting places (_meets) one cannot be, held to its drive and grade laws: where the
-        least they are missed by, in m over the half of the connector, is not 0."""
+        least the road's control heights there are missed by is not 0."""
         chains, cps, why = self._pose(roots)
         if not chains:
             return set()
@@ -599,9 +603,7 @@ class Junctions:
             if not rows:
                 return ()
             n, k = g.A.shape[1], len(rows)
-            half = [float(ch["s"][-1] - y if end else x) for _r, c, end in rows for ch, (x, y) in [(chains[c], chains[c]["kept"])]]
-            unit = [max(h, 1.0) ** (d % 3) for d, h in enumerate(half)]        # (each place's height, its grade and its bend: rows of three)
-            T = sp.csr_matrix((1.0 / np.array(unit), ([r for r, _c, _e in rows], np.arange(k))), shape=(g.A.shape[0], k))
+            T = sp.csr_matrix((np.ones(k), ([r for r, _c, _e in rows], np.arange(k))), shape=(g.A.shape[0], k))
             hi = np.where(law[g.cols], 0.0, g.col_hi)
             r = _solve.highs(_solve.LP(np.r_[np.zeros(n), np.ones(2 * k)], sp.hstack([g.A, -T, T], format="csr"), g.lo, g.hi,
                                        np.r_[g.col_lo, np.zeros(2 * k)], np.r_[hi, np.full(2 * k, np.inf)], g.groups))

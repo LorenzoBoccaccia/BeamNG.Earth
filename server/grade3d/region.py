@@ -297,9 +297,10 @@ def _solve(planner, key, pts, got):
         want = np.isfinite(tree.query(sm.xy, distance_upper_bound=NEAR_M)[0])
         known = (*_given(net, sm, got.parts), _cuts(planner, sm))
         js = junctions.Junctions(net, sm, pr, *known)
-        more = _tiles_round(planner, *_needs(net, sm, js.extent(want))) - read
+        beyond = lambda out: _tiles_round(planner, *_needs(net, sm, out)) - read
+        more = beyond(js.extent(want))
         if not more:                    # (the junctions next to those asked for are read: which of them are one)
-            more = _tiles_round(planner, *_needs(net, sm, js.settle())) - read
+            more = beyond(js.settle(lambda out: not beyond(out)))
         if not more:
             got.area = posed
             break

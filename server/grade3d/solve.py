@@ -1181,9 +1181,9 @@ def program(problem):
             i = int(off[p + 1]) - 1 if end else int(off[p])
             if E[i].nnz:
                 rows.eq(_shift(E[i], 0, ncol), at[2] - bank0[i], None)
-        for s, end, at in c.get("meet", ()):    # (where it goes on into the next program: its height, its grade and its bend there)
-            for d in range(3):
-                rows.eq(_shift(_curves.basis(c["curve"], [s], d), int(coff[p]), ncol), at[d], [("meet", p, end)])
+        for end, at in c.get("meet", ()):   # (where it goes on into the next program: its height, its grade and its bend there)
+            on, v = _curves.held_end(c["curve"], end, at)
+            rows.eq(sp.csr_matrix((np.ones(len(on)), (np.arange(len(on)), int(coff[p]) + on)), shape=(len(on), ncol)), v, [("meet", p, end)] * len(on))
     if ku:      # (each group at most its lift over its most)
         at_, of_ = np.concatenate([v for v, _z in lifts]), np.repeat(np.arange(ku), [len(v) for v, _z in lifts])
         rows.add(Zc[at_] - sp.csr_matrix((np.ones(len(at_)), (np.arange(len(at_)), base - ku + of_)), shape=(len(at_), ncol)),
