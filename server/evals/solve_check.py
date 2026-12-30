@@ -140,33 +140,35 @@ def _arrays_digest(h, v):
 
 
 def program_key(args, kw, version):
-    """The hash of one HiGHS program (its cost, rows, bounds and options) and of version (the solver's code): two calls
+    """The hash of one program (its costs, rows, bounds and order of solves) and of version (the solvers' code): two calls
     with one key get one answer."""
     import hashlib
     h = hashlib.sha256(version.encode())
     lp = args[0] if args else kw.get("lp")
-    for k in ("cost", "A", "lo", "hi", "col_lo", "col_hi"):
+    for k in ("cost", "quad", "A", "lo", "hi", "col_lo", "col_hi", "first"):
         h.update(k.encode())
         _arrays_digest(h, getattr(lp, k))
-    options = (args[1] if len(args) > 1 else kw.get("options")) or {}
-    h.update(repr(sorted(options.items())).encode())
+    for held, slack in lp.held:
+        _arrays_digest(h, held)
+        h.update(repr(float(slack)).encode())
     return h.hexdigest()
 
 
 def keep_answers(solve, folder, stats):
-    """Wrap solve.highs (grade3d.solve's one door to HiGHS) so each program's answer is kept in folder under
-    program_key: a program solved by an earlier run, unchanged and by the same solver code (solve.highs's and _run's own
-    source, highspy's version), gets that run's answer without solving. stats counts the calls, the answers kept and the
-    seconds HiGHS took."""
+    """Wrap solve.answer (grade3d.solve's one door to its solvers) so each program's answer is kept in folder under
+    program_key: a program solved by an earlier run, unchanged and by the same solver code (its functions' own source, the
+    versions of highspy and earthfast), gets that run's answer without solving. stats counts the calls, the answers kept and the
+    seconds the solvers took."""
     import inspect
     import pickle
+    import earthfast
     import highspy
     os.makedirs(folder, exist_ok=True)
-    version = "%s\0%s\0%s" % (getattr(highspy, "__version__", ""), inspect.getsource(solve.highs),
-                              inspect.getsource(solve._run))
-    inner = solve.highs
+    version = "\0".join([getattr(highspy, "__version__", ""), str(earthfast.VERSION)]
+                        + [inspect.getsource(f) for f in (solve.answer, solve._clarabel, solve._scaled, solve.highs, solve._run)])
+    inner = solve.answer
 
-    def highs(*args, **kw):
+    def answer(*args, **kw):
         key = program_key(args, kw, version)
         p = os.path.join(folder, key[:2], key + ".pkl")
         stats["programs"] += 1
@@ -179,14 +181,14 @@ def keep_answers(solve, folder, stats):
             pass
         t0 = time.perf_counter()
         res = inner(*args, **kw)
-        stats["highs_s"] += time.perf_counter() - t0
+        stats["solver_s"] += time.perf_counter() - t0
         os.makedirs(os.path.dirname(p), exist_ok=True)
         tmp = "%s.%d.tmp" % (p, os.getpid())
         with open(tmp, "wb") as f:
             pickle.dump(res, f, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(tmp, p)
         return res
-    solve.highs = highs
+    solve.answer = answer
 
 
 def error_line(ex):
@@ -201,7 +203,7 @@ def one(name, anchor, at, aid, cache, answers=None, first="", stop=False, result
     not round the point left out; stop: the first cell with no answer is the last asked."""
     os.environ.update(BNE_SHAPES="1", BNGE_PLANCACHE="off", BNGE_BLOCKCACHE="off")
     sys.path.insert(0, SERVER)
-    stats = dict(programs=0, kept=0, highs_s=0.0)
+    stats = dict(programs=0, kept=0, solver_s=0.0)
     if answers:
         from grade3d import solve
         keep_answers(solve, answers, stats)
@@ -232,7 +234,7 @@ def one(name, anchor, at, aid, cache, answers=None, first="", stop=False, result
 
     def result(status):
         text = json.dumps(dict(status=status, failures=failures, cells=len(cells), seconds=round(time.perf_counter() - t0, 1),
-                               programs=stats["programs"], kept=stats["kept"], highs_s=round(stats["highs_s"], 1),
+                               programs=stats["programs"], kept=stats["kept"], solver_s=round(stats["solver_s"], 1),
                                solved=solved, failed_cells=failed))
         if result_path:
             with open(result_path + ".part", "w", encoding="utf-8") as f:
@@ -310,7 +312,7 @@ def run(js, cache, timeout, answers=None, log=print):
         r.setdefault("seconds", round(time.time() - t0, 1))
         out[name] = r
         log("%-28s %-8s %5.0f s  %s/%s programs kept, HiGHS %s s  %s" % (
-            name, r["status"], r["seconds"], r.get("kept", "-"), r.get("programs", "-"), r.get("highs_s", "-"),
+            name, r["status"], r["seconds"], r.get("kept", "-"), r.get("programs", "-"), r.get("solver_s", "-"),
             "; ".join(r.get("failures", []))[:200]))
     return out
 
