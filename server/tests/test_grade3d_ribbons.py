@@ -434,6 +434,20 @@ def test_a_road_holds_the_joint_at_a_tunnel_s_mouth():
     assert np.allclose(sf.at([(59.0, 1.5), (60.0, 1.5), (61.0, 1.5)]).z, 0.0, atol=0.05)
 
 
+def test_a_road_ending_at_a_tunnel_s_cover_leaves_no_ledge_across_the_road_beside_it():
+    """The road beside it runs on 0.6 m higher, its lanes under the other's band (Bologna's b855a5bd: 0.29 m from one side of the line to
+    the other)."""
+    st = _strip(parts=[("a", "set", 0), ("a", "cut", 15)], rank=(90.0, 3.0, 200.0))
+    sf = ground([st, _strip(z=0.6, y=6.0, parts=[("b", "set", 0)])], [("a", _plan(0.0, 60.0, shoulder=2.0)), ("b", _plan(0.0, 200.0, y=6.0, shoulder=2.0))])
+    x = np.linspace(55.0, 65.0, 1001)
+    z = sf.at(np.c_[x, np.full(len(x), 3.2)]).z
+    assert z[0] < 0.4 and np.allclose(z[x > 61.5], 0.6)     # (it takes part before its end, and none past its reach)
+    assert np.abs(np.diff(z)).max() < 0.01                  # (each cm)
+    p = np.c_[np.linspace(60.05, 61.45, 57), np.full(57, 3.2)]
+    slope = (sf.at(p + [5e-6, 0.0]).z - sf.at(p - [5e-6, 0.0]).z) / 1e-5
+    assert np.allclose(sf.at(p).grad[:, 0], slope, atol=1e-4)
+
+
 def test_a_road_ends_at_a_tunnel_s_cover():
     st = _strip(parts=[("a", "set", 0), ("a", "cut", 15), ("a", "set", 35)])
     sf = ground([st], [("a", _plan(0.0, 60.0)), ("a", _plan(140.0, 200.0))])
