@@ -307,7 +307,7 @@ class ShapedFloor(unittest.TestCase):
         """#1114: the A23's floor was tied to the tube beside it after the solve, up to 2.65 m over its line."""
         from test_roads import features, FRAME
         f = features([[(-140, 0), (-60, 0)], [(-60, 0), (140, 0)], [(-60, 0), (20, -5), (140, -40)]],
-                     ["motorway"] * 3, flags=[(i, "is_tunnel") for i in range(3)], subclasses=["", "", "link"])
+                     ["motorway"] * 3, flags=[(i, "is_tunnel") for i in range(3)], subclasses=[(2, "link")])
 
         def solved(ln, fid):        # (the slip road goes down from the fork at 5 %, the motorway stays level)
             x = np.asarray(ln, np.float64)[:, 0]
