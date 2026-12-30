@@ -11,7 +11,7 @@ run's log waited with it. Now each test (setup, call and teardown together) has 
                          tools/run_tests.py ran the modules with unittest, is retired: the runner runs every module with
                          pytest since 2026-12-03, #261, after it had left 16 pytest-only modules unchecked: test_grade3d_
                          decks, _ground, _laws, _layers, _network, _outputs, _region, _samples, _shoulders, _solve,
-                         test_gradeshapes, test_lane_surface, test_linenet, test_no_gpu_in_tests, test_truth and
+                         test_gradeshapes, test_linenet, test_no_gpu_in_tests, test_truth and
                          test_under_decks.)
   no test runs longer than MAX_S (480 s), whatever the table, a marker or the environment says: a test that needs more is
   too slow, to be split or sped up, and fails (the list is in the PR that put the limits in)

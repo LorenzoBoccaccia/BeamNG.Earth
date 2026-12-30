@@ -290,6 +290,17 @@ def test_two_levels_are_two_surfaces():
     assert np.allclose(sf.at(p, 0).z, 0.0) and np.allclose(sf.at(p, 1).z, 6.0)
 
 
+def test_a_road_keeps_its_lanes_beside_and_under_one_at_another_level():
+    """A side road 6.7 m over a motorway beside it, its band over the motorway's edge (Capitol Crossing, #775); and a small road
+    under a motorway, where the map's bridge ends short of it (the A20)."""
+    line = lambda y: _line((0, y), (100, y))
+    sf = Surface([Ribbon(*line(0.0), (5.4, 0.0), 0.0, 7.0), Ribbon(*line(8.0), (12.1, 0.0), 0.0, 2.0)])
+    y = np.r_[np.linspace(-6.9, 5.9, 65), 6.4, 6.6, 8.0, 9.9]
+    assert np.allclose(sf.at(np.c_[np.full(len(y), 50.0), y]).z, np.where(y < 6.5, 5.4, 12.1))         # (as deep in both at 6.5 m)
+    under = Surface([Ribbon(*line(1.0), (24.6, 0.0), 0.0, 1.75), Ribbon(*line(0.0), (34.0, 0.0), 0.0, 7.0)])
+    assert np.allclose(under.at([(50.0, 0.0), (50.0, 1.0), (50.0, 2.0)]).z, 34.0)
+
+
 def test_a_point_on_no_road_has_no_height():
     line = _line((0, 0), (50, 0))
     got = Surface([Ribbon(*line, (0.0, 0.0), 0.0, 3.0)]).at([(25.0, 3.0 + BAND_M + 0.1), (-9.0, 0.0), (25.0, 4.0)])
@@ -511,6 +522,27 @@ def test_a_road_that_comes_back_to_its_own_start_reaches_it(back):
     flat = lambda line: grading.Plan(line.copy(), np.zeros(len(line)), 3.0)
     sf = ground([st.back() if back else st], [("a", flat(xy[:k + 1])), ("b", flat(xy[k:]))])
     assert len(sf.ribbons) == 1 and abs(sf.ribbons[0].length - s[-1]) < 1e-6
+
+
+def test_a_road_s_end_line_is_its_own_whichever_side_of_it_a_point_s_round_off_falls():
+    """A side road square to a deck's end, the deck falling away at 10 % (Italy's 5d5e68dc): past its end by the round-off alone a wheel
+    track's first point was held under the deck beside it, 0.1 m down."""
+    st = _strip(z=10.0, length=100.0)
+    roads = ground([st], [("a", _plan(0.0, 100.0, shoulder=2.0))])
+    deck = np.c_[np.full(31, 100.0), np.linspace(-30.0, 0.0, 31), np.linspace(7.0, 10.0, 31)]
+    x = np.array([100.0 - 1e-7, 100.0, 100.0 + 1e-7, 100.5])
+    z, share = grading.road_ground(x, np.full(4, -2.5), roads, grading.ROAD_LIFT, grading.DeckPack([(deck, 4.35)]))
+    assert (share > 0).all() and np.allclose(z, [10.0, 10.0, 10.0, 9.75])
+
+
+def test_past_its_end_a_road_s_ground_is_no_higher_than_the_deck_it_goes_on_into():
+    """Fuji's Subaru Line (#235): the deck falls at 10 % from its road. With no deck its last height goes on."""
+    roads = ground([_strip(z=10.0, length=100.0)], [("a", _plan(0.0, 100.0, shoulder=2.0))])
+    deck = np.c_[np.linspace(100.0, 123.0, 24), np.zeros(24), np.linspace(10.0, 7.7, 24)]
+    x = np.array([98.0, 100.0, 100.5, 101.5])
+    for decks, want in ((None, [10.0] * 4), (grading.DeckPack([(deck, 4.35)]), [10.0, 10.0, 9.95, 9.85])):
+        z, share = grading.road_ground(x, np.zeros(4), roads, grading.ROAD_LIFT, decks)
+        assert (share > 0).all() and np.allclose(z, want)
 
 
 def test_a_road_with_no_plan_is_no_ground():

@@ -175,8 +175,8 @@ impl RoadSurface {
         })
     }
 
-    /// The surface at (x, y), as ribbon `of` has it (None: the one whose band the point is deepest in, one that yields, or is past its
-    /// road's end and not in the joint it holds there (a reach), only where no other is).
+    /// The surface at (x, y), as ribbon `of` has it (None: the one whose carriageway the point is deepest in, or nearest to;
+    /// one that yields, or is past its road's end and not in the joint it holds there (a reach), only where no other is).
     fn at_point(&self, x: f64, y: f64, of: Option<i32>, w: &mut Scratch) -> At {
         let mut out = OFF;
         if !(x.is_finite() && y.is_finite()) { return out; }
@@ -202,7 +202,7 @@ impl RoadSurface {
             let p = &self.pieces[p as usize];
             let Some(part) = self.part(p, x, y, self.foot(p, x, y, s)) else { continue };
             if part.b > 0.0 {
-                let first = |v: Part| if part.yields == v.yields { part.b > v.b } else { v.yields };
+                let first = |v: Part| if part.yields == v.yields { part.past < v.past } else { v.yields };
                 if of.is_none_or(|r| r == part.ribbon) && seen.is_none_or(first) { seen = Some(part); }
                 w.parts.push(part);
             }

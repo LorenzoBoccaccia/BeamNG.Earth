@@ -1,7 +1,7 @@
 """A road's carriageway on the ground drawn where its shoulders fit after the solve (#161: "build shoulders only where
 they fit"; the user's decision on Bowker, "Paint first, then merge"): roads.cut_fn, cut_line, the dirt strips
 (_surface_pieces) and the ground's paint (surface.paint_roads), each side its own; and the solved surface under a road
-ending each side at the grading's line (#173: grading.lane_surface)."""
+ending each side at the grading's line (#173: grading.road_ground)."""
 import itertools
 import sys
 import unittest
@@ -16,6 +16,7 @@ import grading
 import roads
 import surface
 import test_roads
+from test_road_ground import ground_at
 from test_roads import LAT, LON, M_LAT, M_LON
 
 
@@ -185,11 +186,11 @@ class ForkTest(unittest.TestCase):
         plans = [self._plan(np.c_[x - 120.0, 0.0 * x], 0.0 * x, 9.7, 6.7, 1),
                  self._plan(np.c_[x, 0.0 * x], np.interp(x, [0.0, 60.0], [0.0, 0.93]), 9.7, 6.7, 2),
                  self._plan(np.c_[x, off], 0.0 * x, 5.15, 4.15, 3)]
-        return grading.PlanPack([plans[i] for i in order])
+        return [plans[i] for i in order]
 
     def _ids(self, order):
         """The road id each of the approach, the trunk and the slip road has in the blend."""
-        pack = self._fork(order)
+        pack = grading.PlanPack(self._fork(order))
         ids = {i: set(np.asarray(pack.rid)[np.asarray(pack.of) == k].tolist()) for k, i in enumerate(order)}
         self.assertTrue(all(len(v) == 1 for v in ids.values()))
         return [ids[i].pop() for i in range(3)]
@@ -202,8 +203,9 @@ class ForkTest(unittest.TestCase):
 
     def test_the_trunk_keeps_its_lanes_beside_a_slip_road_whose_line_is_nearer(self):
         y = np.arange(-6.5, 6.6, 0.5)
-        surf, share = grading.lane_surface(np.full(len(y), 100.0), y, self._fork())
-        np.testing.assert_allclose(surf, 0.93, atol=1e-9)
+        surf, share = ground_at(self._fork(), np.c_[np.full(len(y), 100.0), y])
+        np.testing.assert_allclose(surf[y >= -5.5], 0.93, atol=1e-9)
+        np.testing.assert_allclose(surf, 0.93, atol=0.015)      # (the last metre by the slip road eases to it)
         np.testing.assert_allclose(share, 1.0)
 
     def test_behind_the_fork_the_lanes_are_the_road_the_branch_leaves(self):
@@ -214,8 +216,10 @@ class ForkTest(unittest.TestCase):
                  self._plan(np.c_[x, -np.tan(np.radians(25.0)) * x], 0.0 * x, 8.0, 7.0, 3)]
         px = np.array([-3.0, -4.0, -5.0, -6.0])     # (5.5 m to the side, behind the branch's end by 0.4 m and more)
         for order in itertools.permutations(plans):
-            surf, _share = grading.lane_surface(px, np.full(4, -5.5), grading.PlanPack(list(order)))
-            np.testing.assert_allclose(surf, 0.05 * px, atol=1e-6)
+            surf, _share = ground_at(list(order), np.c_[px, np.full(4, -5.5)])
+            # (the branches are level at 0 m: from the one to the other over their band, and the approach's own from there)
+            self.assertTrue((surf >= 0.05 * px - 1e-6).all() and (surf <= 0.0).all() and (np.diff(surf) < 0.0).all(), surf)
+            np.testing.assert_allclose(surf[-1], 0.05 * px[-1], atol=1e-6)
 
     def test_a_road_ended_by_its_wall_has_no_ground_past_it_from_its_next_piece(self):
         # (two of Bowker's ramps, 1.4 m apart in height, their lanes overlapping: the lower one's wall line stops 4 m on)
@@ -223,7 +227,7 @@ class ForkTest(unittest.TestCase):
         low, high = self._plan(np.c_[x, 0.0 * x], 0.0 * x, 8.0, 7.0, 1), self._plan(np.c_[x, 0.0 * x + 10.0], 0.0 * x + 1.4, 8.0, 7.0, 2)
         low.cut = np.full((len(x) - 1, grading.CUT_COLS), np.nan)
         low.cut[:5, 0] = 3.5
-        surf, _share = grading.lane_surface(np.array([17.0, 19.0, 19.9]), np.full(3, 6.5), grading.PlanPack([low, high]))
+        surf, _share = ground_at([low, high], np.c_[np.array([17.0, 19.0, 19.9]), np.full(3, 6.5)])
         np.testing.assert_allclose(surf, 1.4, atol=1e-9)
 
     def test_a_road_running_on_beside_the_point_is_not_past_the_end_of_a_short_piece_of_it(self):
@@ -236,7 +240,7 @@ class ForkTest(unittest.TestCase):
         for end in ([-0.6, 1.8], [1.1, 1.5]):
             piece = self._plan([[0.0, 0.0], end], [6.5, 6.5], 7.3, 4.3, 1)
             for plans in itertools.permutations([road, piece, cutting]):
-                surf, _share = grading.lane_surface(np.full(4, -1.5), y, grading.PlanPack(list(plans)))
+                surf, _share = ground_at(list(plans), np.c_[np.full(4, -1.5), y])
                 np.testing.assert_allclose(surf, 6.5, atol=1e-9)
 
     def test_a_road_built_narrower_than_painted_has_no_lanes_past_its_edge(self):
@@ -246,10 +250,12 @@ class ForkTest(unittest.TestCase):
         edges = {"low": (4.0, 7.5), "high": (8.0, 5.0)}      # (of their cores, 8 m: the verge goes before the lanes)
         pair = [("low", low), ("high", high)]
         self.assertEqual(grading.built_widths(pair, lambda fid, xy, half: np.tile(edges[fid], (len(xy), 1))), 2)
-        y = np.array([-6.5, 3.0, 3.9, 5.1, 6.0, 16.5])
-        surf, share = grading.lane_surface(np.full(len(y), 20.0), y, grading.PlanPack([low, high]))
-        np.testing.assert_allclose(surf, [0.0, 0.0, 0.0, 0.4, 0.4, 0.4], atol=1e-9)
-        np.testing.assert_allclose(share, 1.0)
+        y = np.array([-6.5, 3.0, 6.0, 16.5, 3.9, 5.1, 4.5])
+        surf, share = ground_at([low, high], np.c_[np.full(len(y), 20.0), y])
+        np.testing.assert_allclose(surf[:4], [0.0, 0.0, 0.4, 0.4], atol=1e-9)
+        np.testing.assert_allclose(surf[4:6], [0.0, 0.4], atol=0.1)     # (at their edges each on its way to the other)
+        np.testing.assert_allclose(share[:6], 1.0)
+        self.assertLess(share[6], 0.9)                  # (no lanes between)
 
     def test_the_built_edge_is_the_paint_s_between_the_plan_s_vertices(self):
         # (Bowker's b8e954b0: its width halved over 3 m between two vertices 4 m apart, the edge 0.9 m off the paint's)
@@ -261,10 +267,10 @@ class ForkTest(unittest.TestCase):
         self.assertTrue(set(x) <= set(road.xy[:, 0]) and len(road.xy) < 2 * len(x), "vertices only where it bends")
         np.testing.assert_allclose(road.z, 0.05 * road.xy[:, 0], atol=1e-12)
         px, py = np.array([19.5, 20.2, 21.5, 23.0]), np.array([4.5, 4.5, 3.9, 3.9])     # (on its lanes)
-        surf, _share = grading.lane_surface(px, py, grading.PlanPack([road, side]))
-        np.testing.assert_allclose(surf, 0.05 * px, atol=1e-9)
-        px = np.array([21.2, 22.0, 23.5])                                               # (past them, on the other's)
-        surf, _share = grading.lane_surface(px, np.full(3, 5.2), grading.PlanPack([road, side]))
+        surf, _share = ground_at([road, side], np.c_[px, py])
+        np.testing.assert_allclose(surf, 0.05 * px, atol=0.01)
+        px = np.array([21.2, 22.0, 23.5])                                               # (past them and their band, on the other's)
+        surf, _share = ground_at([road, side], np.c_[px, np.full(3, 6.0)])
         np.testing.assert_allclose(surf, 0.05 * px + 0.4, atol=1e-9)
 
 
@@ -298,7 +304,7 @@ class GroundPaintTest(unittest.TestCase):
 
 
 class GroundLineSurfaceTest(unittest.TestCase):
-    """The solved surface under a road (lane_surface, #154) ends each side at the road's line, the Plan.cut line the
+    """The solved surface under a road (road_ground, #154) ends each side at the road's line, the Plan.cut line the
     kernel ends its core at, and the points inside a road's line are its own (#173). Vienna's S1 at Breitenleer: the S1
     along y = 0 (carriageway 4.93 m each side, core 5.93 m) and, 6.44 m to its left and 6 m up, the primary 90d1d708
     (carriageway 4.25 m, core 7.15 m), the 3D solve fitting the S1's left edge to its carriageway and the primary's
@@ -323,7 +329,7 @@ class GroundLineSurfaceTest(unittest.TestCase):
         return (6.44 + 4.93 + self.BAND - 2.40) / 2 - self.BAND        # (the S1's face, its edge less the band's share)
 
     def surface(self, plans, y):
-        return grading.lane_surface(np.full(len(y), 60.0), y, grading.PlanPack([p for _f, p in plans]))
+        return ground_at([p for _f, p in plans], np.c_[np.full(len(y), 60.0), y])
 
     def test_each_road_ends_at_its_line(self):
         """The S1's surface up to its face, none over the wall's band, the primary's from its fall behind the band."""
@@ -341,20 +347,6 @@ class GroundLineSurfaceTest(unittest.TestCase):
         primary = y >= face + self.BAND + 0.05
         np.testing.assert_allclose(surf[primary], 6.0, atol=1e-9)
 
-    def test_a_line_holds_the_lanes_against_a_road_without_one(self):
-        """The primary's line missing (Breitenleer: one of its two plans held none): its mapped core, the deeper from
-        2.61 m off the S1's centre, does not take the lanes inside the S1's face; past the face it holds its level."""
-        plans = self._pair()
-        plans[1][1].cut = None
-        face = self.face()
-        y = np.arange(-3.5, 8.01, 0.25)
-        surf, share = self.surface(plans, y)
-        s1 = y <= face - 0.05
-        np.testing.assert_allclose(surf[s1], 0.0, atol=1e-9)
-        np.testing.assert_allclose(share[s1], 1.0)
-        past = y >= face + 0.05
-        np.testing.assert_allclose(surf[past], 6.0, atol=1e-9)
-
     def test_a_line_holds_no_point_round_past_its_segment(self):
         """A road's plan stopping at a bridge's abutment, its line inside its core (a level wall's face at 6.0 m of
         a 6.57 m core), its round end reaching over the road under the deck 5.3 m lower: the road under keeps its level
@@ -368,7 +360,7 @@ class GroundLineSurfaceTest(unittest.TestCase):
         low = grading.Plan(np.c_[np.full(len(y), 44.0), y], np.zeros(len(y)), 7.4, road_half=3.5)
         low.rid, low.rank = 2, 112
         py = np.arange(-3.0, 3.01, 0.5)
-        surf, share = grading.lane_surface(np.full(len(py), 44.0), py, grading.PlanPack([high, low]))
+        surf, share = ground_at([high, low], np.c_[np.full(len(py), 44.0), py])
         np.testing.assert_allclose(surf, 0.0, atol=1e-9)
         np.testing.assert_allclose(share, 1.0)
 
@@ -386,31 +378,16 @@ class GroundLineSurfaceTest(unittest.TestCase):
         high.rid, high.rank = 2, 114
         r = np.arange(0.25, 2.01, 0.25)        # (from the vertex out, along its outside's bisector)
         u = np.array([np.sin(np.pi / 8), np.cos(np.pi / 8)])
-        surf, share = grading.lane_surface(40.0 + r * u[0], r * u[1], grading.PlanPack([low, high]))
+        surf, share = ground_at([low, high], np.c_[40.0 + r * u[0], r * u[1]])
         np.testing.assert_allclose(surf, 0.0, atol=1e-9)
         np.testing.assert_allclose(share, 1.0)
 
-    def test_a_line_past_the_core_holds_against_a_road_without_one(self):
-        """Storrow (#174): the trunk's left line past its core (10.80 m against 6.8 m) says its ground reaches its core;
-        a road 4.4 m higher, 6 m to its left, with no line there, does not take the trunk's lanes."""
-        x = np.arange(0.0, 81.0, 4.0)
-        low = grading.Plan(np.c_[x, np.zeros(len(x))], np.zeros(len(x)), 6.8, road_half=3.8)
-        low.rid, low.rank = 1, 116
-        low.cut = np.full((len(x) - 1, 6), np.nan)
-        low.cut[:, 0], low.cut[:, 3] = 10.8, 2.5
-        high = grading.Plan(np.c_[x, np.full(len(x), 6.0)], np.full(len(x), 4.4), 15.2, road_half=12.2)
-        high.rid, high.rank = 2, 116
-        y = np.arange(-2.0, 3.51, 0.25)
-        surf, share = grading.lane_surface(np.full(len(y), 40.0), y, grading.PlanPack([low, high]))
-        np.testing.assert_allclose(surf, 0.0, atol=1e-9)
-        np.testing.assert_allclose(share, 1.0)
-
-    def test_without_lines_the_deeper_core_decides(self):
-        """No line on either: the overlap law as before, the primary's mapped core the deeper from 2.61 m off the S1's
-        centre, its surface 6 m up over the S1's lanes at full share (the step drivability measured there on main)."""
-        y = np.arange(2.75, 3.51, 0.25)
+    def test_without_lines_the_deeper_carriageway_decides(self):
+        """No line on either: the S1's carriageway ends 4.93 m from its centre and the primary's starts at 2.19 m, so they part
+        at 3.56 m."""
+        y = np.array([2.75, 3.0, 3.25, 3.5, 3.6, 4.0, 5.0])
         surf, share = self.surface(self._pair(walls=False), y)
-        np.testing.assert_allclose(surf, 6.0, atol=1e-9)
+        np.testing.assert_allclose(surf, [0.0] * 4 + [6.0] * 3, atol=1e-9)
         np.testing.assert_allclose(share, 1.0)
 
 

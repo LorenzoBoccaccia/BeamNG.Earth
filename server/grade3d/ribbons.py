@@ -224,11 +224,13 @@ class Surface:
                 turn = np.r_[0.0, np.cumsum(np.abs(_turns(line(s, 1))))]
                 part = np.minimum((turn[:-1] / TURN).astype(np.int64), int(turn[-1] / TURN)) if len(s) > 2 else np.zeros(1, np.int64)
                 far = float(np.max(c[3, :, BAND:])) + SPREAD_M
+                # (m it reaches past its road's ends: a leg cut at a corner runs on past it, and no further past the road's end than the road)
+                past = lambda from_, to: (rib.reach[0] + from_ - rib.s[0], rib.reach[1] + rib.s[-1] - to)
                 for q in np.unique(part):
                     k = np.flatnonzero(part == q)
                     pieces.append((r, s[k[0]] + move, s[k[-1] + 1] + move, open_[0] if k[0] == 0 else True,
                                    open_[1] if k[-1] == len(s) - 2 else True, g[0] + move, g[-1] + move,
-                                   rib.reach[0] if a + k[0] == 0 else np.inf, rib.reach[1] if a + k[-1] == len(rib.s) - 2 else np.inf, rib.yields))
+                                   *past(s[k[0]], s[k[-1] + 1]), rib.yields))
                     seg.append(np.c_[xy[k], xy[k + 1], s[k] + move, s[k + 1] + move, np.full(len(k), len(pieces) - 1), np.full(len(k), far)])
             self.leg0.append(np.array(mine))
         coef = np.concatenate(coef, axis=1)
@@ -245,7 +247,7 @@ class Surface:
             (p[:, [3, 4, 9]] > 0) @ np.array([1, 2, 4], np.uint8), self.rib.astype(i32), self.order.astype(i32), CELL_M, LEVEL_M)
 
     def at(self, xy, of=None):
-        """The surface at the points xy (n, 2) (At): of the road whose band each is deepest in, or as ribbon of (one, or one a
+        """The surface at the points xy (n, 2) (At): of the road whose carriageway each is deepest in or nearest to, or as ribbon of (one, or one a
         point) has it: nan where that ribbon's own band does not reach."""
         x, y = np.asarray(xy, np.float64).reshape(-1, 2).T
         if self.kernel is None:
