@@ -45,6 +45,7 @@ from . import outputs as _outputs
 from . import surfaces as _surfaces
 
 BAND_M = 2.0            # m past its carriageway's edge a ribbon's weight reaches
+EDGE_M = 0.05           # ... and at least, where its ground ends at its carriageway's edge
 BEND = 0.85             # ... at most this share of the line's radius, so a point of the band has one foot on the line
 CORNER = 1.25           # a line of a radius under this many half widths is cut there into two legs
 TURN = np.pi / 2        # the most a stretch of a leg turns: its two ends are never beside each other
@@ -73,7 +74,7 @@ def _smooth(s, v):
 class Ribbon:
     """One path's surface: its points xy (n, 2) at stations s (ascending from 0), height: (the heights at s, the
     grades there); lean: its cross slope at s (m per m toward its left); half: its carriageway's half width: one, one at each s, or
-    (stations, (k, 2) left and right there). reach: m the surface goes on past its first and its last point (as far as its band: inf).
+    (stations, (k, 4) there: left, right, and how far from the line its band reaches on the left, on the right). reach: m the surface goes on past its first and its last point (as far as its band: inf).
     yields: a road at another level over it has the point."""
 
     def __init__(self, xy, s, height, lean=0.0, half=3.0, reach=(np.inf, np.inf), yields=False):
@@ -89,8 +90,8 @@ class Ribbon:
             self.wide = np.asarray(half[0], np.float64), np.asarray(half[1], np.float64)
         else:
             v = np.broadcast_to(np.asarray(half, np.float64), s.shape)[keep]
-            self.wide = self.s, np.c_[v, v]
-        self.sides = _smooth(*self.wide)
+            self.wide = self.s, np.c_[v, v, v + BAND_M, v + BAND_M]
+        self.sides = _smooth(self.wide[0], self.wide[1][:, :2])
         self.legs = self._legs()
 
     def half(self, s):
@@ -142,8 +143,8 @@ class Ribbon:
             ws, wv = self.wide
             at = np.unique(np.r_[s0, s1, s, ws[(ws > s0) & (ws < s1)]])
             most = BEND / np.maximum(_bend(line, at), 1e-9)
-            half = [np.interp(at, ws, v) for v in wv.T]
-            wide = _smooth(at, np.stack([*half, *(np.minimum(v + BAND_M, most) for v in half)], axis=1))       # (HALF's and BAND's channels)
+            left, right, *band = (np.interp(at, ws, v) for v in wv.T)
+            wide = _smooth(at, np.stack([left, right, *(np.minimum(v, most) for v in band)], axis=1))       # (HALF's and BAND's channels)
             ease = []                           # (the corners' leans: (where, what is added there, over how far))
             for k, at in ((a, s0), (b, s1)):
                 if k in corners:
@@ -189,11 +190,13 @@ def _bend(line, s):
 @dataclass
 class At:
     """The surface at points: z (n,) and its gradient (n, 2), nan where no band reaches; own (n,): the ribbon the point is on (-1:
-    none); out (n,): m past the nearest carriageway's edge, 0 or less on one; count (n,): the stretches that took part."""
+    none); out (n,): m past the nearest carriageway's edge, 0 or less on one; share (n,): how much of the ground there is the roads',
+    1 on a carriageway, falling to 0 with slope 0 at its band's edge; count (n,): the stretches that took part."""
     z: np.ndarray
     grad: np.ndarray
     own: np.ndarray
     out: np.ndarray
+    share: np.ndarray
     count: np.ndarray
 
 
@@ -246,9 +249,9 @@ class Surface:
         x, y = np.asarray(xy, np.float64).reshape(-1, 2).T
         if self.kernel is None:
             n = len(x)
-            return At(np.full(n, np.nan), np.full((n, 2), np.nan), np.full(n, -1, np.int32), np.full(n, np.inf), np.zeros(n, np.int32))
-        z, gx, gy, out, own, count = self.kernel.at(x, y, None if of is None else np.atleast_1d(np.asarray(of)).astype(np.int32))
-        return At(z, np.c_[gx, gy], own, out, count)
+            return At(np.full(n, np.nan), np.full((n, 2), np.nan), np.full(n, -1, np.int32), np.full(n, np.inf), np.zeros(n), np.zeros(n, np.int32))
+        z, gx, gy, out, share, own, count = self.kernel.at(x, y, None if of is None else np.atleast_1d(np.asarray(of)).astype(np.int32))
+        return At(z, np.c_[gx, gy], own, out, share, count)
 
     def on(self, i, s, u=0.0):
         """(k, 2) the places s m along ribbon i and u m to its left (at a corner, on the leg the station is on)."""
@@ -321,7 +324,7 @@ def _covered(st, s):
 
 
 def _along(st, p):
-    """(stations (k,), half widths (k, 2) left and right, trench) of the plan p along the strip st, ascending; None where it runs beside it."""
+    """(stations (k,), widths (k, 4) as Ribbon's half, trench) of the plan p along the strip st, ascending; None where it runs beside it."""
     o, xy = _outputs, np.asarray(p.xy, np.float64)[:, :2]
     line = st.at[:, [o.X, o.Y]]
     lo, hi = np.minimum(line[:-1], line[1:]), np.maximum(line[:-1], line[1:])
@@ -345,9 +348,17 @@ def _along(st, p):
         c = np.nan_to_num(np.asarray(p.cut, np.float64)[:, 8:12])
         less = np.c_[np.r_[c[:, 0], c[-1, 1]], np.r_[c[:, 2], c[-1, 3]]]
     wide = np.minimum(np.reshape(p.road_half + more, (-1, 1)), np.maximum(np.reshape(p.half + more, (-1, 1)) - less, 0.0))
-    s, wide = s[on], np.broadcast_to(wide, less.shape)[on]
+    # (its band ends with its core, and where the grading ends its ground on that side: a wall, the edge of the road beside it)
+    band = np.broadcast_to(np.reshape(np.maximum(p.half, p.road_half) + more, (-1, 1)), less.shape)
+    if p.cut is not None:
+        line = np.asarray(p.cut, np.float64)[:, [0, 3]]
+        line = np.where(np.isfinite(line), line, np.inf)
+        band = np.minimum(band, np.minimum(np.r_[line[:1], line], np.r_[line, line[-1:]]))
+    wide = np.minimum(np.broadcast_to(wide, less.shape), band)
+    wide = np.c_[wide, np.clip(band, wide + EDGE_M, wide + BAND_M)]
+    s, wide = s[on], wide[on]
     if s[-1] < s[0]:
-        s, wide = s[::-1], wide[::-1, ::-1]
+        s, wide = s[::-1], wide[::-1][:, [1, 0, 3, 2]]
     keep = np.r_[True, np.diff(np.maximum.accumulate(s)) > 1e-3]
     if keep.sum() < 2:
         return None
@@ -355,7 +366,7 @@ def _along(st, p):
 
 
 def _stretches(st, plans):
-    """[(first station, last, trench, stations (k,), half widths (k, 2))] of the strip st's stretches with a plan (_along's plans): the
+    """[(first station, last, trench, stations (k,), widths (k, 4))] of the strip st's stretches with a plan (_along's plans): the
     cells' copies of one plan are one, and a trench is a stretch of its own."""
     out = []
     for trench in (False, True):

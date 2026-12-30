@@ -40,13 +40,15 @@ struct At {
     z: f64,
     grad: [f64; 2],
     out: f64,
+    share: f64,
     own: i32,
     count: i32,
 }
 
-const OFF: At = At { z: f64::NAN, grad: [f64::NAN; 2], out: f64::INFINITY, own: -1, count: 0 };
+const OFF: At = At { z: f64::NAN, grad: [f64::NAN; 2], out: f64::INFINITY, share: 0.0, own: -1, count: 0 };
 
-/// One ribbon's surface at a point: its height, its weight, their gradients, m past its carriageway.
+/// One ribbon's surface at a point: its height, its weight, their gradients, m past its carriageway, how much of the ground there
+/// is the road's (1 on its carriageway, 0 with slope 0 at its band's edge).
 #[derive(Clone, Copy)]
 struct Part {
     z: f64,
@@ -54,6 +56,7 @@ struct Part {
     b: f64,
     db: [f64; 2],
     past: f64,
+    share: f64,
     ribbon: i32,
     yields: bool,
 }
@@ -144,6 +147,7 @@ impl RoadSurface {
         let climb = d[2] + d[3] * u;
         let over = if s < p.core[0] { s - p.core[0] } else { (s - p.core[1]).max(0.0) };
         if over.abs() > p.reach[usize::from(over > 0.0)] { return None; }
+        let ended = over != 0.0 && !p.open[usize::from(over > 0.0)];
         let side = usize::from(u < 0.0);
         let (wide, band, widens) = (value(&c[4 + side], t), value(&c[6 + side], t), slope(&c[6 + side], t));
         let r2 = band.sq();
@@ -153,24 +157,26 @@ impl RoadSurface {
         let side = u.abs() - wide;
         let past = if over == 0.0 {
             side
-        } else if p.open[usize::from(over > 0.0)] {
-            u.dhypot(over) - wide
-        } else {
+        } else if ended {
             side.max(0.0).dhypot(over)
+        } else {
+            u.dhypot(over) - wide
         };
+        let f = (past / (band - wide).max(1e-9)).clamp(0.0, 1.0);
         Some(Part {
             z: v[2] + v[3] * u,
             dz: std::array::from_fn(|k| climb * ds[k] + v[3] * du[k]),
             b: m * m,
             db: std::array::from_fn(|k| -2.0 * m * ((2.0 * u * du[k] + along * ds[k]) / r2)),
             past,
+            share: 1.0 - f * f * (3.0 - 2.0 * f),
             ribbon: p.ribbon,
-            yields: p.yields,
+            yields: p.yields || ended,
         })
     }
 
-    /// The surface at (x, y), as ribbon `of` has it (None: the one whose band the point is deepest in, one that yields only
-    /// where no other is).
+    /// The surface at (x, y), as ribbon `of` has it (None: the one whose band the point is deepest in, one that yields, or is past its
+    /// road's end, only where no other is).
     fn at_point(&self, x: f64, y: f64, of: Option<i32>, w: &mut Scratch) -> At {
         let mut out = OFF;
         if !(x.is_finite() && y.is_finite()) { return out; }
@@ -217,6 +223,7 @@ impl RoadSurface {
             if w <= 0.0 { continue; }
             out.count += 1;
             out.out = out.out.min(p.past);
+            out.share = out.share.max(p.share * near);
             let share = left * w;
             for k in 0..2 {
                 let dw = p.db[k] * near + p.b * (fall * (p.dz[k] - seen.dz[k]));
@@ -236,7 +243,7 @@ impl RoadSurface {
 }
 
 type Answer<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>,
-                    Bound<'py, PyArray1<i32>>, Bound<'py, PyArray1<i32>>);
+                    Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<i32>>, Bound<'py, PyArray1<i32>>);
 
 #[pymethods]
 impl RoadSurface {
@@ -272,8 +279,8 @@ impl RoadSurface {
         Ok(me)
     }
 
-    /// (z, its slope along x, along y, m past the nearest carriageway's edge, the ribbon the point is on, how many took part) (n,)
-    /// each at the points: NaN, inf, -1 and 0 where no band reaches. of: the ribbon to see it from, one a point or one for all.
+    /// (z, its slope along x, along y, m past the nearest carriageway's edge, the roads' share of the ground, the ribbon the point is
+    /// on, how many took part) (n,) each at the points: NaN, inf, 0, -1 and 0 where no band reaches. of: the ribbon to see it from, one a point or one for all.
     #[pyo3(signature = (px, py_, of=None))]
     fn at<'py>(&self, py: Python<'py>, px: PyReadonlyArray1<f64>, py_: PyReadonlyArray1<f64>,
                of: Option<PyReadonlyArray1<i32>>) -> PyResult<Answer<'py>> {
@@ -297,6 +304,6 @@ impl RoadSurface {
         });
         let f = |g: fn(&At) -> f64| got.iter().map(g).collect::<Vec<_>>().into_pyarray(py);
         let i = |g: fn(&At) -> i32| got.iter().map(g).collect::<Vec<_>>().into_pyarray(py);
-        Ok((f(|a| a.z), f(|a| a.grad[0]), f(|a| a.grad[1]), f(|a| a.out), i(|a| a.own), i(|a| a.count)))
+        Ok((f(|a| a.z), f(|a| a.grad[0]), f(|a| a.grad[1]), f(|a| a.out), f(|a| a.share), i(|a| a.own), i(|a| a.count)))
     }
 }
