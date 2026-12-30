@@ -426,6 +426,8 @@ class Junctions:
             meet = [v for v in dict.fromkeys(self._meets(ln)) if a <= v <= b]
             if any((ln.path, v) not in self.own for v in meet):
                 wins.append((ln, a, b, meet))
+        if not wins:
+            return
         chains, at = [], {}
         for ln, a, b, meet in wins:
             at.update((int(self.off[ln.path]) + v, (len(chains), v - a)) for v in range(a, b + 1))
