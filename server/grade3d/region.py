@@ -4,6 +4,7 @@
                                                                     its sides are narrowed by (shoulders)
     solved(planner, cells) -> [Part]                            what has been solved, the cells' roads in it
     solved_at(planner, pts) -> [Part]                           what has been solved, the roads at the points in it
+    ribbons(planner, cells) -> [outputs.Strip]                  the roads over the cells, each with its whole curve
 
 A cell's roads are solved with every junction they are in or run between (junctions), each junction whole and once a run. The
 tiles of the map read are the cell's and then those these junctions and the roads between them run into, until they are
@@ -56,6 +57,7 @@ class Part:
                                                     # ground at their segments' ends (m per m toward the left), and the way of the line (2)
     ends: dict = field(default_factory=dict)        # {(fid, mode): (k, 7)}: x, y, the way of the line (2), and the height, the grade along
                                                     # it and the cross slope toward its left a junction solved leaves the road with there
+    strips: list = field(default_factory=list)      # [outputs.Strip]: the roads' stretches solved, with their grades
     index: dict = field(default_factory=dict, repr=False, compare=False)     # (fid, mode): _Segments, made once (z_at)
 
 
@@ -318,7 +320,8 @@ def _solve(planner, key, pts, got):
             "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": len(rounds), "rounds": rounds, "posing": posing, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
             "connectors": len(js.links), "past": js.past, "parted": js.parted, "joined": max(js.joined, default=0.0),
             "joins": len(js.joined)}
-    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, _leans(net, sm, z, js.lean), _ends(net, sm, js))
+    return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, _leans(net, sm, z, js.lean), _ends(net, sm, js),
+                outputs.ribbons(net, sm, pr.chains, z, js.slope, js.lean))
 
 
 def _known(planner, pts, parts):
@@ -386,6 +389,14 @@ def solved(planner, cells):
     for home in cells:
         got = _ask(planner, str(home), lambda home=home: points(home))
     return got or []
+
+
+def ribbons(planner, cells):
+    """[outputs.Strip] of the roads over the map cells and CELL_PAD_M round them, solved there if they are not yet: a road is one strip
+    however many askings solved it."""
+    boxes = [cell_box(planner, home) for home in cells]
+    strips = outputs.joined([st for part in solved(planner, cells) for st in part.strips])
+    return [st for st in strips if any(touches(st.at, lo - CELL_PAD_M, hi + CELL_PAD_M) for lo, hi in boxes)]
 
 
 def solved_at(planner, pts):
