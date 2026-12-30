@@ -279,6 +279,19 @@ def test_a_short_stretch_of_ground_between_two_bridges_is_in_their_junction():
     assert track(90.0) and not track(1600.0)
 
 
+def test_joining_two_junctions_cuts_neither():
+    # (Casagranda: the last sample of a fork's core, tied to the next junction, was a core of its own, and what lay between was in none)
+    fork = _line(0, 0, 297, 41.7, 4.0)
+    net, sm, pr, js = _posed([_m("street", _line(-600, 0, 600, 0)), _m("fork", fork), _m("side", _line(200, 0, 200, -300))])
+    was, of = js.core.copy(), js.of.copy()
+    (ln,) = [ln for ln in js.all if ln.path == _path(net, "street")]
+    js.one = {(js._flat(ln.path, ln.i), js._flat(ln.path, ln.j))}
+    js._cores()
+    assert (js.core[was >= 0] >= 0).all()
+    assert all(len(np.unique(js.of[js.core[(was >= 0) & (of[was] == g)]])) == 1 for g in np.unique(of))
+    assert not [k for k in js.all if js.of[k.a] == js.of[k.b]]
+
+
 def test_what_is_asked_later_meets_what_was_solved():
     # (one junction and its connectors alone, then the rest, its heights and cross slopes given: the same world)
     ms = _stack(600.0) + _bridge(-300.0, "a") + _bridge(-900.0, "b") + [_m("w", _line(-1500, 0, -600, 0))]

@@ -181,8 +181,10 @@ class Junctions:
         # roads were the ends of junctions, all of them one, of which a part was solved)
         ends = np.unique(np.r_[off[:-1], off[1:] - 1])
         ends = ends[np.isin(ends, sides)]
+        t, hard = np.r_[t, np.c_[ends, ends]], np.r_[hard, np.ones(len(ends), bool)]
+        # (the junctions joined are, once each is laid out as it is by itself: tied as the map's roads are, the last sample of a core as
+        # long as a piece was a core of its own, and Casagranda's junction was cut in two there)
         one = np.array(sorted(self.one), np.int64).reshape(-1, 2)
-        t, hard = np.r_[t, np.c_[ends, ends], one], np.r_[hard, np.ones(len(ends), bool), np.zeros(len(one), bool)]
         met = np.zeros(len(off) - 1, bool)  # (a road that meets no other and runs along one: a core where that starts)
         met[self.pid[t]] = True
         for v in np.unique(sides).tolist():
@@ -231,7 +233,7 @@ class Junctions:
                     else:
                         mine.append([a, b, seg])
                 self.runs.append(mine)
-            self._group(np.r_[t, sides])
+            self._group(np.r_[t, sides, one])
             while any(self.of[ln.a] == self.of[ln.b] for ln in self.all):   # (a road between two cores of one junction is in it,
                 of = iter(self.of.tolist())                                 # and what it ties is then too)
                 for p, mine in enumerate(self.runs):
@@ -242,7 +244,7 @@ class Junctions:
                         else:
                             out.append([*r, k])
                     self.runs[p] = [r[:3] for r in out]
-                self._group(np.r_[t, sides])
+                self._group(np.r_[t, sides, one])
             # (its cores are whole pieces of curve now, and those of one junction are one: the pavement beside them too)
             own = np.zeros(n, bool)
             for v, w in self._across(np.flatnonzero(self.home >= 0), side).tolist():
