@@ -238,7 +238,7 @@ class Surface:
         # (a ribbon's own stretches: the longest first, so that a sliver between two corners bends nothing)
         self.order = np.empty(len(pieces), np.int64)
         self.order[np.lexsort((self.piece[:, 1] - self.piece[:, 2], rank[self.rib]))] = np.arange(len(pieces))
-        fast.require(713, "RoadSurface")
+        fast.require(714, "RoadSurface")
         c, p, i32 = np.ascontiguousarray, self.piece, np.int32
         self.kernel = fast._ef.RoadSurface(
             self.brk, c(coef.transpose(1, 2, 0)), c(self.seg[:, [0, 1, 2, 3, 4, 5, 7]]), self.seg[:, 6].astype(i32), c(p[:, [1, 2, 5, 6, 7, 8]]),

@@ -60,6 +60,7 @@ mod netfetch;
 mod countrymap;
 mod carriageway_solver;
 mod carriageways;
+mod quadprog;
 mod spaceclouds;
 mod cdaez;
 mod texdds;
@@ -7052,6 +7053,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(classgrid::class_grid_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(s3_dualstack_url, m)?)?;
     m.add_function(wrap_pyfunction!(carriageways::carriageway_profiles, m)?)?;
+    m.add_function(wrap_pyfunction!(quadprog::quadratic_program, m)?)?;
     m.add_function(wrap_pyfunction!(mdhtml::md_html, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_clean, m)?)?;
     m.add_function(wrap_pyfunction!(perfclean::perf_step, m)?)?;
@@ -8162,6 +8164,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (far slot leases, roadsys QP/SQ formats, roadtone green_cast, jobtrace): both sets of kernels, one number above both.
     demledger::register(m)?;  // (tq334's session answer ledger; DEM_LEDGER_ABI 1 names its interface)
     species::register(m)?;   // (vegetation's species rules, species.rs, PR #1545 (ambafatima); not called by the server yet)
-    m.add("VERSION", 713)?;  // (713 (712 is claimed by #1099): RoadSurface, the roads' one smooth surface at points (roadsurface.rs, #1100); 711: planset: where the way forks a road goes on into the straightest piece only, the other branch a road of its own in the blend, its end at the fork flagged (lk bits 2 and 3); NCUT 12: the widths as built (#961); 709: a cut line with one connector on it ends before the next (pmtiles.rs, #791); 708: road widths from the map (#951): specs.rs without the median stretching, park_m; lane_flow_cells' chains; osm_join without the same-named way's lanes; roadsys_xsec_widths; 707: gradebins LANE_UNDER_M: a tunnel's open section or trench at another level below a road gives way inside the road's carriageway/shoulder core (Porte Maillot f222a, #894); 706: the fork 705 + dev 703 merged, one number above both; fork: the fork 704 + dev 702 merge (demledger, species), gradebins hrank2 in any plan order, plan_merge without trim_side_mouths; dev: tq567 decision digests dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index and tq557 dec_ways_record / dec_ways_parse / dec_merge with DEC_SLICE_RULE, decisions.SLICE_NATIVE)
+    m.add("VERSION", 714)?;  // (714: RoadSurface: a road past its end keeps the joint it holds there (#1100); 713: RoadSurface, the roads' one smooth surface at points (roadsurface.rs, #1100); 712: quadprog: grade3d.solve's quadratic program (#1099); 711: planset: where the way forks a road goes on into the straightest piece only, the other branch a road of its own in the blend, its end at the fork flagged (lk bits 2 and 3); NCUT 12: the widths as built (#961); 709: a cut line with one connector on it ends before the next (pmtiles.rs, #791); 708: road widths from the map (#951): specs.rs without the median stretching, park_m; lane_flow_cells' chains; osm_join without the same-named way's lanes; roadsys_xsec_widths; 707: gradebins LANE_UNDER_M: a tunnel's open section or trench at another level below a road gives way inside the road's carriageway/shoulder core (Porte Maillot f222a, #894); 706: the fork 705 + dev 703 merged, one number above both; fork: the fork 704 + dev 702 merge (demledger, species), gradebins hrank2 in any plan order, plan_merge without trim_side_mouths; dev: tq567 decision digests dec_canonical / dec_ring / dec_slice_digest / dec_dep_digest / dec_node_index and tq557 dec_ways_record / dec_ways_parse / dec_merge with DEC_SLICE_RULE, decisions.SLICE_NATIVE)
     Ok(())
 }
