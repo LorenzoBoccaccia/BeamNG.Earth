@@ -62,8 +62,8 @@ class Link:
 
 
 class _Program:
-    """One piece's part of a linear program of several: cols (its columns in it), n control heights the first of them, and its
-    cost, A, bounds, groups, first and held (solve.LP's); chains: its chains."""
+    """One piece's part of a program of several: cols (its columns in it), n control heights the first of them, and its
+    cost, quad, A, bounds, groups, first and held (solve.LP's); chains: its chains."""
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -599,8 +599,11 @@ class Junctions:
             ch["piece"] = g
         for ch, x, z in self._solved(chains, cps, why, int(piece.max(initial=-1)) + 1, "connector", self.links):
             o = int(self.off[ch["path"]]) + ch["first"]
-            # (its ends too: its first and last metres have heights with it)
+            # (its ends too: its first and last metres have heights with it. They are what its junctions left, not its curve's
+            # there, which is that to the solver's rounding: a road solved after it began elsewhere by it, #1099)
             self.z[o:o + len(z)], self.slope[o:o + len(z)] = z, _slope(ch, x)
+            for k, (_at, _end, left) in zip((o, o + len(z) - 1), ch["held"]):
+                self.z[k], self.slope[k], self.lean[k] = left
 
     def _lone(self, paths):
         """The paths no road meets, each alone."""
@@ -676,6 +679,7 @@ class Junctions:
         lp = _solve.program(problem)
         A, N, coff = sp.csr_matrix(lp.A), lp.lay["N"], lp.lay["coff"]
         A.sort_indices()
+        H = sp.csr_matrix(lp.quad)
         piece = np.array([ch["piece"] for ch in problem.chains], np.int64)
         col = np.full(A.shape[1], count, np.int64)
         col[:N] = np.repeat(piece, np.diff(coff))
@@ -694,24 +698,25 @@ class Junctions:
             cs, rs = co[cb[g]:cb[g + 1]], ro[rb[g]:rb[g + 1]]
             S = B[rb[g]:rb[g + 1]]
             S = sp.csr_matrix((S.data, S.indices - cb[g], S.indptr), shape=(len(rs), len(cs)))
-            out.append(_Program(chains=by[g], cols=cs, n=int((cs < N).sum()), cost=lp.cost[cs], A=S, col_lo=lp.col_lo[cs],
+            own = cs[cs < N]
+            out.append(_Program(chains=by[g], cols=cs, n=len(own), cost=lp.cost[cs], quad=H[own][:, own], A=S, col_lo=lp.col_lo[cs],
                                 col_hi=lp.col_hi[cs], lo=lp.lo[rs], hi=lp.hi[rs], groups=[lp.groups[r] for r in rs],
                                 first=None if lp.first is None else lp.first[cs], held=[(h[cs], e) for h, e in lp.held]))
         return lp, out
 
     @staticmethod
     def _run(g):
-        lp = _solve.LP(g.cost, g.A, g.lo, g.hi, g.col_lo, g.col_hi, g.groups)
+        lp = _solve.LP(g.cost, g.A, g.lo, g.hi, g.col_lo, g.col_hi, g.groups, quad=g.quad)
         held = [(h, e) for h, e in g.held if h.any()]
         if held:        # (what it holds first itself: not what another solved with it does)
             lp.first, lp.held = g.first, held
-        r = _solve.highs(lp)
+        r = _solve.answer(lp)
         r.groups = g.groups
         return r
 
 
 def _map(f, items):
-    """[f(x)] on as many threads as HiGHS runs on."""
+    """[f(x)] on as many threads as the solves run on."""
     if len(items) < 2:
         return [f(x) for x in items]
     with ThreadPoolExecutor(_solve.HIGHS_THREADS) as ex:
