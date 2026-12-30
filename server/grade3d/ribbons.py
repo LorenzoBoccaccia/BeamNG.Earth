@@ -90,12 +90,12 @@ class Ribbon:
         else:
             v = np.broadcast_to(np.asarray(half, np.float64), s.shape)[keep]
             self.wide = self.s, np.c_[v, v]
-        self.sides = [_smooth(self.wide[0], v) for v in self.wide[1].T]
+        self.sides = _smooth(*self.wide)
         self.legs = self._legs()
 
     def half(self, s):
         """The half width of its carriageway's wider side at the stations s."""
-        return np.maximum(*(f(s) for f in self.sides))
+        return self.sides(s).max(-1)
 
     @property
     def length(self):
@@ -143,8 +143,7 @@ class Ribbon:
             at = np.unique(np.r_[s0, s1, s, ws[(ws > s0) & (ws < s1)]])
             most = BEND / np.maximum(_bend(line, at), 1e-9)
             half = [np.interp(at, ws, v) for v in wv.T]
-            wide = [_smooth(at, v) for v in half]
-            band = [_smooth(at, np.minimum(v + BAND_M, most)) for v in half]
+            wide = _smooth(at, np.stack([*half, *(np.minimum(v + BAND_M, most) for v in half)], axis=1))       # (HALF's and BAND's channels)
             ease = []                           # (the corners' leans: (where, what is added there, over how far))
             for k, at in ((a, s0), (b, s1)):
                 if k in corners:
@@ -152,25 +151,24 @@ class Ribbon:
                     want = float(self._corner(k) @ np.array([-t[1], t[0]])) / max(float(dnp.hypot(*t)), 1e-9)
                     add = float(np.clip(want, -_surfaces.STEEPEST, _surfaces.STEEPEST)) - float(self.lean(at))
                     # (1.5: a smoothstep's steepest slope over its mean one; the edge's climb by the slowest road's rate)
-                    far = max(1.5 * abs(add) * float(self.half(at)) / _surfaces.EASE_GRADE[0], 2.0 * max(float(f(at)) for f in band))
+                    far = max(1.5 * abs(add) * float(self.half(at)) / _surfaces.EASE_GRADE[0], 2.0 * float(wide(at)[2:].max()))
                     ease.append((at, add, min(far, s1 - s0)))
             cut = [c for at, _d, far in ease for c in (at - far, at + far)]
-            brk = np.unique(np.r_[wide[0].x, cut])
+            brk = np.unique(np.r_[wide.x, cut])
             brk = brk[(brk >= s0) & (brk <= s1)]
             brk = brk[np.r_[True, np.diff(brk) > 1e-9]]
             brk[-1] = s1
             left = brk[:-1]
             C = np.empty((4, len(left), CHANNELS))
             C[:, :, X:Z] = _cubic(line, left)
-            for ch, f in enumerate((self.z, self.lean, *wide, *band), Z):
-                C[:, :, ch] = _cubic(f, left)
+            C[:, :, Z], C[:, :, LEAN], C[:, :, HALF:] = _cubic(self.z, left), _cubic(self.lean, left), _cubic(wide, left)
             for at, add, far in ease:           # (add (1 - 3 v^2 + 2 v^3), v = |s - at| / far)
                 on = np.abs((left + brk[1:]) / 2.0 - at) < far
                 v, dv = np.abs(left[on] - at) / far, np.where(left[on] >= at, 1.0, -1.0) / far
                 C[:, on, LEAN] += add * np.stack([2.0 * dv ** 3, (6.0 * v - 3.0) * dv ** 2, (6.0 * v * v - 6.0 * v) * dv,
                                                   1.0 - 3.0 * v * v + 2.0 * v ** 3])
             # (straight on past either end: its place and its slope there; the widths as they are)
-            on = max(float(f.c[3].max(initial=0.0)) + float(f(s1)) for f in band) + 1.0
+            on = float((wide.c[3][:, 2:].max(0) + wide(s1)[2:]).max()) + 1.0
             d = brk[-1] - brk[-2]
             c3, c2, c1, c0 = C[:, -1]
             end = np.stack([0 * c0, 0 * c0, ((3 * c3 * d) + 2 * c2) * d + c1, ((c3 * d + c2) * d + c1) * d + c0])
@@ -269,7 +267,7 @@ class Surface:
         stations. Inside a corner the two legs' edges cross: a place on the other leg's pavement is left out."""
         rib = self.ribbons[i]
         s = np.linspace(0.0, rib.length, max(int(np.ceil(rib.length / step)), 1) + 1)
-        xy = self.on(i, s, side * rib.sides[0 if side > 0 else 1](s))
+        xy = self.on(i, s, side * rib.sides(s)[:, 0 if side > 0 else 1])
         got = self.at(xy, i)
         keep = got.out >= -0.05
         return np.c_[xy, got.z][keep], s[keep]
