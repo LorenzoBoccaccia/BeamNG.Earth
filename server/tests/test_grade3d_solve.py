@@ -1160,6 +1160,24 @@ def test_the_map_s_joins_are_posed_as_a_forest_one_height_per_joined_set():
     assert solve._forest(ab, [2, 3, 0]) == [2, 3]
 
 
+def test_a_join_a_surface_holds_is_not_held_level_too():
+    # (#1049: a mouth d m to the side is d x the road's cross slope over its line; the join's own row besides made that 0)
+    def on(pa, ia, pb, jb, height=True):
+        return (pa, ia, pb, jb, "on", 5.7, 0.0, (1.0, 0.0), height, True)
+    chains = [dict(t=np.zeros(5)) for _ in range(3)]
+
+    def held(ons, apart, out=5.7):
+        """The joins held, the mouths of roads 1 and 2 apart (m) from each other, 2's out (m) from road 0's line."""
+        cps = [(1, 0, 0, 3, "eq", 0.0, 5.7), (2, 0, 0, 3, "eq", 0.0, out), (2, 0, 1, 0, "eq", 0.0, apart)] + ons
+        return solve._joined(cps, solve._flat(chains, cps)[1])
+    assert held([], 1.7) == [0, 1]
+    assert held([on(1, 0, 0, 3), on(2, 0, 0, 3)], 1.7) == []     # (two mouths on road 0, 1.7 m apart)
+    assert held([on(1, 0, 0, 3), on(2, 0, 0, 3)], 0.0) == [2]    # (at one place: one height, both 5.7 m out)
+    assert held([on(1, 0, 0, 3)], 1.7) == [1, 2]
+    # (road 2 meets road 0 on its line: that join holds it, and the mouth of 1 is on 0's surface, no join of it held)
+    assert held([on(1, 0, 0, 3), on(2, 0, 0, 3, height=False)], 5.7, 0.0) == [1]
+
+
 def test_a_road_leans_into_its_bends_the_same_however_many_pieces_it_is_drawn_in():
     # (#1057, the A61's motorway: 1 % at one member's end, 0 at the next one's start 0.6 m on, 4 cm at the slip road beside it)
     a = np.arange(26) * 4.0 / 300.0
@@ -1391,3 +1409,21 @@ def test_the_loose_end_of_a_road_follows_its_ground_whatever_is_solved_with_it()
     at = sm.of(net.at[0][0])
     off = sol.z[at] - np.interp(sm.xy[at][:, 0], s, t)
     assert abs(off[-1]) < 0.05 and np.abs(off).max() < 0.1, off
+
+
+def test_of_two_roads_as_fast_the_one_that_ends_on_the_other_lies_on_it():
+    """However much wider it is (Marseille's stub down a quay, #1049); a faster road goes before either, a road that ends on a loop's
+    seam lies on the loop, and roads that end on each other in a ring go by width."""
+    from types import SimpleNamespace
+    from grade3d import surfaces
+
+    def order(roads, joins):
+        chains = [dict(kmh=np.full(5, float(v)), lane=np.full(5, w), s=np.arange(5) * 4.0) for v, w in roads]
+        return np.argsort(surfaces.order(SimpleNamespace(joins=joins), chains)).tolist()
+    assert order([(40, 2.5), (40, 1.5)], [(0, 4, 1, 2)]) == [1, 0]
+    assert order([(40, 2.5), (40, 1.5)], [(1, 2, 0, 4)]) == [1, 0]
+    assert order([(40, 2.5), (40, 1.5)], [(0, 4, 1, 0)]) == [0, 1]                     # (end to end: the wider)
+    assert order([(60, 2.5), (40, 1.5)], [(0, 4, 1, 2)]) == [0, 1]                     # (the faster, wherever it ends)
+    assert order([(40, 2.5), (40, 1.5)], [(1, 0, 1, 4), (0, 4, 1, 0)]) == [1, 0]       # (a loop has no ends)
+    ring = [(0, 4, 1, 2), (1, 4, 2, 2), (2, 4, 0, 2)]
+    assert order([(40, 2.5), (40, 1.5), (40, 3.0), (30, 9.0)], ring) == [2, 1, 0, 3]

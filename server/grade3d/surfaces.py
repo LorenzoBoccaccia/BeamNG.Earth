@@ -20,6 +20,8 @@ A road that ends where it begins is one surface with itself there: its last samp
 The chains get corners [(station, station, m to the left)], and, one value a sample: tilt (whether the cross slope is an unknown there), bank0 (what it is measured from: the
 road's own superelevation, grading.bank), leans (the most it may be, inf where the surface it is on decides), ease (the most
 it changes a metre to the next sample), lane (its lanes' half width); and must, the stations its curve has breakpoints at."""
+import heapq
+import itertools
 from types import SimpleNamespace
 
 import numpy as np
@@ -27,6 +29,7 @@ import numpy as np
 import grading as _grading
 import gradeshapes as _gsh
 
+ONE_PLACE_M = 0.01          # m: a road's sample nearer than this to another's line is on it
 FREE_KNOTS = 2              # breakpoints in the link after a join: its height and tangent there and its bend are its own
 FOLD_M = 0.5                # m of road from a corner to where its inside edge stops being over itself, at least: less is no step
 FOLD_STEP_M = 0.25          # m: what that is read to
@@ -38,11 +41,36 @@ EASE_GRADE = (0.0080, 0.0070, 0.0060, 0.0050, 0.0044, 0.0035)
 
 
 def order(samples, chains):
-    """(paths,) each path's place in the order of the roads: the faster (posted, whatever its corners) first, then the wider, then the longer."""
+    """(paths,) each path's place in the order of the roads: the faster (posted, whatever its corners) first; of those as fast, one that
+    goes on past a join before one that ends there, and lies on it; then the wider, then the longer. By width first, a street at Marseille
+    lay on a stub 10 m long that ends on it and drops 2 m down a quay, and took its slope (#1049). Two that end on each other,
+    or a ring of such, go by width."""
     key = [(-float(np.max(c["kmh"], initial=0.0)), -float(np.max(c["lane"], initial=0.0)), -float(c["s"][-1]), p)
            for p, c in enumerate(chains)]
-    out = np.zeros(len(chains), np.int64)
-    out[[k[-1] for k in sorted(key)]] = np.arange(len(chains))
+    last = [len(c["s"]) - 1 for c in chains]
+    loops = {pa for pa, ia, pb, ib in samples.joins if pa == pb and {ia, ib} == {0, last[pa]}}     # (a road with no ends)
+    under = [set() for _ in chains]         # ({the roads as fast that end on each})
+    for pa, ia, pb, ib in samples.joins:
+        a, b = (p not in loops and i % (last[p] + 1) in (0, last[p]) for p, i in ((pa, ia), (pb, ib)))
+        if pa != pb and a != b and key[pa][0] == key[pb][0]:
+            under[pb if a else pa].add(pa if a else pb)
+    over = np.zeros(len(chains), np.int64)  # (how many of the roads each ends on have no place yet)
+    for own in under:
+        over[list(own)] += 1
+    out, placed = np.full(len(chains), -1, np.int64), 0
+    for _speed, same in itertools.groupby(sorted(key), key=lambda k: k[0]):
+        same = list(same)
+        free = [k for k in same if not over[k[-1]]]
+        for first in same:                  # (first: of those with no place, the next where each left ends on another)
+            while free or out[first[-1]] < 0:
+                p = (heapq.heappop(free) if free else first)[-1]
+                if out[p] >= 0:
+                    continue
+                out[p], placed = placed, placed + 1
+                for q in under[p]:
+                    over[q] -= 1
+                    if not over[q] and out[q] < 0:
+                        heapq.heappush(free, key[q])
     return out
 
 
@@ -204,7 +232,7 @@ def lay(network, samples, chains, held):
             u, v = _unit(xa, i - 1, i + 1), _unit(xb, j, j + 1)
             foot = xb[j] + t * (xb[min(j + 1, len(xb) - 1)] - xb[j])
             d = float((xa[i] - foot) @ np.array([-v[1], v[0]]))
-            level = pb in joined.get((pa, i), ()) and abs(d) < 0.01       # (the map's own join holds the two at one height)
+            level = pb in joined.get((pa, i), ()) and abs(d) < ONE_PLACE_M       # (the map's own join holds the two at one height)
             out.append((pa, i, pb, j, "on", d, float(t), (float(u @ v), float(u[0] * v[1] - u[1] * v[0])), not level,
                         i in tangent))
     ends = _closing(samples, on)

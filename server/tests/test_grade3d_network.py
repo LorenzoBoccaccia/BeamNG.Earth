@@ -339,6 +339,70 @@ def test_a_structure_and_a_ground_road_crossing_at_a_node_of_both_are_a_crossing
     assert net.joins == [] and len(net.crossings) == 1
 
 
+def _at_nodes(key, line, at, kind="ground", level=0.0, half=4.0):
+    return Member(key, np.asarray(line, np.float64), kind, "trunk", None, level, half, None,
+                  frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=half - 1.0)
+
+
+def test_a_road_in_lane_sections_goes_on_at_a_node_of_its_shorter_one():
+    # (#1049, Bologna's trunk eb778005: its last 50 m a lane section, the node it goes on at into the underpass on that. The
+    # longest section's nodes alone were kept, the two were not one road, and the trunk had a 4.7 m step there)
+    long = _at_nodes(("eb", "ground", 0, 0), _line(-250, 0, -50, 0), [("a", -250.0, 0.0), ("s", -50.0, 0.0)])
+    last = _at_nodes(("eb", "ground", 0, 0), _line(-50, 0, 0, 0), [("s", -50.0, 0.0), ("n", 0.0, 0.0)])
+    tube = _at_nodes("d8", _line(0, 0, 200, 0), [("n", 0.0, 0.0), ("b", 200.0, 0.0)], "tunnel", -1.0)
+    (road,) = network.one_way([long, last])
+    assert sorted(c for c, _x, _y in road.node_xy) == ["a", "n", "s"] and road.nodes == {"a", "n", "s"}
+    net = network.build([long, last, tube])
+    (p,) = net.paths
+    assert abs(p.length - 450.0) < 1e-6 and net.crossings == []
+
+
+def test_a_mouth_laid_in_another_lane_is_joined_to_the_road_it_leaves():
+    # (#1049: the lane split lays a slip road's mouth 5.7 m out, in the lane it leaves; the map has the three roads at one node)
+    def three(y, half=7.0):
+        linenet.reset()
+        return network.build([_at_nodes("in", _line(-200, 0, 0, 0, 41), [("a", -200.0, 0.0), ("n", 0.0, 0.0)], half=half),
+                              _at_nodes("on", _line(0, 0, 200, 0, 41), [("n", 0.0, 0.0), ("b", 200.0, 0.0)], "tunnel", -1.0, half),
+                              _at_nodes("slip", _line(0, y, 200, y + 30.0, 41), [("n", 0.0, 0.0), ("c", 200.0, y + 30.0)])])
+    net = three(5.7)
+    assert sorted(_paths(net)) == [["in", "on"], ["slip"]]          # (beside the road, no part of its line)
+    got = {(str(net.members[i].key), round(si, 1), str(net.members[j].key), round(sj, 1)) for i, si, j, sj in net.joins}
+    assert got == {("in", 200.0, "slip", 0.0), ("on", 0.0, "slip", 0.0)} and net.crossings == []
+    assert three(8.0).joins == []                                   # (off the carriageway: the map's node and the lines disagree)
+
+
+def test_a_road_goes_on_where_its_lanes_shift():
+    # (#1049, Goeschenen's A2: 20 m wide, then 16 m, its line 2 m aside there, a slip road leaving at the node; one road)
+    def net(x, y, slip_y):
+        linenet.reset()
+        slip = _at_nodes("slip", _line(0, slip_y, 200, slip_y + 30.0, 41), [("n", 0.0, 0.0)])._replace(cls="trunk_link")
+        return network.build([_at_nodes("a", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)], half=10.0),
+                              _at_nodes("b", _line(x, y, 200, y, 41), [("n", 0.0, 0.0)], half=8.0), slip])
+    assert sorted(_paths(net(0.0, 2.0, 2.0))) == [["a", "b"], ["slip"]]
+    assert sorted(_paths(net(0.6, 0.0, 0.0))) == [["a", "b"], ["slip"]]
+    linenet.reset()
+    two = network.build([_at_nodes("a", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)], half=7.0),
+                         _at_nodes("b", _line(0, 5, 200, 5, 41), [("n", 0.0, 0.0)])])
+    assert _paths(two) == [["a", "b"]] and two.joins == []
+
+
+def test_a_road_entering_beside_one_that_goes_on_is_no_part_of_it():
+    # (#1049, Compiegne: a road into the ring with its end 2 m out from the node; the ring goes on through it, bending)
+    for dy in (0.0, 160.0):
+        linenet.reset()
+        net = network.build([_at_nodes("r1", _line(-200, 0, 0, 0, 41), [("n", 0.0, 0.0)]),
+                             _at_nodes("r2", _line(0, 0, 200, dy, 41), [("n", 0.0, 0.0)]),
+                             _at_nodes("in", _line(0, 2, 200, 2, 41), [("n", 0.0, 0.0)])])
+        assert ["in"] in _paths(net)
+
+
+def test_an_overpass_and_a_road_that_share_a_node_metres_apart_are_not_joined():
+    # (a node of both, each going on past it, their lines 5 m apart by it: no end of either there)
+    deck = _at_nodes("deck", _line(-100, 5, 100, 5, 41), [("x", 0.0, 0.0)], "deck", 1.0, 7.0)
+    road = _at_nodes("road", _line(-100, 0, 100, 0, 41), [("x", 0.0, 0.0)], half=7.0)
+    assert network.build([deck, road]).joins == []
+
+
 def _cleared(net):
     """The network's contacts the layers give a clearance: [(upper's key, lower's key)]."""
     reach = layers.Reach(net)
