@@ -303,6 +303,26 @@ class ShapedFloor(unittest.TestCase):
         self.assertAlmostEqual(float(z.min()), 160.0 - 7.15, delta=0.05)
         self.assertTrue((z <= self.dip(xy[:, 0]) + 0.05).all(), "never over the shape: the tracks keep their clearance")
 
+    def test_a_solved_floor_beside_another_stays_on_its_line(self):
+        """#1114: the A23's floor was tied to the tube beside it after the solve, up to 2.65 m over its line."""
+        from test_roads import features, FRAME
+        f = features([[(-140, 0), (-60, 0)], [(-60, 0), (140, 0)], [(-60, 0), (20, -5), (140, -40)]],
+                     ["motorway"] * 3, flags=[(i, "is_tunnel") for i in range(3)], subclasses=["", "", "link"])
+
+        def solved(ln, fid):        # (the slip road goes down from the fork at 5 %, the motorway stays level)
+            x = np.asarray(ln, np.float64)[:, 0]
+            return 150.0 - (0.05 * np.maximum(x + 60.0, 0.0) if fid == str(f.ids[2]) else 0.0 * x)
+        with mock.patch.object(roads, "TUNNEL_Z_HOOK", lambda frame, lines, fids: [solved(ln, str(i)) for ln, i in zip(lines, fids)]), \
+                mock.patch.object(roads, "SHAPED_PORTALS", True):
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, lambda la, lo: np.full(np.shape(la), 175.0))
+            parts = tp.parts([f], (-160.0, -64.0, 160.0, 64.0))
+        seen = set()
+        for p in parts:
+            fid = str(p[0]).split("#")[0].split(".")[0]
+            seen.add(fid)
+            np.testing.assert_allclose(np.asarray(p[3], np.float64), solved(p[2], fid), atol=0.02, err_msg=str(p[0]))
+        self.assertEqual(seen, {str(i) for i in f.ids})
+
     def test_no_shape_the_hull(self):
         _xy, z = self.floor(lambda frame, lines, fids: [None for _ln in lines])
         self.assertGreater(float(z.min()), 153.4)       # (the hull between the portals, as before)
