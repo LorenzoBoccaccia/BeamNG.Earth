@@ -4,7 +4,7 @@
                                                                     its sides are narrowed by (shoulders)
     solved(planner, cells) -> [Part]                            what has been solved, the cells' roads in it
     solved_at(planner, pts) -> [Part]                           what has been solved, the roads at the points in it
-    ribbons(planner, cells) -> [outputs.Strip]                  the roads over the cells, each with its whole curve
+    ribbons(planner, home) -> [outputs.Strip]                   the map cell's own pieces of its roads, each with its whole curve
 
 A cell's roads are solved with every junction they are in or run between (junctions), each junction whole and once a run. The
 tiles of the map read are the cell's and then those these junctions and the roads between them run into, until they are
@@ -391,12 +391,22 @@ def solved(planner, cells):
     return got or []
 
 
-def ribbons(planner, cells):
-    """[outputs.Strip] of the roads over the map cells and CELL_PAD_M round them, solved there if they are not yet: a road is one strip
-    however many askings solved it."""
-    boxes = [cell_box(planner, home) for home in cells]
-    strips = outputs.joined([st for part in solved(planner, cells) for st in part.strips])
-    return [st for st in strips if any(touches(st.at, lo - CELL_PAD_M, hi + CELL_PAD_M) for lo, hi in boxes)]
+def ribbons(planner, home):
+    """[outputs.Strip] the map cell home's own pieces of its roads, solved if they are not yet: every step of a road, from one of its
+    samples to the next, is the cell's its middle is in, whatever was solved before. Two cells' pieces of a road meet at a sample
+    (outputs.joined makes them one)."""
+    home = home if isinstance(home, mapcells.CellKey) else mapcells.parse(str(home))
+    lo, hi = cell_box(planner, home)
+    out = []
+    for st in (st for part in solved(planner, [home]) for st in part.strips if touches(st.at, lo, hi)):
+        tile = _tiles(planner, 0.5 * (st.at[1:, :2] + st.at[:-1, :2]))
+        there, which = np.unique(tile, return_inverse=True)
+        on = np.flatnonzero(np.array([_cell_of(t) == home for t in there])[which.ravel()])
+        for k in np.split(on, np.flatnonzero(np.diff(on) > 1) + 1) if len(on) else ():
+            out.append(st.cut(int(k[0]), int(k[-1]) + 1))
+    # (a road solved in two askings may change from the one to the other inside the cell)
+    out = [st if st.at[0].tolist() <= st.at[-1].tolist() else st.back() for st in outputs.joined(out)]
+    return sorted(out, key=lambda st: (st.at[0].tolist(), st.at[-1].tolist(), st.parts))
 
 
 def solved_at(planner, pts):

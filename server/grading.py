@@ -290,6 +290,7 @@ OPEN_TUNNEL_EASE = os.environ.get("BNE_OPEN_TUNNEL_EASE", "on") != "off"    # (_
 # painted edge whatever the rank gap; one crossing it, and a lower road on its carriageway, as before (_make_cell:
 # Plan.tunnel_section, gradebins TUNNEL)
 BESIDE_TRENCH_KEEPS = os.environ.get("BNE_BESIDE_TRENCH_KEEPS", "on") != "off"
+MOUTHS = ("m0", "m1")         # (after TUNNEL_TAG: the plan of a covered section's mouth at its start, at its end)
 TUNNEL_TAG = ":tun"          # in the fid of the tunnels' own plans (open sections, mouths): apply(roads_only) skips them
 MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a grading plan too (Grader._mouth_plans)
 # (t1j, subsea.ONE_PROFILE) a free underwater portal's approach is solved with its floor as one profile and handed to
@@ -950,6 +951,16 @@ class Plan:
         self.widen = None               # (n,) m its core and carriageway are wider each side there (hairpin_cores) or None
         pad = half + T_MAX
         self.bbox = (xy[:, 0].min() - pad, xy[:, 1].min() - pad, xy[:, 0].max() + pad, xy[:, 1].max() + pad)
+
+
+def _unders_in(unders, m):
+    """_Planner._deck_unders' in another frame (m: its map of places)."""
+    return [(np.c_[m(ln[:, :2]), ln[:, 2]], half) for ln, half in unders]
+
+
+def _strips_in(strips, m):
+    """_Planner._solved_strips' in another frame (m: its map of places)."""
+    return [type(st)(np.c_[m(st.at[:, :2]), st.at[:, 2:]], st.parts, st.rank) for st in strips]
 
 
 def clip_polyline(xy, box):
@@ -2324,6 +2335,7 @@ class _Planner:
         self.opens = {}         # cell key -> [(xy (k, 2), Spec)]: the tunnels' open sections (roads in the open)
         self.dgcells = {}       # cell key -> the corrected decks within reach of it (_cell_deck_patches)
         self.unders = {}        # cell key -> its roads' decks as the 3D solve laid them (_deck_unders)
+        self.strips = {}        # cell key -> its pieces of the roads as the 3D solve laid them (_solved_strips)
         # (cell key -> its road stage's plans, where its plans replaced some of them (an underwater tunnel's approaches
         # lowered under their own ids, _approach_plans): what a tunnel's portals are graded by, _cell_road_plans)
         self.stages = {}
@@ -2374,7 +2386,7 @@ class _Planner:
             keeps, covers, opens = src.keeps.get(key, []), src.covers.get(key, []), src.opens.get(key, [])
             dg = src.dgcells.get(key, [])
             stage = src.stages.get(key)
-        un = src._cell_unders(key)
+        un, strips = src._cell_unders(key), src._cell_strips(key)
         import geotiles
 
         def m(xy):
@@ -2393,7 +2405,9 @@ class _Planner:
             self.opens.setdefault(key, got[3])
             self.dgcells.setdefault(key, got[4])
             if un is not None:
-                self.unders.setdefault(key, [(np.c_[m(ln[:, :2]), ln[:, 2]], half) for ln, half in un])
+                self.unders.setdefault(key, _unders_in(un, m))
+            if strips is not None:
+                self.strips.setdefault(key, _strips_in(strips, m))
             return self.cells[key]
 
     def _marks_at(self, memo, key):
@@ -2498,8 +2512,8 @@ class _Planner:
                         got = self._make_cell(key)
                     finally:
                         stack.pop()
-                    if got is not None:     # (plans, keeps, covers, opens, corrected decks, the solve's decks, road stage or None)
-                        got = tuple(got[:4]) + (dg, self._deck_unders(key), got[4] if len(got) > 4 else None)
+                    if got is not None:     # (plans, keeps, covers, opens, corrected decks, the solve's decks, road stage or None, its roads)
+                        got = tuple(got[:4]) + (dg, self._deck_unders(key), got[4] if len(got) > 4 else None, self._solved_strips(key))
                         with self.lock:
                             theirs = self.__dict__.get("_stage_decks", {}).pop(key, None)
                         if theirs is not None and theirs != deck_patches_id(dg):
@@ -2528,8 +2542,7 @@ class _Planner:
             if not whole and revisit.SITES:
                 log.info("revisit: cell %s's plans made short: %s", key, b.why_not())
             if mine:        # (kept for later visits too when complete: nothing it read failed or was missing)
-                self.shared.store(key, *got[:6], stage=got[6] if len(got) > 6 else None, persist=whole,
-                                  marks=revisit.marks_of(b))
+                self.shared.store(key, *got[:6], stage=got[6], persist=whole, marks=revisit.marks_of(b), strips=got[7])
                 refused = getattr(self.shared, "refused", None)
                 if whole and refused is not None and refused(key):
                     # (planned across a change of the map data's versions: short here too, plancache.store)
@@ -2550,8 +2563,10 @@ class _Planner:
         # (and without the decks the solve laid: made here too)
         un = got[5] if len(got) > 5 and got[5] is not None else self._deck_unders(key)
         stage = got[6] if len(got) > 6 else None
+        strips = got[7] if len(got) > 7 and got[7] is not None else self._solved_strips(key)
         with self.lock:
             self.unders.setdefault(key, un)
+            self.strips.setdefault(key, strips)
             if stage is not None:
                 self.stages.setdefault(key, stage)
             self.cells.setdefault(key, plans)
@@ -4226,8 +4241,22 @@ class _Planner:
         """_deck_unders of cell key: its plans' own (kept with them; another region's cell: that region's, in this
         frame), made here for a cell not planned (a portal's roads_only read). None when it cannot be made (the
         cell's roads not at hand: no ground lowered rather than no ground; who reads it is short of it)."""
+        return self._cell_solved(self.unders, key, _Planner._cell_unders, self._deck_unders, _unders_in)
+
+    def _solved_strips(self, key):
+        """[grade3d.outputs.Strip] cell key's own pieces of its roads as the 3D solve laid them (region.ribbons): what the ground
+        under them is (_road_surface, #1100), kept with the cell's plans as its decks are."""
+        from grade3d import region as _region
+        return _region.ribbons(self, key)
+
+    def _cell_strips(self, key):
+        """_solved_strips of cell key, had and made as _cell_unders."""
+        return self._cell_solved(self.strips, key, _Planner._cell_strips, self._solved_strips, _strips_in)
+
+    def _cell_solved(self, kept, key, ask, make, moved):
+        """What the solve laid in cell key: kept's; its region's (ask), in this frame (moved); or made (make)."""
         with self.lock:
-            got = self.unders.get(key)
+            got = kept.get(key)
             failed = self.failed.get(key)
         if got is not None:
             return got
@@ -4236,22 +4265,46 @@ class _Planner:
         try:
             src = self._foreign(key)
             if src is not None:
-                un = src._cell_unders(key)
-                if un is None:
+                got = ask(src, key)
+                if got is None:
                     return None
                 import geotiles
-                got = [(np.c_[geotiles.world_xy_map(src.frame, self.frame, ln[:, :2]), ln[:, 2]], half)
-                       for ln, half in un]
+                got = moved(got, lambda xy: geotiles.world_xy_map(src.frame, self.frame, xy))
             else:
-                got = self._deck_unders(key)
+                got = make(key)
         except Exception as e:
             _caught(e)
-            log.debug("grading: the decks over cell %s's ground: %s: %s", key, type(e).__name__, e)
+            log.debug("grading: what the solve laid in cell %s: %s: %s", key, type(e).__name__, e)
             import revisit
             revisit.fault(here=True)
             return None
         with self.lock:
-            return self.unders.setdefault(key, got)
+            return kept.setdefault(key, got)
+
+    def _road_surface(self, keys, roads_only):
+        """The roads of cells keys as one surface where they lie on the ground (grade3d.ribbons.ground, #1100): their pieces as solved,
+        where they have plans (_plans_of). None where no road is. Kept per cell set, as _plan_set's."""
+        mk = (tuple(sorted(str(k) for k in keys)), bool(roads_only))
+        memo = self.__dict__.setdefault("_road_surfaces", OrderedDict())
+        with self.lock:
+            if mk in memo:
+                memo.move_to_end(mk)
+                return memo[mk]
+        from grade3d import outputs as _outputs
+        from grade3d import ribbons as _ribbons
+        import revisit
+        gaps = getattr(_GAPS, "n", 0)
+        with revisit.scope() as b:
+            named = self._plans_of(keys, roads_only)
+            recs = [self._cell_strips(k) for k in keys]
+        got = _ribbons.ground(_outputs.joined([st for r in recs for st in r or ()]), [(k[0], named[k]) for k in sorted(named)])
+        got = got if got.ribbons else None
+        if all(r is not None for r in recs) and not (b.n or b.lidar) and getattr(_GAPS, "n", 0) == gaps:
+            with self.lock:
+                memo[mk] = got
+                while len(memo) > PLAN_SETS_MAX:
+                    memo.popitem(last=False)
+        return got
 
     def _under_pack(self, keys):
         """The DeckPack of the decks the solve laid in cells keys (_cell_unders), each once, in their own order
@@ -6430,7 +6483,7 @@ class _Planner:
                     mp = Plan(pxy, pzz, hw, road_half=road_half)
                     mp.rank = GRADE_RANK_NONE    # (no grade rank: PR #1050's rank rule pulled the road over a
                     # portal 1.3-1.9 m down to the floor beside the covered zone, a 2.3 m step: Norway #1137)
-                    out.append((fid + TUNNEL_TAG + ("m0" if at_start else "m1"), mp))
+                    out.append((fid + TUNNEL_TAG + MOUTHS[0 if at_start else 1], mp))
         return out
 
     def _open_tunnels(self, feats):
@@ -6514,6 +6567,18 @@ class _Planner:
                         have.add(k)
         return [k for k in keys if k in have]
 
+    def _plans_of(self, keys, roads_only):
+        """{(feature, its first x, y): Plan} of the cells keys, each road's once."""
+        got = {}
+        for key in keys:
+            # (roads_only: the cells' roads' plans alone, without planning their tunnels: a tunnel network's
+            # portals are graded by them while the cells that hold it are planned, _cell_road_plans)
+            for fid_part, p in (self._cell_road_plans(key) if roads_only else self._cell_plans(key)):
+                if roads_only and TUNNEL_TAG in fid_part:
+                    continue
+                got.setdefault((fid_part, float(p.xy[0, 0]), float(p.xy[0, 1])), p)
+        return got
+
     def _plan_set(self, keys, roads_only):
         """(plans, PlanPack of them) of the cells keys: each road once, in the order of their keys. Remembered once all
         the cells are planned (a road tile asks for the same few cells' plans dozens of times: merging them cost a
@@ -6527,7 +6592,6 @@ class _Planner:
         if hit is not None:
             self._short_read(keys)
             return hit
-        got = {}
         import revisit
         gaps = getattr(_GAPS, "n", 0)
         # (roads_only: made short of something (a cell's road stage made short), never kept: the stage's short mark
@@ -6535,13 +6599,7 @@ class _Planner:
         # complete, a tunnel portal graded on it kept and shared (tq390). Made again at each read while short: one
         # merge a call, kept once its stages are complete. The cells' own plans' marks stay (self.short): kept)
         with revisit.scope() as b:
-            for key in keys:
-                # (roads_only: the cells' roads' plans alone, without planning their tunnels: a tunnel network's
-                # portals are graded by them while the cells that hold it are planned, _cell_road_plans)
-                for fid_part, p in (self._cell_road_plans(key) if roads_only else self._cell_plans(key)):
-                    if roads_only and TUNNEL_TAG in fid_part:
-                        continue
-                    got.setdefault((fid_part, float(p.xy[0, 0]), float(p.xy[0, 1])), p)
+            got = self._plans_of(keys, roads_only)
         # in the order of their keys: grade_points' sums run in plan order, so every caller (the block, a road
         # tile, a far tile) gets the same heights at a point whatever other cells its points reached
         plans = [got[k] for k in sorted(got)]
@@ -6867,16 +6925,13 @@ class _Planner:
             # roof, and the cover kept whole stood 1.2 to 1.6 m over the deck of Rue du General Anselin over Voie AX)
             out = under_decks(e, n, out, decks)
         if plans:
-            # (the solve is the decision: under a road's carriageway the ground is that road's solved surface, #154)
-            # (the entrances of the cells' covered tunnels, as kept with their plans: read from the cells' map data,
-            # a run whose plans came from the revisit cache fetched it again, test_plancache)
-            with self.lock:
-                zones = _Planner._zones_of(self, self.covers, keys)
-            lanes = lane_surface(e, n, pack, lift, decks, self._entrances_of([z[0] for z in zones]))
-            if lanes is not None:
-                surf, share = lanes
-                on = share > 0
-                out[on] = share[on] * surf[on] + (1.0 - share[on]) * out[on]
+            # (the solve is the decision: under the roads the ground is their solved surface, #154, #1100. The solve's heights
+            # are the driven surface's, the plans' ROAD_LIFT under it)
+            roads = self._road_surface(keys, roads_only)
+            if roads is not None:
+                at = roads.at(np.c_[e, n])
+                on = at.share > 0
+                out[on] = at.share[on] * (at.z[on] - ROAD_LIFT + lift) + (1.0 - at.share[on]) * out[on]
         return out.reshape(shape)
 
     def _entrances_of(self, covers):

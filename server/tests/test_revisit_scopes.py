@@ -276,7 +276,7 @@ class ShortPlansTest(unittest.TestCase):
         g.lock = Spy()
         g.cells, g.stages, g.keeps, g.covers, g.opens, g.dgcells = {}, {}, {}, {}, {}, {}
         g.failed, g.short, g.stage_short, g._road_stages = {}, {}, {key: (True, False, False)}, {key: "stage"}
-        g.unders, g._deck_unders = {}, lambda k: []     # (the fork's _plan_cell keeps its cell's deck unders too)
+        g.unders, g._deck_unders, g.strips, g._solved_strips = {}, lambda k: [], {}, lambda k: []     # (the fork's _plan_cell keeps its cell's deck unders too)
         g.key_locks, g.store, g.shared = {}, None, None
         g._dg_local = threading.local()
         g._cell_deck_patches = lambda k: []

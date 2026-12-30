@@ -411,13 +411,13 @@ def test_a_trench_yields_to_the_road_over_it_and_joins_the_one_at_its_level():
     assert level.count[0] == 2 and 0.0 < level.z[0] < 0.1
 
 
-def test_a_tunnel_s_mouth_and_its_open_section_are_that_road_s():
-    """Their plans are named for the tunnel's part and section; the ground ends where the mouth's plan does, between two samples."""
+def test_a_tunnel_s_open_section_is_its_road_s_and_its_mouth_is_not():
+    """Their plans are named for the tunnel's part and section. A mouth's goes in under the cover: the road ends at the joint before it."""
     st = _strip(parts=[("a", "set", 0), ("a", "cut", 15)])
     sf = ground([st], [("a", _plan(0.0, 60.0)), ("a.77#0:tunm0", _plan(60.0, 65.0, step=1.0)), ("a.77#1:tun", _plan(100.0, 200.0, trench=True))])
     assert [r.yields for r in sf.ribbons] == [False, True]
-    z = sf.at([(63.0, 0.0), (66.4, 0.0), (66.6, 0.0), (90.0, 0.0), (150.0, 0.0)]).z
-    assert np.isfinite(z).tolist() == [True, True, False, False, True]
+    z = sf.at([(61.4, 0.0), (61.6, 0.0), (98.4, 0.0), (98.6, 0.0), (150.0, 0.0)]).z
+    assert np.isfinite(z).tolist() == [True, False, False, True, True]
 
 
 def test_the_ground_is_the_road_s_to_its_wall_and_no_further():

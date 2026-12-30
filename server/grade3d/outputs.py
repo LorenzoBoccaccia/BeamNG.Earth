@@ -97,6 +97,12 @@ class Strip:
         at[:, [GRADE, LEAN]] *= -1.0
         return Strip(at, [(f, m, len(at) - 1 - e) for (f, m, _i), e in zip(self.parts[::-1], self.to()[::-1])], self.rank)
 
+    def cut(self, a, b):
+        """The strip from its sample a to its sample b, one that ends where its parts change with both of them."""
+        at = self.at[a:b + 1].copy()
+        at[:, S] -= at[0, S]
+        return Strip(at, [(f, m, max(i - a, 0)) for (f, m, i), e in zip(self.parts, self.to()) if i <= b and e >= a], self.rank)
+
     def to(self):
         """Each part's last sample."""
         return [i for _f, _m, i in self.parts[1:]] + [len(self.at) - 1]

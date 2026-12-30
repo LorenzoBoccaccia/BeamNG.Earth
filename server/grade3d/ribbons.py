@@ -288,9 +288,12 @@ def surface(strips):
 def ground(strips, plans):
     """The Surface of what of the roads strips lies on the ground: where a plan of plans [(feature id, grading.Plan)] is of that road and
     along it, as wide on each side as the plan is built. It goes on past the end of such a stretch as far as its band (a deck's
-    start), at a tunnel's cover by the joint alone. A tunnel's open section yields to a road at another level."""
+    start), at a tunnel's cover by the joint alone: the plan of a tunnel's mouth, which goes in under the cover, is no road's ground. A
+    tunnel's open section yields to a road at another level, and goes on past its ends by the joint alone."""
     by = {}
     for fid, p in plans:
+        if str(fid).endswith(tuple(_grading.TUNNEL_TAG + m for m in _grading.MOUTHS)):
+            continue
         by.setdefault(_outputs.road_of(_grading._tunnel_feature(str(fid))), []).append(p)
     out, o = [], _outputs
     for st in strips:
@@ -298,7 +301,7 @@ def ground(strips, plans):
         got = [g for road in sorted(roads) for p in by.get(road, ()) for g in [_along(st, p)] if g is not None]
         for a, b, trench, at, wide in _stretches(st, got):
             cut = _between(st.at, a, b)
-            tube = [not trench and _covered(st, v) for v in (a, b)]
+            tube = [trench or _covered(st, v) for v in (a, b)]
             rib = Ribbon(cut[:, [o.X, o.Y]], cut[:, o.S] - a, (cut[:, o.Z], cut[:, o.GRADE]), cut[:, o.LEAN], (at - a, wide),
                          [_roads.PORTAL_JOIN_M if t else np.inf for t in tube], trench)
             out.append((([-v for v in st.rank], st.at[0].tolist(), a), rib))

@@ -104,10 +104,9 @@ def test_two_cells_agree_and_every_line_reads_its_height():
 
 def test_a_cell_s_ribbons_are_its_roads_whole_with_the_heights_the_build_reads():
     pl = _Planner(_city(-800, 800))
-    home = mapcells.cell_of(45.0, 7.0)
-    lo, hi = region.cell_box(pl, home)
-    parts, strips = region.solved(pl, [home]), region.ribbons(pl, [home])
-    assert strips and all(region.touches(st.at, lo - region.CELL_PAD_M, hi + region.CELL_PAD_M) for st in strips)
+    cells = _cells_round(mapcells.cell_of(45.0, 7.0))
+    strips = outputs.joined([st for c in cells for st in region.ribbons(pl, c)])
+    parts = region.solved(pl, cells)
     side = next(st for st in strips if st.parts[0][0] == "s2")
     assert [q[:2] for q in side.parts] in ([("s2", "set"), ("s2", "deck"), ("s2", "set")],)       # (a road over its bridge is one ribbon)
     sf = ribbons.surface(strips)
@@ -116,6 +115,29 @@ def test_a_cell_s_ribbons_are_its_roads_whole_with_the_heights_the_build_reads()
             np.testing.assert_array_equal(region.heights(parts, fid, mode, st.at[a:b + 1, :2]), st.at[a:b + 1, outputs.Z])
         # (the first road in the solve's order keeps its line; the others meet it at their own heights here, none at one level)
         assert np.abs(sf.at(st.at[:, :2], i).z - st.at[:, outputs.Z]).max() < 1e-6
+
+
+def _cells_round(home):
+    return [mapcells.CellKey(home.z, home.x + i, home.y + j) for i in (-1, 0, 1) for j in (-1, 0, 1)]
+
+
+def test_a_cell_s_pieces_of_its_roads_are_the_same_whichever_cell_was_solved_first():
+    """Each step of a road in one cell alone, and all of them together the roads whole."""
+    cells = _cells_round(mapcells.cell_of(45.0, 7.0))
+    got = []
+    for order in (cells, cells[::-1]):
+        pl = _Planner(_city(-800, 800))
+        for c in order:
+            region.ribbons(pl, c)
+        got.append({c: region.ribbons(pl, c) for c in cells})
+    assert sum(bool(v) for v in got[0].values()) > 1
+    for c in cells:
+        a, b = got[0][c], got[1][c]
+        assert [st.parts for st in a] == [st.parts for st in b]
+        for p, q in zip(a, b):
+            np.testing.assert_allclose(p.at, q.at, atol=1e-6)
+    whole = [st for part in region.solved(pl, cells) for st in part.strips]
+    assert sum(len(st.at) - 1 for v in got[1].values() for st in v) == sum(len(st.at) - 1 for st in whole)
 
 
 def _road(x, parts, rank=(50.0, 4.0, 400.0), turn=0.0):
