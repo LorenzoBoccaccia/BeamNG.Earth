@@ -250,15 +250,20 @@ def stacked(network, samples):
     return out
 
 
-def yields(network, samples, grade, R):
+def yields(network, samples, grade, R, t, earth):
     """(keep, free, approach) bool (N,) each: where a road on the ground crosses under or over a deck or a railway at two layers,
     the structure takes the clearance and the road keeps its ground (AGENTS.md 3: "a road that is neither an overpass
     nor a tunnel stays at ground level ... it is not dug under its ground, nor lifted off it, to make room for another
     structure"; AGENTS.md 5: the bridge lands where the map says, the road meeting it rises or falls back from it within
     its grade limits until it meets the ground, the earth filled or cut under it; the coordinator, #487). keep: the
-    road's samples of the crossing (those stacked() frees), which keep their earthwork; free: the structure's path
-    within the reach its grade law needs to make the clearance (the clearance over its grade, eased in and out on its
-    vertical curve, along it either side), which rises or sinks at no cost, on fill or in a cut. Perth's Ellenbrook Line
+    road's samples of the crossing (those stacked() frees), which keep their earthwork; free: the structure's path from
+    the crossing, where it stands the clearance over or under the road's ground, until its line, coming back at its grade
+    on its vertical curve, meets its own ground (t; read where earth: on the ground, not stacked), which rises or sinks at
+    no cost, on fill or in a cut. It goes no further than the line takes to the height of the first ground it comes to:
+    where the ground falls away as steeply as the line, the two never meet. A ground that gives the clearance already
+    frees nothing. Freed that far
+    whatever its ground, Goeschenen's rack railway had no price for 372 m up its mountainside and lay 20 m under it, for
+    a 4.7 m clearance at its foot; Porte Maillot's trunk stood 4 m under its real road (#980). Perth's Ellenbrook Line
     crosses the Tonkin Hwy roundabouts on two 24 m decks, on the ground on the island between, and Tonkin Hwy passes
     over them on its own decks: the ring, cheaper to move than the railway's track or the motorway's approaches, was dug
     2.9 m under them (its stacked samples cost nothing), its grade carrying the dip round the loop to its slip lane.
@@ -284,9 +289,24 @@ def yields(network, samples, grade, R):
         keep[sl.start + np.flatnonzero((s >= s[k[0]] - STACK_M) & (s <= s[k[-1]] + STACK_M))] = True
         sl = samples.of(pl)
         s = samples.s[sl]
-        g, r = float(grade[sl.start + il]), float(R[sl.start + il])
-        reach = float(lay.need) / g + g * max(r, 0.0) if g > 0 else np.inf     # (its grade, eased in and out at its curve)
-        at = sl.start + np.flatnonzero(np.abs(s - s[il]) <= reach + STACK_M)
+        g, r = float(grade[sl.start + il]), max(float(R[sl.start + il]), 0.0)
+        up = lay.upper == ("a" if ends[0][2] == ml else "b")
+        need = float(lay.need) + (_problem._soil(network, samples, pr, ir, mr, pl, il, ml) if not up else 0.0)
+        road_t = t[samples.of(pr)][k]
+        z = float(road_t.max()) + need if up else float(road_t.min()) - need
+        off = z - t[sl] if up else t[sl] - z        # (m the clearance's height is off the structure's own ground)
+        window = _problem._reach(samples, pl, il, pr, ir, float(network.members[mr].half) + _problem.CLEAR_PAD_M)
+        at = []
+        for j, step, end in ((window[-1], 1, len(s)), (window[0], -1, -1)):
+            most = None                                     # (the climb back to the first ground it comes to)
+            for i in range(j, end, step):
+                if earth[sl.start + i]:
+                    climb = _problem._need(float(off[i]), g, r)
+                    most = climb if most is None else most
+                    if g * abs(float(s[i] - s[j])) >= min(most, climb):
+                        break
+                at.append(sl.start + i)
+        at = np.array(at, np.int64)
         free[at] = True
         approach[at] = kind[ml] == "tunnel" or approach[at]
     return keep, free, approach
@@ -418,7 +438,7 @@ def lay(network, samples, ground, shore=None, over=None):
     drive[slow] = np.minimum(drive[slow], corner[slow] ** 2 / (DRIVE_LIFT_G * DRIVE_G))
     landings(network, samples, grade, glim)
     # (a road on the ground crossed by a deck or a railway keeps its ground; the structure takes the clearance, #487)
-    keep, free, approach = yields(network, samples, grade, R)
+    keep, free, approach = yields(network, samples, grade, R, t, earth)
     keep &= np.isin(kind[samples.member], EARTH_KINDS)
     w[keep] = wall[keep]
     w[free & ~keep] = 0.0

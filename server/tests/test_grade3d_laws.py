@@ -127,6 +127,46 @@ def test_under_a_deck_the_road_keeps_its_ground_and_the_deck_s_approaches_yield(
     assert np.all(w[np.abs(x) > 290.0] > 0.0)             # (far off, on its terrain)
 
 
+def _over_street(elev):
+    """x and what a metre off its ground costs, along a road over a street on a deck 24 m long at x = 0."""
+    ms = [_m("w", _line(-500, 0, -12, 0, 123)), _m("deck", _line(-12, 0, 12, 0, 7), "deck", level=1.0),
+          _m("e", _line(12, 0, 500, 0, 123)), _m("st", _line(0, -300, 0, 300, 61))]
+    net, sm, lw = _lay(ms, elev)
+    assert np.all(lw.w[sm.of(_p(net, "st"))] > 0.0)       # (the street keeps its ground)
+    sl = sm.of(_p(net, "w"))
+    return sm.xy[sl, 0], lw.w[sl]
+
+
+def test_a_structure_s_approach_is_free_only_until_its_line_meets_its_ground():
+    # (AGENTS.md 5: it "rises or falls back from it, within its grade limits, until it meets the ground"; #980:
+    # Goeschenen's rack railway, bridging a road at the foot of its climb, had no price for 372 m up the mountainside
+    # and lay 20 m under it. The same bridge over the same street, on level ground and at the foot of a 14 % hill)
+    x, flat = _over_street(lambda xy: np.full(len(xy), 10.0))
+    x, hill = _over_street(lambda xy: 10.0 + 0.14 * np.maximum(xy[:, 0] - 12.0, 0.0))
+    up = lambda w: x[(w == 0.0) & (x > 0)].max()
+    assert up(hill) < 0.6 * up(flat) and np.all(hill[x > up(hill)] > 0.0)
+    assert np.array_equal(hill[x < 0] == 0.0, flat[x < 0] == 0.0)          # (its other side, on level ground, as before)
+    # (where the ground falls away it never meets the line: free as far as on level ground, and no further)
+    x, fall = _over_street(lambda xy: 10.0 - 0.14 * np.maximum(xy[:, 0] - 12.0, 0.0))
+    assert abs(up(fall) - up(flat)) <= 10.0 and np.all(fall[x > up(fall)] > 0.0)
+
+
+def test_a_structure_whose_ground_already_clears_the_road_has_no_free_approach():
+    # (#980, Porte Maillot: 4 m of height held by nothing. The street in a cutting 10 m deep under the deck)
+    x, w = _over_street(lambda xy: np.where(np.abs(xy[:, 0]) < 11.0, 0.0, 10.0))
+    assert np.all(w[np.abs(x) > 12.0 + laws.STACK_M] > 0.0)
+
+
+def test_a_structure_s_approach_is_free_for_the_clearance_its_ground_does_not_give():
+    # (#980: the road on its own level, each time higher over the street's ground: the higher it is, the less is free)
+    def free(over):
+        x, w = _over_street(lambda xy: np.where(np.abs(xy[:, 0]) > 1.0, 10.0 + over, 10.0))
+        return x[(w == 0.0) & (x > 0)].max()
+    far = [free(h) for h in (-2.0, 0.0, 2.0, 4.0)]
+    assert far[0] > far[1] > far[2] > far[3], far
+    assert free(20.0) <= 12.0 + laws.STACK_M
+
+
 def _posed(ms, elev):
     from grade3d import problem
     net, sm, lw = _lay(ms, elev)
