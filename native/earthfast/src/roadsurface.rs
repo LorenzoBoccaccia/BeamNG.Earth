@@ -171,12 +171,12 @@ impl RoadSurface {
             past,
             share: 1.0 - f * f * (3.0 - 2.0 * f),
             ribbon: p.ribbon,
-            yields: p.yields || ended,
+            yields: p.yields || (ended && p.reach[usize::from(over > 0.0)].is_infinite()),
         })
     }
 
     /// The surface at (x, y), as ribbon `of` has it (None: the one whose band the point is deepest in, one that yields, or is past its
-    /// road's end, only where no other is).
+    /// road's end and not in the joint it holds there (a reach), only where no other is).
     fn at_point(&self, x: f64, y: f64, of: Option<i32>, w: &mut Scratch) -> At {
         let mut out = OFF;
         if !(x.is_finite() && y.is_finite()) { return out; }

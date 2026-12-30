@@ -369,6 +369,50 @@ def test_past_its_end_a_road_yields_to_one_that_runs_on_there_at_another_level()
     assert np.allclose(sf.at([(61.5, 0.0), (64.0, 0.0), (66.0, 0.0)]).z, 0.0) and np.allclose(sf.at([(59.0, 0.0)]).z, 6.0)
 
 
+def test_a_road_that_leaves_a_road_and_comes_back_to_it_is_not_its_ground_between():
+    """A side road from one end of a deck to the other, by the ground under it: its plan is on the deck's line at both its ends."""
+    st = _strip(parts=[("a", "set", 0), ("b", "set", 14), ("a", "deck", 15), ("b", "set", 35), ("a", "set", 36)])
+    x = np.r_[56.0, 60.0, np.arange(64.0, 137.0, 4.0), 140.0, 144.0]
+    side = grading.Plan(np.c_[x, np.where((x > 60.0) & (x < 140.0), 12.0, 0.0)], np.zeros(len(x)), 3.0)
+    sf = ground([st], [("a", _plan(0.0, 56.0)), ("b", side), ("a", _plan(144.0, 200.0))])
+    z = sf.at([(30.0, 0.0), (58.0, 0.0), (80.0, 0.0), (100.0, 0.0), (142.0, 0.0), (170.0, 0.0)]).z
+    assert np.isfinite(z).tolist() == [True, True, False, False, True, True]
+
+
+@pytest.mark.parametrize("way", [1, -1])
+def test_a_plan_beside_the_solve_s_line_has_its_edges_where_it_is_built(way):
+    """Its last 20 m drift 2 m to the left of the line, as where the solve moved the road's end to a junction."""
+    p = _plan(*((0.0, 200.0) if way > 0 else (200.0, 0.0)), half=4.0, shoulder=2.0)
+    p.xy[:, 1] = np.interp(p.xy[:, 0], [180.0, 200.0], [0.0, 2.0])
+    got = ground([_strip()], [("a", p)]).at([(100.0, 3.9), (100.0, -3.9), (196.0, 5.4), (196.0, -2.6)])
+    assert np.isfinite(got.z).all()
+    assert np.allclose(got.out, [-0.1, -0.1, -0.2, 0.2], atol=0.01)
+
+
+def test_a_sharp_corner_the_solve_s_samples_cut_parts_no_road():
+    x = np.r_[np.arange(0.0, 97.0, 4.0), np.full(25, 98.0)]
+    y = np.r_[np.zeros(25), np.arange(2.0, 99.0, 4.0)]
+    s = np.r_[0.0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
+    o = np.zeros(len(s))
+    st = outputs.Strip(np.c_[x, y, s, o, o, o, o + 2.0], [("a", "set", 0)], (30.0, 2.0, s[-1]))
+    line = np.r_[np.c_[np.arange(0.0, 99.0, 2.0), np.zeros(50)], np.c_[np.full(49, 98.0), np.arange(2.0, 99.0, 2.0)]]
+    assert len(ground([st], [("a", grading.Plan(line, np.zeros(len(line)), 2.0))]).ribbons) == 1
+
+
+def test_a_wider_road_is_as_wide_from_its_start():
+    """A road 2 m each side goes on as one 4 m each side."""
+    st = _strip(parts=[("a", "set", 0), ("b", "set", 25)])
+    sf = ground([st], [("a", _plan(0.0, 100.0, half=2.0, shoulder=1.0)), ("b", _plan(100.0, 200.0, half=4.0))])
+    assert np.allclose(sf.at([(100.1, 3.9), (102.0, 3.9), (150.0, 3.9), (90.0, 2.5)]).out, [-0.1, -0.1, -0.1, 0.5], atol=0.01)
+
+
+def test_a_road_holds_the_joint_at_a_tunnel_s_mouth():
+    """Beside it a road 0.9 m higher, whose shoulder reaches the joint."""
+    st = _strip(parts=[("a", "set", 0), ("a", "cut", 15)])
+    sf = ground([st, _strip(z=0.9, y=6.0, parts=[("b", "set", 0)])], [("a", _plan(0.0, 60.0)), ("b", _plan(0.0, 200.0, y=6.0, shoulder=2.0))])
+    assert np.allclose(sf.at([(59.0, 1.5), (60.0, 1.5), (61.0, 1.5)]).z, 0.0, atol=0.05)
+
+
 def test_a_road_ends_at_a_tunnel_s_cover():
     st = _strip(parts=[("a", "set", 0), ("a", "cut", 15), ("a", "set", 35)])
     sf = ground([st], [("a", _plan(0.0, 60.0)), ("a", _plan(140.0, 200.0))])

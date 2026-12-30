@@ -6930,8 +6930,13 @@ class _Planner:
             roads = self._road_surface(keys, roads_only)
             if roads is not None:
                 at = roads.at(np.c_[e, n])
-                on = at.share > 0
-                out[on] = at.share[on] * (at.z[on] - ROAD_LIFT + lift) + (1.0 - at.share[on]) * out[on]
+                on = np.flatnonzero(at.share > 0)
+                z = at.z[on] - ROAD_LIFT + lift
+                past = np.flatnonzero(at.out[on] > 0) if decks is not None else ()
+                if len(past):       # (past its end, no higher than the top of the deck it goes on into, #235)
+                    k = on[past]
+                    z[past] = np.minimum(z[past], joined_tops(e[k], n[k], roads.end(at.own[k], np.c_[e, n][k]), decks) - ROAD_LIFT + lift)
+                out[on] = at.share[on] * z + (1.0 - at.share[on]) * out[on]
         return out.reshape(shape)
 
     def _entrances_of(self, covers):
