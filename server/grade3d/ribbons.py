@@ -5,9 +5,10 @@
         .at(xy, of=None) -> At            height, gradient, owner and distance to the pavement's edge at points
         .on(i, s, u)                      the places (s, u) of ribbon i
         .edge(i, side, step)              an edge of ribbon i's carriageway
+    surface(strips) -> Surface            of the solve's roads (outputs.Strip)
 
-A ribbon's height at s m along and u m to the left of its line is z(s) + lean(s) u: z the solve's own cubic (curves.Curve), or
-the natural cubic spline through heights at stations; lean and half (the carriageway's half width) C1 cubics through theirs. Its line is the
+A ribbon's height at s m along and u m to the left of its line is z(s) + lean(s) u: z the solve's own curve, the
+cubics with its heights and grades at the stations; lean and half (the carriageway's half width) C1 cubics through theirs. Its line is the
 natural cubic spline through the path's points, so that s and u are smooth in x and y. A spline as tight as the road is wide
 would fold, so the line is cut at such a corner into legs, each running straight on past its ends, and the legs meet as two
 roads do. A leg leans into its corner so that both lie on the one plane that has the road's grade along each of them. Where the
@@ -26,15 +27,15 @@ ribbon i (r: m from its line; R: BAND_M past its carriageway) and the ribbons in
 - Where two ribbons differ by d and that hardly changes, the blend adds at most 8 |d| / R^2 to the second derivative.
 
 Two roads at two levels are two surfaces: seen from ribbon i (of), another takes part whole within LEVEL_M / 2 of its height and
-not at all from LEVEL_M, C1 between. Pure: nothing in the build reads this yet."""
+not at all from LEVEL_M, C1 between. Pure: nothing in the build lays its ground on this yet."""
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.interpolate import BSpline, CubicSpline, PchipInterpolator, PPoly
+from scipy.interpolate import CubicHermiteSpline, CubicSpline, PchipInterpolator
 
 import grading as _grading
 
-from . import curves as _curves
+from . import outputs as _outputs
 from . import surfaces as _surfaces
 
 BAND_M = 2.0            # m past its carriageway's edge a ribbon's weight reaches
@@ -62,8 +63,8 @@ def _smooth(s, v):
 
 
 class Ribbon:
-    """One path's surface: its points xy (n, 2) at stations s (ascending from 0), height: (curves.Curve, its control heights),
-    or heights at s; lean: its cross slope at s (m per m toward its left); half: its carriageway's half width at s, or one."""
+    """One path's surface: its points xy (n, 2) at stations s (ascending from 0), height: (the heights at s, the
+    grades there); lean: its cross slope at s (m per m toward its left); half: its carriageway's half width at s, or one."""
 
     def __init__(self, xy, s, height, lean=0.0, half=3.0):
         s, xy = np.asarray(s, np.float64), np.asarray(xy, np.float64)[:, :2]
@@ -71,11 +72,7 @@ class Ribbon:
         self.s, self.xy = s[keep], xy[keep]
         if len(self.s) < 2:
             raise ValueError("a ribbon has two points at least")
-        if isinstance(height, tuple):
-            curve, control = height
-            self.z, self.knots = PPoly.from_spline(BSpline(curve.full, np.asarray(control, np.float64), _curves.DEGREE)), curve.knots
-        else:
-            self.z, self.knots = CubicSpline(self.s, np.asarray(height, np.float64)[keep], bc_type="natural"), self.s
+        self.z = CubicHermiteSpline(self.s, *(np.broadcast_to(np.asarray(v, np.float64), s.shape)[keep] for v in height))
         self.lean, self.half = (_smooth(self.s, v if np.ndim(v) == 0 else np.asarray(v)[keep]) for v in (lean, half))
         self.legs = self._legs()
 
@@ -133,7 +130,7 @@ class Ribbon:
                     far = max(1.5 * abs(add) * float(self.half(at)) / _surfaces.EASE_GRADE[0], 2.0 * float(band(at)))
                     ease.append((at, add, min(far, s1 - s0)))
             cut = [c for at, _d, far in ease for c in (at - far, at + far)]
-            brk = np.unique(np.r_[s, self.knots, cut])
+            brk = np.unique(np.r_[s, cut])
             brk = brk[(brk >= s0) & (brk <= s1)]
             brk = brk[np.r_[True, np.diff(brk) > 1e-9]]
             brk[-1] = s1
@@ -335,6 +332,15 @@ class Surface:
         got = self.at(xy, i)
         keep = got.out >= -0.05
         return np.c_[xy, got.z][keep], s[keep]
+
+
+def surface(strips):
+    """The Surface of the roads strips (outputs.Strip), in the solve's order of them (surfaces.order)."""
+    o = _outputs
+    ribs = [Ribbon(st.at[:, [o.X, o.Y]], st.at[:, o.S], (st.at[:, o.Z], st.at[:, o.GRADE]), st.at[:, o.LEAN], st.at[:, o.HALF]) for st in strips]
+    rank = np.empty(len(ribs), np.int64)
+    rank[sorted(range(len(ribs)), key=lambda i: ([-v for v in strips[i].rank], strips[i].at[0].tolist()))] = np.arange(len(ribs))
+    return Surface(ribs, rank)
 
 
 def _turns(d):

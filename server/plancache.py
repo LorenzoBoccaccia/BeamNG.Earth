@@ -853,6 +853,7 @@ class PlanCache:
 
     def part_load(self, tag, n):
         """The grade3d.region.Part n of planning frame tag; None where it is not there."""
+        from grade3d.outputs import Strip
         from grade3d.region import Part
         p = self._part_path(tag, n)
         if not os.path.exists(p):
@@ -863,6 +864,7 @@ class PlanCache:
                 cols = [_split(f, g) for g in ("a", "b", "za", "zb")]
                 lcols = [_split(f, "l" + g) for g in ("a", "b", "va", "vb")]
                 ends = {tuple(k): v for k, v in zip(meta["ends"], _split(f, "e"))}
+                strips = [Strip(v, [tuple(q) for q in parts], tuple(rank)) for v, (parts, rank) in zip(_split(f, "r"), meta["strips"])]
         except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as e:
             log.warning("3D part %s of %s: its shared file %s is damaged (%s: %s): solved again", n, tag, p,
                         type(e).__name__, e)
@@ -870,14 +872,15 @@ class PlanCache:
         prof = {(k[0], k[1]): tuple(c[j] for c in cols) for j, k in enumerate(meta["prof"])}
         dk = [(d[0], np.array(d[1:3], np.float64), np.array(d[3:5], np.float64)) for d in meta["decks"]]
         leans = {(k[0], k[1]): tuple(c[j] for c in lcols) for j, k in enumerate(meta["leans"])}
-        return Part(meta["asked"], prof, float(meta["seconds"]), meta["diagnostics"], dk, leans, ends)
+        return Part(meta["asked"], prof, float(meta["seconds"]), meta["diagnostics"], dk, leans, ends, strips)
 
     def part_store(self, tag, n, part):
         """Whether part is written as the frame's part n (part_claim held)."""
         keys, lkeys, ekeys = (sorted(v, key=str) for v in (part.prof, part.leans, part.ends))
         meta = {"asked": part.asked, "prof": [list(k) for k in keys], "seconds": float(part.seconds),
                 "diagnostics": part.diagnostics, "leans": [list(k) for k in lkeys], "ends": [list(k) for k in ekeys],
-                "decks": [[f] + [float(v) for v in a] + [float(v) for v in b] for f, a, b in part.decks]}
+                "decks": [[f] + [float(v) for v in a] + [float(v) for v in b] for f, a, b in part.decks],
+                "strips": [[st.parts, st.rank] for st in part.strips]}
         try:
             arrays = {"meta": np.frombuffer(json.dumps(meta, default=float).encode("utf-8"), np.uint8)}
             for j, g in enumerate(("a", "b", "za", "zb")):
@@ -885,6 +888,7 @@ class PlanCache:
             for j, g in enumerate(("a", "b", "va", "vb")):
                 _pack(arrays, "l" + g, [np.asarray(part.leans[k][j], np.float64) for k in lkeys])
             _pack(arrays, "e", [np.asarray(part.ends[k], np.float64) for k in ekeys])
+            _pack(arrays, "r", [st.at for st in part.strips])
             p = self._part_path(tag, n)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"

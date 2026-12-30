@@ -30,12 +30,16 @@ def _ray(angle, a, b, at=(0.0, 0.0)):
     return np.asarray(at) + a * d, np.asarray(at) + b * d
 
 
+def _curve(line, z):
+    """(curves.Curve, its control heights) of line as the solve has them: a cubic B-spline with a breakpoint at each sample, on the heights z(s)."""
+    c, at = curves.Curve(line[1]), np.linspace(0.0, line[1][-1], 4 * len(line[1]))
+    return c, curves.fit(c, at, z(at))
+
+
 def _solved(line, z):
-    """line's height as the solve gives it: a cubic B-spline with a breakpoint at each sample, through the heights z at them."""
-    xy, s = line
-    c = curves.Curve(s)
-    return c, curves.fit(c, np.linspace(0.0, s[-1], 4 * len(s)), np.interp(np.linspace(0.0, s[-1], 4 * len(s)), s, z)
-                         if not callable(z) else z(np.linspace(0.0, s[-1], 4 * len(s))))
+    """(heights, grades) of that curve at line's samples."""
+    c, control = _curve(line, z)
+    return tuple(curves.basis(c, line[1], d) @ control for d in (0, 1))
 
 
 def _seated(line, on, grade, lean, half):
@@ -58,7 +62,8 @@ def _seated(line, on, grade, lean, half):
         z[k] = z[i] + way * (g0 * x + way * np.where(x < turn, c * x * x / 2.0, c * turn * (x - turn / 2.0)))
         b[k] = b[i] + np.clip(lean - b[i], -0.004 * x, 0.004 * x)
     c = curves.Curve(s)
-    return Ribbon(xy, s, (c, curves.fit(c, fine, z)), np.interp(s, fine, b), half)
+    control = curves.fit(c, fine, z)
+    return Ribbon(xy, s, tuple(curves.basis(c, s, d) @ control for d in (0, 1)), np.interp(s, fine, b), half)
 
 
 def _steps(surface, i):
@@ -113,9 +118,10 @@ def _is_c1(surface, lo, hi, n=20000, seed=3):
 
 def test_a_ribbon_is_the_solve_s_curve_and_its_cross_slope():
     line = _line((0, 0), (200, 0))
-    h = _solved(line, lambda s: 5.0 + 0.04 * s + 0.6 * np.sin(s / 25.0))
+    road = lambda s: 5.0 + 0.04 * s + 0.6 * np.sin(s / 25.0)
+    h = _curve(line, road)
     lean = 0.03 * np.sin(line[1] / 40.0)
-    sf = Surface([Ribbon(*line, h, lean, 4.0)])
+    sf = Surface([Ribbon(*line, _solved(line, road), lean, 4.0)])
     s, u = np.random.default_rng(1).uniform(1, 199, 500), np.random.default_rng(2).uniform(-4, 4, 500)
     got = sf.at(sf.on(0, s, u))
     want = curves.basis(h[0], s) @ h[1]
@@ -126,7 +132,7 @@ def test_a_ribbon_is_the_solve_s_curve_and_its_cross_slope():
 
 def test_an_edge_is_the_surface_at_the_half_width():
     line = _line((0, 0), (100, 0))
-    sf = Surface([Ribbon(*line, 0.05 * line[1], 0.02, np.linspace(3.0, 5.0, len(line[1])))])
+    sf = Surface([Ribbon(*line, (0.05 * line[1], 0.05), 0.02, np.linspace(3.0, 5.0, len(line[1])))])
     left, s = sf.edge(0, 1)
     assert np.allclose(left[:, 1], sf.ribbons[0].half(s)) and np.allclose(left[:, 2], 0.05 * s + 0.02 * left[:, 1])
     right, s = sf.edge(0, -1)
@@ -137,7 +143,7 @@ def test_a_bend_is_smooth_to_its_edges_and_its_line_is_kept():
     t = np.radians(np.arange(0.0, 271.0, 6.0))
     xy = 30.0 * np.c_[np.cos(t), np.sin(t)]
     s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
-    sf = Surface([Ribbon(xy, s, 0.06 * s, 0.04, 4.0)])
+    sf = Surface([Ribbon(xy, s, (0.06 * s, 0.06), 0.04, 4.0)])
     assert len(sf.ribbons[0].legs) == 1 and len(sf.piece) == 3
     assert np.allclose(sf.at(xy).z, 0.06 * s, atol=1e-9)
     at, u = np.random.default_rng(4).uniform(0, s[-1], 3000), np.random.default_rng(5).uniform(-5.5, 5.5, 3000)
@@ -197,7 +203,7 @@ def test_two_roads_cross_at_a_skew_with_other_grades_and_cross_slopes(angle):
 def test_roads_the_solve_left_apart_are_still_one_smooth_surface():
     """A road 5 cm off the one it crosses, at another lean: no crease, and a step within what the blend adds (8 |d| / R^2)."""
     main, side = _line((-100, 0), (100, 0)), _line((0, -100), (0, 100))
-    sf = Surface([Ribbon(*main, np.zeros(len(main[1])), 0.0, 4.0), Ribbon(*side, np.full(len(side[1]), 0.05), 0.0, 4.0)])
+    sf = Surface([Ribbon(*main, (0.0, 0.0), 0.0, 4.0), Ribbon(*side, (0.05, 0.0), 0.0, 4.0)])
     _is_c1(sf, -20, 20)
     _drives(sf, 8.0 * 0.05 / (4.0 + BAND_M) ** 2 + 1e-6)
 
@@ -240,7 +246,7 @@ def test_a_line_that_steps_aside_where_its_lanes_change():
     """The middle of the carriageway moves 1.7 m aside in 0.1 m of road (Castlegar's 98eb5e61 at a side road's join)."""
     xy = np.r_[np.c_[np.arange(-80.0, 0.1, 4.0), np.zeros(21)], np.c_[np.arange(0.1, 80.2, 4.0), np.full(21, -1.7)]]
     s = np.r_[np.arange(0.0, 80.1, 4.0), 80.1 + np.arange(0.0, 80.1, 4.0)]
-    sf = Surface([Ribbon(xy, s, 0.05 * s, 0.02, np.r_[np.full(21, 2.4), np.full(21, 4.0)])])
+    sf = Surface([Ribbon(xy, s, (0.05 * s, 0.05), 0.02, np.r_[np.full(21, 2.4), np.full(21, 4.0)])])
     assert len(sf.ribbons[0].legs) == 2
     assert np.allclose(sf.on(0, [40.0, 120.1]), [(-40.0, 0.0), (40.1, -1.7)])
     x = np.linspace(-70.0, 70.0, 141)
@@ -265,9 +271,8 @@ def test_a_deck_and_the_ground_are_one_ribbon():
 def test_a_deck_that_is_a_ribbon_of_its_own_goes_on_into_the_ground():
     whole = _line((0, 0), (200, 0))
     h = _solved(whole, lambda s: 0.05 * s - 0.05 / 200.0 * s * s)
-    at = lambda s: curves.basis(h[0], s) @ h[1]
     k = 25
-    parts = [(whole[0][a:b], whole[1][a:b] - whole[1][a], at(whole[1][a:b])) for a, b in ((0, k + 1), (k, None))]
+    parts = [(whole[0][a:b], whole[1][a:b] - whole[1][a], tuple(v[a:b] for v in h)) for a, b in ((0, k + 1), (k, None))]
     sf = Surface([Ribbon(xy, s, z, 0.02, w) for (xy, s, z), w in zip(parts, (4.0, 3.5))])
     _drives(sf)
     _is_c1(sf, (60, -5), (140, 5))
@@ -278,12 +283,12 @@ def test_a_deck_that_is_a_ribbon_of_its_own_goes_on_into_the_ground():
 
 def test_two_levels_are_two_surfaces():
     main, over = _line((-60, 0), (60, 0)), _line((0, -60), (0, 60))
-    sf = Surface([Ribbon(*main, np.zeros(len(main[1])), 0.0, 4.0), Ribbon(*over, np.full(len(over[1]), 6.0), 0.0, 4.0)])
+    sf = Surface([Ribbon(*main, (0.0, 0.0), 0.0, 4.0), Ribbon(*over, (6.0, 0.0), 0.0, 4.0)])
     p = np.random.default_rng(0).uniform(-3, 3, (200, 2))
     assert np.allclose(sf.at(p, 0).z, 0.0) and np.allclose(sf.at(p, 1).z, 6.0)
 
 
 def test_a_point_on_no_road_has_no_height():
     line = _line((0, 0), (50, 0))
-    got = Surface([Ribbon(*line, line[1] * 0.0, 0.0, 3.0)]).at([(25.0, 3.0 + BAND_M + 0.1), (-9.0, 0.0), (25.0, 4.0)])
+    got = Surface([Ribbon(*line, (0.0, 0.0), 0.0, 3.0)]).at([(25.0, 3.0 + BAND_M + 0.1), (-9.0, 0.0), (25.0, 4.0)])
     assert np.isnan(got.z[:2]).all() and (got.own[:2] == -1).all() and abs(got.out[2] - 1.0) < 1e-9
