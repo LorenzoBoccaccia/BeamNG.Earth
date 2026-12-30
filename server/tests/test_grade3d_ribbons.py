@@ -481,6 +481,28 @@ def test_a_wall_is_on_its_own_side_whichever_way_the_plan_runs():
     assert np.allclose(got.share, [0.0, 0.5], atol=1e-9)
 
 
+def test_a_road_is_as_wide_as_built_up_to_where_the_next_wall_begins():
+    """A wall 2 m from its line on its left from 100 m on: before it the road has its 4 m."""
+    p = _plan(0.0, 200.0, half=4.0, less=(0.0, 0.0), shoulder=1.0)
+    p.cut[25:, 0] = 2.0
+    got = ground([_strip()], [("a", p)]).at([(97.0, 3.5), (99.5, 3.5), (100.5, 3.5), (103.0, 3.5)])
+    assert np.allclose(got.share, [1.0, 1.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_road_that_comes_back_to_its_own_start_reaches_it(back):
+    """A slip road off its end, round a block and into the node the slip road left (Perth's 9d0aab9a into 6ced9292)."""
+    a = np.arange(0.0, 60.1, 4.0)
+    turn = np.radians(np.arange(-90.0, 180.1, 6.0))
+    xy = np.r_[np.c_[a, 0.0 * a], np.c_[60.0 + 40.0 * np.cos(turn[1:]), 40.0 + 40.0 * np.sin(turn[1:])], np.c_[np.full(10, 20.0), np.linspace(36.0, 0.0, 10)]]
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+    o, k = np.zeros(len(s)), len(a) - 1
+    st = outputs.Strip(np.c_[xy, s, o, o, o, o + 3.0], [("a", "set", 0), ("b", "set", k)], (30.0, 3.0, s[-1]))
+    flat = lambda line: grading.Plan(line.copy(), np.zeros(len(line)), 3.0)
+    sf = ground([st.back() if back else st], [("a", flat(xy[:k + 1])), ("b", flat(xy[k:]))])
+    assert len(sf.ribbons) == 1 and abs(sf.ribbons[0].length - s[-1]) < 1e-6
+
+
 def test_a_road_with_no_plan_is_no_ground():
     st = _strip()
     assert len(ground([st], []).ribbons) == 0 and np.isnan(ground([st], []).at([(100.0, 0.0)]).z).all()
