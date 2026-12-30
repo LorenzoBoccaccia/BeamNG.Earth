@@ -46,13 +46,13 @@ def _solve(ms, elev=_hills):
 def test_a_road_s_heights_and_grades_at_its_samples_are_its_whole_curve(monkeypatch):
     # (#1100: the ribbons' heights. Every breakpoint is at a sample, in a junction, in a connector and along a road alone)
     laid, solved = [], junctions.Junctions._solved
-    monkeypatch.setattr(junctions.Junctions, "_solved", lambda js, chains, cps, why, n, what, log: laid.append((what, solved(
-        js, chains, cps, why, n, what, log))) or laid[-1][1])
+    monkeypatch.setattr(junctions.Junctions, "_solved", lambda js, chains, cps, why, n, what, log, *hard: laid.append((what if log is not None else "line", solved(
+        js, chains, cps, why, n, what, log, *hard))) or laid[-1][1])
     net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("alone", _line(-600, 900, 600, 900))] + _bridge(-300.0, "a") + _bridge(300.0, "b"))
     assert np.isfinite(js.slope).all()
     seen = set()
     for what, got in laid:
-        for ch, x, _z in got if what != "road alone" or len(js.of_path[got[0][0]["path"]][0]) == 0 else ():
+        for ch, x, _z in got if what != "line" else ():
             seen.add(what)
             s = np.asarray(ch["s"])
             u, v = ch.get("own", (0, len(s) - 1))

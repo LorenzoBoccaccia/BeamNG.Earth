@@ -102,6 +102,11 @@ DRIVE_HOLD_GM = 1.0e-3      # g m: the drive law's least excess (the first solve
 TIE_FIRST = 1.0             # m of a tunnel entrance's offset a m2 of an inferred tie's excess costs in the first solve (a m past
                             # its limit over a m of road, _tie_rows): 100 m2 of it weigh as much as 1 g m of grade or curve
 TIE_HOLD_M2 = 1.0e-5        # m2: the ties' least excess (the first solve's) is held to within this after it
+MEET_FIRST = 0.3            # m of a tunnel entrance's offset a m one of a road's last three control heights is off where it goes on into the next
+                            # program (a chain's "meet") costs in the first solve: an entrance stays (AGENTS.md 1), and the two
+                            # programs are one instead (junctions)
+MEET_HOLD_M = 1.0e-3        # m: their least total (the first solve's) is held to within this after it
+HELD_ZERO = 1.0e-9           # of what the first solve holds: this much of it is none (its simplex ends at its corners, 0 among them)
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
                             # dipped 11 cm short between two stations at Popoli's A25)
 COST_MAX = 1.0e4            # the largest cost HiGHS is given, the objective in units that make it so: at 6e6 (m2 of earth times a
@@ -214,16 +219,27 @@ def highs(lp, options=None):
 def answer(lp):
     """The Result of the program: the first of its order of solves, where it has one, by HiGHS, whose simplex reaches its least
     exactly (an interior point stopped up to 9 % over it, #1099); then the least of its costs with what that reached held, by
-    Clarabel. A first with no answer is the program's."""
+    Clarabel. What it reached 0 of is out of the program, its columns with it: held to within a hair of 0 by a row over all of
+    them, Clarabel ended "AlmostSolved" on a trunk's ramp at Castlegar (#1101). A first with no answer is the program's."""
     A, lo, hi, first = sp.csr_matrix(lp.A), lp.lo, lp.hi, None
+    there = np.ones(A.shape[1], bool)
     if lp.first is not None:
         first = highs(LP(lp.first, A, lo, hi, lp.col_lo, lp.col_hi, lp.groups))
         if first.status != "Optimal":
             return first
-        A = sp.vstack([A, sp.csr_matrix(np.array([h for h, _slack in lp.held]).reshape(-1, A.shape[1]))], format="csr")
-        lo = np.r_[lo, np.full(len(lp.held), -np.inf)]
-        hi = np.r_[hi, [float(h @ first.x) + slack for h, slack in lp.held]]
-    res = _clarabel(lp, A, lo, hi)
+        held = [(h, float(h @ first.x), slack) for h, slack in lp.held]
+        for h, least, _slack in held:
+            if least <= HELD_ZERO:
+                there &= h <= 0
+        held = [v for v in held if v[1] > HELD_ZERO]
+        A = sp.vstack([A, sp.csr_matrix(np.array([h for h, _least, _slack in held]).reshape(-1, A.shape[1]))], format="csr")[:, there]
+        lo = np.r_[lo, np.full(len(held), -np.inf)]
+        hi = np.r_[hi, [least + slack for _h, least, slack in held]]
+    res = _clarabel(LP(lp.cost[there], A, lo, hi, lp.col_lo[there], lp.col_hi[there], lp.groups, quad=lp.quad), A, lo, hi)
+    if len(res.x):
+        x = np.zeros(len(there))
+        x[there] = res.x
+        res.x = x
     res.row_dual = res.row_dual[:lp.A.shape[0]]
     res.ray = None if res.ray is None else res.ray[:lp.A.shape[0]]
     if first is not None:
@@ -1143,7 +1159,9 @@ def program(problem):
     wq = np.r_[np.zeros(kq - len(price)), price]
     own = ties["lim"][:kq - len(near["M"])]
     ties["lo"], ties["hi"] = np.r_[-own, near["lo"]], np.r_[own, near["hi"]]
-    past_ = 4 * kl + 2 * kq             # (the excesses' columns: the laws', then the ties')
+    meets = [(p, end, *_curves.held_end(c["curve"], end, at)) for p, c in enumerate(chains) for end, at in c.get("meet", ())]
+    km = 3 * len(meets)
+    past_ = 4 * kl + 2 * kq + 2 * km    # (the excesses' columns: the laws', the ties', then what a road is off where it goes on)
     ncol = base + past_
     rows = _Rows(ncol)
     Zc = _shift(Z, 0, ncol)
@@ -1181,9 +1199,6 @@ def program(problem):
             i = int(off[p + 1]) - 1 if end else int(off[p])
             if E[i].nnz:
                 rows.eq(_shift(E[i], 0, ncol), at[2] - bank0[i], None)
-        for end, at in c.get("meet", ()):   # (where it goes on into the next program: its height, its grade and its bend there)
-            on, v = _curves.held_end(c["curve"], end, at)
-            rows.eq(sp.csr_matrix((np.ones(len(on)), (np.arange(len(on)), int(coff[p]) + on)), shape=(len(on), ncol)), v, [("meet", p, end)] * len(on))
     if ku:      # (each group at most its lift over its most)
         at_, of_ = np.concatenate([v for v, _z in lifts]), np.repeat(np.arange(ku), [len(v) for v, _z in lifts])
         rows.add(Zc[at_] - sp.csr_matrix((np.ones(len(at_)), (np.arange(len(at_)), base - ku + of_)), shape=(len(at_), ncol)),
@@ -1195,10 +1210,10 @@ def program(problem):
             rows.add(-Zc[off[p] + fin], -lo[fin], ("floor", p))
     if kl:      # (lo <= row <= hi, but for its excess: E1 + E2 above, F1 + F2 below, each in g)
         inv = sp.diags(1.0 / laws["g"])
-        rows.between(sp.hstack([laws["M"], sp.csr_matrix((kl, base - N)), -inv, -inv, inv, inv, sp.csr_matrix((kl, 2 * kq))],
+        rows.between(sp.hstack([laws["M"], sp.csr_matrix((kl, base - N)), -inv, -inv, inv, inv, sp.csr_matrix((kl, 2 * kq + 2 * km))],
                            format="csr"), laws["lo"], laws["hi"], laws["group"])
     if kq:      # (|z_a - z_b| <= the tie's limit + its excess: one above, one below, in m)
-        rows.between(sp.hstack([ties["M"], sp.csr_matrix((kq, base - N + 4 * kl)), -sp.identity(kq), sp.identity(kq)],
+        rows.between(sp.hstack([ties["M"], sp.csr_matrix((kq, base - N + 4 * kl)), -sp.identity(kq), sp.identity(kq), sp.csr_matrix((kq, 2 * km))],
                            format="csr"), ties["lo"], ties["hi"], [why[k] if k >= 0 else ("ease", -1 - k) for k in ties["k"]])
     # (the costs' parts, never relaxed)
     if m:   # (c - P + Q = ref: tau where it costs earthwork)
@@ -1211,12 +1226,16 @@ def program(problem):
         rows.eq(sp.hstack([Rt, sp.csr_matrix((kt, 2 * m + 2 * kp)), -sp.identity(kt), sp.identity(kt),
                            sp.csr_matrix((kt, ku + past_))],
                           format="csr"), 0.0, None)
+    if km:  # (its height, its grade and its bend where it goes on into the next program, as its last three control heights)
+        at_ = np.concatenate([int(coff[p]) + on for p, _end, on, _v in meets])
+        rows.eq(sp.hstack([sp.csr_matrix((np.ones(km), (np.arange(km), at_)), shape=(km, ncol - 2 * km)), -sp.identity(km), sp.identity(km)], format="csr"),
+                np.concatenate([v for _p, _end, _on, v in meets]), [("meet", p, end) for p, end, _on, _v in meets for _ in range(3)])
     wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
     wl = LAW_W * laws["m"] * (unit[[g[1] for g in laws["group"]]] if kl else 1.0)
     first = np.where([g[0] == "curve" for g in laws["group"]], CURVE_SHARE, 1.0) if kl else 1.0
     H, q = _energy(chains, off, N, Z, E, bp_at, Dd, unit, w, sl, lane, ref)
-    cvec = np.r_[q, wc[mw], wc[mw], np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), wq, wq]
-    lay = dict(lifts=lifts, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
+    cvec = np.r_[q, wc[mw], wc[mw], np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), wq, wq, np.zeros(2 * km)]
+    lay = dict(lifts=lifts, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base, meets=[(p, end) for p, end, _on, _v in meets])
     hi = np.full(ncol, np.inf)
     hi[base:base + kl] = hi[base + 2 * kl:base + 3 * kl] = LAW_KNEE_G
     lo = np.r_[np.full(N, -np.inf), np.zeros(ncol - N)]
@@ -1227,7 +1246,7 @@ def program(problem):
     lp = rows.lp(cvec, lo, hi, lay)
     lp.quad = H
     drive = np.array([g[0] == "drive" for g in laws["group"]], bool)
-    if kp or ku or drive.any() or kq:
+    if kp or ku or drive.any() or kq or km:
         # (an order of solves: invariant 3's 0.20 g for a major road, the only roads with a drive law, gives way only
         # where no answer holds it, the coordinator on #555: at a price beside the earthwork Paris' trunk gave it up for
         # 1500 m2; then a line on the ground over a tunnel, its least lift; then invariant 1's entrances' least offset. Then the costs, with both held. What the grade and curve
@@ -1243,10 +1262,12 @@ def program(problem):
             dig = DIG_FIRST * np.asarray(Z.T @ (sl * on)).ravel()[mw]
         lp.first = np.r_[np.zeros(N), dig, dig, np.ones(2 * kp), np.zeros(2 * kt), np.full(ku, LIFT_FIRST),
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
-                         TIE_FIRST * np.tile(ties["m"], 2)]
-        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq)], DRIVE_HOLD_GM)] if drive.any() else []
+                         TIE_FIRST * np.tile(ties["m"], 2), np.full(2 * km, MEET_FIRST)]
+        lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq + 2 * km)], DRIVE_HOLD_GM)] if drive.any() else []
         if kq:
-            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + ku + 4 * kl), np.tile(ties["m"], 2)], TIE_HOLD_M2))
+            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + ku + 4 * kl), np.tile(ties["m"], 2), np.zeros(2 * km)], TIE_HOLD_M2))
+        if km:
+            lp.held.append((np.r_[np.zeros(ncol - 2 * km), np.ones(2 * km)], MEET_HOLD_M))
         if ku:
             lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt), np.ones(ku), np.zeros(past_)], LIFT_HOLD_M))
         if kp:
