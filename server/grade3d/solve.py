@@ -242,14 +242,28 @@ def _clarabel(lp, A, lo, hi):
     eq = lo == hi
     up, down = np.isfinite(hi) & ~eq, np.isfinite(lo) & ~eq
     cu, cl = np.isfinite(lp.col_hi), np.isfinite(lp.col_lo)
-    I = sp.identity(n, format="csr")
-    M = sp.vstack([A[eq], A[up], -A[down], I[cu], -I[cl]], format="csc")
-    M.data[np.abs(M.data) < QP_ZERO] = 0.0
-    M.eliminate_zeros()
+    # (the rows in the cones' order: the equalities, the upper sides, the lower ones, the columns' bounds. Laid out in one go:
+    # stacked by scipy, block on block, it took as long as Clarabel does)
+    ends = np.cumsum([eq.sum(), up.sum(), down.sum(), cu.sum(), cl.sum()])
+    row, on = np.repeat(np.arange(A.shape[0]), np.diff(A.indptr)), np.abs(A.data) >= QP_ZERO
+    r, c, v = [], [], []
+    for mask, first, sign in ((eq, 0, 1.0), (up, ends[0], 1.0), (down, ends[1], -1.0)):
+        at = on & mask[row]
+        r.append((np.cumsum(mask) - 1 + first)[row[at]])
+        c.append(A.indices[at])
+        v.append(sign * A.data[at])
+    for mask, first, sign in ((cu, ends[2], 1.0), (cl, ends[3], -1.0)):
+        c.append(np.flatnonzero(mask))
+        r.append(first + np.arange(len(c[-1])))
+        v.append(np.full(len(c[-1]), sign))
+    M = sp.csc_matrix((np.concatenate(v), (np.concatenate(r), np.concatenate(c))), shape=(int(ends[-1]), n))
     M.sort_indices()
     cost, k = _scaled(lp.cost, QP_COST)
-    H = sp.csr_matrix((n, n)) if lp.quad is None else sp.block_diag([lp.quad, sp.csr_matrix((n - lp.quad.shape[0],) * 2)])
-    P = sp.csc_matrix(sp.triu(H) / k)
+    H = sp.csr_matrix((n, n)) if lp.quad is None else sp.csr_matrix(
+        (lp.quad.data, lp.quad.indices, np.r_[lp.quad.indptr, np.full(n - lp.quad.shape[0], lp.quad.nnz)]), shape=(n, n))
+    row = np.repeat(np.arange(n), np.diff(H.indptr))
+    up_ = H.indices >= row
+    P = sp.csc_matrix((H.data[up_] * (1.0 / k), (row[up_], H.indices[up_])), shape=(n, n))
     P.sort_indices()
     status, x, z, nit = fast.native(712, "grade3d's solve").quadratic_program(
         P.indptr.astype(np.int64), P.indices.astype(np.int64), P.data, cost, M.indptr.astype(np.int64),
@@ -1020,29 +1034,27 @@ def _stiff(c, at):
     return BEND + (BEND_GROUND - BEND) * np.interp(at, np.asarray(c["s"], np.float64), np.asarray(c["w"], np.float64) > 0)
 
 
-def _energy(chains, off, coff, N, Z, E, unit, sl, lane, ref):
+def _energy(chains, off, N, Z, E, bp_at, Dd, unit, w, sl, lane, ref):
     """(csr (N, N), (N,)): the quadratic costs 0.5 y'H y + q'y of the first N unknowns y, positive definite: each path's
-    bending and its lean's twist, exact integrals, and the tie to the reference (the module's docstring)."""
-    H = []
-    for p, c in enumerate(chains):
-        curve = c["curve"]
-        if curve.length <= 0:
-            continue
-        D, h = _shift(_curves.basis(curve, curve.knots, 2), int(coff[p]), N), np.diff(curve.knots)
-        # (z'' runs straight from a to b over h m: its square's integral is h (a^2 + a b + b^2) / 3; a span's price is its mean)
-        h = h * _stiff(c, curve.knots[:-1, None] + h[:, None] * np.linspace(0.1, 0.9, 5)).mean(axis=1)
-        T = sp.diags([(np.r_[h, 0.0] + np.r_[0.0, h]) / 3.0, h / 6.0, h / 6.0], [0, 1, -1])
-        H.append(2.0 * unit[p] * (D.T @ T @ D))
-        e = E[int(off[p]):int(off[p + 1])]
-        if e.nnz:
-            s, half = np.asarray(c["s"], np.float64), float(np.max(c["lane"]))
-            G = e[1:] - e[:-1]
-            price = _stiff(c, s)
-            price = (price[1:] + price[:-1]) / 2.0
-            H.append(2.0 * unit[p] * half ** 2 * (G.T @ sp.diags(price / np.maximum(np.diff(s), JOINT_M)) @ G))
+    bending and its lean's twist, exact integrals, and the tie to the reference (the module's docstring). Dd: z'' at the
+    breakpoints bp_at. One product for all the paths: a product a path, each as wide as the program, costs paths x controls."""
+    H = sp.csr_matrix((N, N))
+    if bp_at:
+        # (z'' runs straight from a to b over h m: its square's integral is h (a^2 + a b + b^2) / 3; a span's price is its mean.
+        # h: the span after each breakpoint, none after a path's last)
+        h = np.concatenate([np.r_[2.0 * unit[p] * np.diff(u) * _stiff(chains[p], u[:-1, None] + np.diff(u)[:, None] * np.linspace(0.1, 0.9, 5)).mean(axis=1), 0.0]
+                            for p, u in bp_at])
+        H = Dd.T @ sp.diags([(h + np.r_[0.0, h[:-1]]) / 3.0, h[:-1] / 6.0, h[:-1] / 6.0], [0, 1, -1]) @ Dd
+    if E.nnz:
+        pid = np.repeat(np.arange(len(chains)), np.diff(off))
+        s, stiff = np.concatenate([np.asarray(c["s"], np.float64) for c in chains]), np.where(w > 0, BEND_GROUND, BEND)
+        half = np.maximum.reduceat(lane, off[:-1])[pid[1:]]
+        G = E[1:] - E[:-1]
+        price = np.where(pid[1:] == pid[:-1], (stiff[1:] + stiff[:-1]) * unit[pid[1:]] * half ** 2 / np.maximum(np.diff(s), JOINT_M), 0.0)
+        H = H + G.T @ sp.diags(price) @ G
     per = np.repeat(unit, np.diff(off)) * sl
     mass = 2.0 * TIE * np.maximum(np.asarray(Z.T @ per).ravel() + np.asarray(E.T @ (per * lane ** 2)).ravel(), QUAD_LEAST)
-    return sp.csr_matrix(sum(H, sp.csr_matrix((N, N))) + sp.diags(mass)), -mass * ref
+    return sp.csr_matrix(H + sp.diags(mass)), -mass * ref
 
 
 def program(problem):
@@ -1189,7 +1201,7 @@ def program(problem):
     wt = TUBE_W * (np.concatenate([unit[p] * w_ for p, _r, w_ in tubes]) if tubes else np.zeros(0))
     wl = LAW_W * laws["m"] * (unit[[g[1] for g in laws["group"]]] if kl else 1.0)
     first = np.where([g[0] == "curve" for g in laws["group"]], CURVE_SHARE, 1.0) if kl else 1.0
-    H, q = _energy(chains, off, coff, N, Z, E, unit, sl, lane, ref)
+    H, q = _energy(chains, off, N, Z, E, bp_at, Dd, unit, w, sl, lane, ref)
     cvec = np.r_[q, wc[mw], wc[mw], np.zeros(2 * kp), wt, wt, np.zeros(ku), np.tile(np.r_[first * wl, LAW_RISE * wl], 2), wq, wq, wa, wa]
     lay = dict(lifts=lifts, E=E, bank0=bank0, piece=piece, Z=Z, off=off, coff=coff, N=N, m=m, kp=kp, portals=portals, ncol=ncol, laws=laws, ties=ties, base=base)
     hi = np.full(ncol, np.inf)
