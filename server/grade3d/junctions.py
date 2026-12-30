@@ -59,6 +59,7 @@ ROOM_M = 4.0 * KNOT_M                   # m: the shortest connector but a street
                                         # control heights of its own between the heights and grades of its two ends
 MEET_M = 1.0e-3                         # m: a road this near its meeting place is there
 FAR_M = 500.0                           # m: a road on the ground is cut where nothing meets it this far either way (the user's 500 m)
+DIVISION = "cuts", "along", "level", "runs", "cores", "of_path", "all", "core", "link", "home", "of", "had", "beside", "one"   # (Junctions._cores')
 
 
 class Link:
@@ -231,16 +232,17 @@ class Junctions:
                         mine.append([a, b, seg])
                 self.runs.append(mine)
             self._group(np.r_[t, sides])
-            of = iter(self.of.tolist())
-            for p, mine in enumerate(self.runs):        # (a road between two cores of one junction is in it)
-                js, out = [next(of) for _r in mine], []
-                for r, k in zip(mine, js):
-                    if out and out[-1][3] == k:
-                        out[-1][1] = r[1]
-                    else:
-                        out.append([*r, k])
-                self.runs[p] = [r[:3] for r in out]
-            self._group(np.r_[t, sides])
+            while any(self.of[ln.a] == self.of[ln.b] for ln in self.all):   # (a road between two cores of one junction is in it,
+                of = iter(self.of.tolist())                                 # and what it ties is then too)
+                for p, mine in enumerate(self.runs):
+                    js, out = [next(of) for _r in mine], []
+                    for r, k in zip(mine, js):
+                        if out and out[-1][3] == k:
+                            out[-1][1] = r[1]
+                        else:
+                            out.append([*r, k])
+                    self.runs[p] = [r[:3] for r in out]
+                self._group(np.r_[t, sides])
             # (its cores are whole pieces of curve now, and those of one junction are one: the pavement beside them too)
             own = np.zeros(n, bool)
             for v, w in self._across(np.flatnonzero(self.home >= 0), side).tolist():
@@ -476,24 +478,34 @@ class Junctions:
         self.settled = True
         links, js, lone = self._asked()
         out, own, tested = self._samples(links, js, lone), set(), set()     # (own: the connectors whose two junctions are one)
+        apart = {k: getattr(self, k) for k in DIVISION}
         while True:
-            new = (js | self._next(js)) - tested
-            if not new:
-                break
-            out |= self._samples((), new, ())
-            if not read(out):
-                self.settled = False
+            while new := (js | self._next(js)) - tested:
+                out |= self._samples((), new, ())
+                if not read(out):
+                    self.settled = False
+                    return out
+                tested |= new
+                own |= self._apart(sorted(new - self._bare()))
+                pairs = [{int(self.of[self.all[k].a]), int(self.of[self.all[k].b])} for k in own]
+                while any(p & js and p - js for p in pairs):
+                    js |= set().union(*(p for p in pairs if p & js))
+            if not own:
                 return out
-            tested |= new
-            own |= self._apart(sorted(new - self._bare()))
-            pairs = [{int(self.of[self.all[k].a]), int(self.of[self.all[k].b])} for k in own]
-            while any(p & js and p - js for p in pairs):
-                js |= set().union(*(p for p in pairs if p & js))
-        if own:
-            self.one |= {tuple(int(self.off[ln.path]) + v for v in (ln.i, ln.j)) for ln in (self.all[k] for k in own)}
+            # (joined, the road between them has the pavement along it in it, and the junctions that is of: those are tested in their
+            # turn. Left at that, a junction at Suedtiroler was solved smaller than the next asking found it, and half of
+            # a track in it had no heights)
+            home, of = self.home, self.of
+            self.one = {tuple(int(self.off[ln.path]) + v for v in (ln.i, ln.j)) for ln in (self.all[k] for k in own)}
+            self.cuts = self.cuts.copy()
             self._cores()
-            out |= self._samples(*self._asked())
-        return out
+            _links, mine, _lone = self._asked()
+            at = np.flatnonzero((self.core >= 0) & (home >= 0))
+            within = set(of[home[at[np.isin(self.of[self.core[at]], sorted(mine))]]].tolist()) - self.had
+            if within <= js:
+                return out | self._samples(*self._asked())
+            self.__dict__.update(apart)
+            js |= within
 
     def _next(self, js):
         """{the junctions, not solved before, a connector from one of js goes to, or one of the roads along it}, but a cut's: where two of
