@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -31,6 +32,8 @@ class Planner:
     def __init__(self, wait=0.2, fault_at=None, fail_at=None):
         g = object.__new__(grading._Planner)
         g.lock, g.failed = threading.RLock(), {}
+        # (_deck_enu reads a cell's map layer first, for the roads it has over tubes: none in these)
+        g.md = SimpleNamespace(cell=lambda k, layers, kind: SimpleNamespace(layers={}))
         self.calls, self.threads, self.wait, self.fault_at, self.fail_at = [], set(), wait, fault_at, fail_at
 
         def calc(k, ground):
