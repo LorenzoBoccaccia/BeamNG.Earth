@@ -319,7 +319,8 @@ def deck_lean(strips, surf, fid, xy, half):
 
 
 class Ground(Surface):
-    """The Surface of the roads on the ground, ribbons, each place as high as the one surface of them and the decks at their level there."""
+    """The Surface of the roads on the ground, ribbons, each place as high as the one surface of them and the decks at their level there
+    (a deck ends at its joint: what climbs on past it is no road's ground)."""
 
     def __init__(self, ribbons, decks=(), rank=None):
         super().__init__(ribbons)
@@ -352,7 +353,8 @@ def ground(strips, plans):
         for a, b in _off_ground(st, mine):
             cut = _between(st.at, a, b)
             decks.append((([-v for v in st.rank], st.at[0].tolist(), a),
-                          Ribbon(cut[:, [o.X, o.Y]], cut[:, o.S] - a, (cut[:, o.Z], cut[:, o.GRADE]), cut[:, o.LEAN], cut[:, o.HALF])))
+                          Ribbon(cut[:, [o.X, o.Y]], cut[:, o.S] - a, (cut[:, o.Z], cut[:, o.GRADE]), cut[:, o.LEAN], cut[:, o.HALF],
+                                 [_roads.PORTAL_JOIN_M] * 2)))
         for a, b, trench, at, wide in mine:
             cut = _between(st.at, a, b)
             tube = [trench or _covered(st, v) for v in (a, b)]
@@ -366,17 +368,13 @@ def ground(strips, plans):
 
 
 def _off_ground(st, mine):
-    """[(first station, last)] of the strip st's stretches neither on the ground (_stretches' mine) nor in a tunnel: its decks."""
-    o, s, out = _outputs, st.at[:, _outputs.S], []
-    for (_f, m, first), last in zip(st.parts, st.to()):
-        if m == "cut":
-            continue
-        a, end = s[first], s[last]
-        for g in sorted(mine, key=lambda g: g[0]):
-            if g[1] > a and g[0] < end:
-                out.append((a, min(g[0], end)))
-                a = max(a, g[1])
-        out.append((a, end))
+    """[(first station, last)] of the strip st's stretches neither on the ground (_stretches' mine) nor in a tunnel: its decks,
+    each one from end to end, whatever parts the map has it in."""
+    s, out, a = st.at[:, _outputs.S], [], 0.0
+    tubes = [(s[first], s[last]) for (_f, m, first), last in zip(st.parts, st.to()) if m == "cut"]
+    for first, last in sorted([(g[0], g[1]) for g in mine] + tubes) + [(s[-1], s[-1])]:
+        out.append((a, first))
+        a = max(a, last)
     return [(a, b) for a, b in out if b - a > JUMP_M]
 
 

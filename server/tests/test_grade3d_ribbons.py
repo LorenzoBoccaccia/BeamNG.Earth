@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import fast  # noqa: E402
 import grading  # noqa: E402
 from grade3d import curves, outputs  # noqa: E402
-from grade3d.ribbons import BAND_M, Ribbon, Surface, deck_lean, ground, surface  # noqa: E402
+from grade3d.ribbons import BAND_M, Ribbon, Surface, _off_ground, deck_lean, ground, surface  # noqa: E402
 
 TRACK_IN_M = 0.8        # (tests/drivability.py's: the outer wheel tracks, from the carriageway's edge)
 STEP_LIMIT = 0.01       # m: |z(s - 1) - 2 z(s) + z(s + 1)| at 1 m along a wheel track
@@ -629,3 +629,20 @@ def test_a_road_on_the_ground_lies_on_the_one_surface_it_has_with_the_deck_it_ov
     assert abs(both.at(p[2:3]).z[0] - alone.at(p[2:3]).z[0]) > 0.05
     tube = _strip(z=10.0, y=5.0, parts=[("d", "cut", 0)], rank=(90.0, 6.0, 200.0))
     np.testing.assert_allclose(ground([side, tube], [("a", _plan(0.0, 200.0, shoulder=BAND_M))]).at(p).z, 10.25)
+
+
+def test_a_deck_that_climbs_to_a_joint_lifts_no_road_past_it():
+    # (italy_967: efd2f1's deck climbs 9 % to the node 5d5e68dc falls away from, which stood 0.23 m over itself 1 m past it)
+    road = _strip()
+    deck = _strip(parts=[("d", "deck", 0)], rank=(90.0, 3.0, 200.0))
+    s = deck.at[:, outputs.S]
+    deck.at[:, outputs.X] = s - 200.0
+    deck.at[:, outputs.Z], deck.at[:, outputs.GRADE] = 0.09 * (s - 200.0), 0.09
+    p = np.c_[np.arange(1.5, 8.5, 0.5), np.zeros(14)]        # (it goes on for its joint, roads.PORTAL_JOIN_M)
+    np.testing.assert_allclose(ground([road, deck], [("a", _plan(0.0, 200.0))]).at(p).z, 0.0, atol=0.01)
+
+
+def test_a_deck_of_several_parts_is_one():
+    st = _strip(parts=[("a", "set", 0), ("a", "deck", 10), ("b", "deck", 20), ("c", "cut", 30), ("d", "deck", 40)])     # (samples 4 m apart)
+    got = _off_ground(st, [(0.0, 40.0, False, None, None)])
+    assert got == [(40.0, 120.0), (160.0, 200.0)]
