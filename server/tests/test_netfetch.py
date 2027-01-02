@@ -5,6 +5,7 @@ day), the User-Agent, --offline and the status note earthd sends. No network: a 
 answers from a script, a FakeClock / FakeSleep pair stands in for time, the rng is seeded."""
 import email.utils
 import getpass
+import gzip
 import io
 import json
 import os
@@ -32,6 +33,7 @@ import farfield as ff  # noqa: E402
 import missindex  # noqa: E402
 import gravity  # noqa: E402
 import netfetch as nf  # noqa: E402
+import railtags  # noqa: E402
 import test_server  # noqa: E402
 
 USGS = "basemap.nationalmap.gov"
@@ -1026,6 +1028,73 @@ class BreakerTest(unittest.TestCase):
         self.assertEqual(f.get(url(USGS, 100)).body, b"ok")
         self.assertEqual(f.host(USGS).breaker.state, "closed")
         self.assertEqual(closed_hosts, [USGS])
+
+
+class TileHostDownTest(unittest.TestCase):
+    """The project's tile host does not connect (#253): a file is given up within seconds and the next ones are read from
+    Pages at once. Each attempt waits out its connect timeout at each of the host's two addresses, as
+    socket.create_connection does."""
+    HOST = nf._CDN_HOST
+    DATA = f"https://{HOST}/data/rail/b1"
+
+    def setUp(self):
+        self.f, self.clock, _, self.tr = fetcher()
+        self.up = False
+        self.asked = []             # (the tile host's requests: their timeouts)
+
+        def request(u, headers, timeout):
+            if u.endswith("manifest.json"):
+                return 200, {}, json.dumps({"built": "b1", "data": self.DATA}).encode()
+            if nf.host_of(u) == self.HOST:
+                self.asked.append(timeout)
+                if not self.up:
+                    self.clock.advance(2 * (timeout[0] if isinstance(timeout, tuple) else timeout))
+                    raise TimeoutError("timed out")
+            return 200, {}, gzip.compress(b'{"nodes": []}')
+        self.tr.request = request
+        self.folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.shards = railtags.Shards(self.folder, self.f, "rail")
+        self.shards.version()
+
+    def seconds(self, x):
+        t = self.clock()
+        self.assertEqual(self.shards.shard(x, 0), {"nodes": []})
+        return self.clock() - t
+
+    def test_the_first_file_is_given_up_in_seconds(self):
+        self.assertLess(self.seconds(1), 25.0)
+        self.assertEqual({t[0] for t in self.asked}, {3.0})
+
+    def test_the_next_files_do_not_ask_it(self):
+        self.seconds(1)
+        n = len(self.asked)
+        self.assertEqual([self.seconds(x) for x in (2, 3, 4)], [0.0, 0.0, 0.0])
+        self.assertEqual(len(self.asked), n)
+
+    def test_failures_slower_than_the_old_window_open_the_breaker(self):
+        """Three in a row 40 s apart."""
+        b = self.f.host(self.HOST).breaker
+        for opened in (False, False, True):
+            self.clock.advance(40.0)
+            self.assertEqual(b.failure(), opened)
+
+    def test_an_answer_between_failures_keeps_it_asked(self):
+        b = self.f.host(self.HOST).breaker
+        for _ in range(4):
+            self.assertFalse(b.failure())
+            self.assertFalse(b.failure())
+            b.success()
+        self.assertEqual(b.state, "closed")
+
+    def test_asked_again_once_it_answers(self):
+        self.seconds(1)
+        self.up = True
+        self.clock.advance(self.f.host(self.HOST).breaker.open_s)
+        n = len(self.asked)
+        self.seconds(2)
+        self.seconds(3)
+        self.assertEqual(len(self.asked), n + 2)
+        self.assertEqual(self.f.host(self.HOST).breaker.state, "closed")
 
 
 def terrarium_png(elev, size):
