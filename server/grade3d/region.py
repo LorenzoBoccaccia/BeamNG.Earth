@@ -267,8 +267,9 @@ def _posed(planner, read):
     """(read, network, samples, problem): the roads over the tiles read, posed."""
     area = np.array(sorted(read), np.int64)
     net = network.build(_members(planner, read), _linenet.Network(), lambda q: np.isin(_tiles(planner, q), area))
-    sm = samples.sample(net, layers.order(net))
     elev = ground.planner_elev(planner)
+    laws.racks(net, elev)
+    sm = samples.sample(net, layers.order(net))
     off = np.array([m.kind == "tunnel" for m in net.members], bool)[sm.member]
     g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(elev, sm)), off)
     lw = laws.lay(net, sm, g, shore(planner, net, sm, g), ground.over_tunnels(net, sm, elev, g))

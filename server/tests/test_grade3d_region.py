@@ -250,7 +250,8 @@ class _Cell:
     def _cell_enu(self, _k):
         return {"ground": [], "ground_lane": [], "ground_core": [], "bridges": [], "bridge_lane": [],
                 "rail_ground": [_line(0, 0, 100, 0)], "rail_ground_ids": ["t1"],
-                "rail_bridges": [_line(100, 0, 200, 0)], "rail_bridge_ids": ["t1"], "rail_bridge_levels": [1.0]}
+                "rail_bridges": [_line(100, 0, 200, 0)], "rail_bridge_ids": ["t1"], "rail_bridge_levels": [1.0],
+                "rail_ground_cls": ["narrow_gauge"], "rail_bridge_cls": ["standard_gauge"]}
 
     def _cell_nodes(self, _k):
         line = _line(0, 0, 200, 0)
@@ -267,6 +268,7 @@ def test_a_cells_tracks_carry_their_map_nodes():
     # (each piece the nodes on its own stretch: the ground 0..100 m, the deck 100..200 m, both the one they meet at)
     ms = {m.kind: m for m in grading._Planner._cell_members(_Cell(), "k")}
     assert sorted(ms) == ["rail", "rail_deck"]
+    assert (ms["rail"].cls, ms["rail_deck"].cls) == ("narrow_gauge", "rail")     # (a narrow gauge may climb on a rack, #1113)
     assert ms["rail"].nodes == frozenset({"n0", "n1"}) and len(ms["rail"].node_xy) == 2
     assert ms["rail_deck"].nodes == frozenset({"n1", "n2"}) and len(ms["rail_deck"].node_xy) == 2
 
