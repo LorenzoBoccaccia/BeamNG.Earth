@@ -282,10 +282,14 @@ class UnderDeckTest(unittest.TestCase):
         self.assertGreater(under.min(), ROAD - 0.1, "the road under is not dug under its ground")
         side = ROAD + BANK * np.clip((20.0 - (grading.UNDER_DECK_SIDE_M + 4.0)) / 8.0, 0.0, 1.0)
         self.assertLess(under.max(), max(ROAD, side) + 0.1, "the road under is not lifted onto the embankment")
-        xs = np.array([-40.0, -30.0, -20.0, 20.0, 30.0, 40.0])
-        la, lo, _ = FRAME.enu_to_geodetic(xs, np.zeros(len(xs)), 0.0)
-        top = np.asarray(g.apply(la, lo, hump(la, lo)), np.float64)
-        self.assertGreater(top.min(), ROAD + BANK + DIG - 0.1, "the deck's approaches rise to clear the road under")
+        # (AGENTS.md 5: the road meeting the deck takes its height at its end, then falls back from it to its ground)
+        xs = np.array([12.0, 20.0, 30.0, 40.0])
+        for side in (-1.0, 1.0):
+            la, lo, _ = FRAME.enu_to_geodetic(side * xs, np.zeros(len(xs)), 0.0)
+            top = np.asarray(g.apply(la, lo, hump(la, lo)), np.float64)
+            self.assertGreater(top[:2].min(), ROAD + BANK + DIG - 0.1, "the deck's ends stand to clear the road under")
+            self.assertGreater(top.min(), ROAD + BANK + 0.1, "its approaches rise over the embankment ...")
+            self.assertLess(np.diff(top).max(), 0.0, "... all the way up to it")
 
 
 if __name__ == "__main__":

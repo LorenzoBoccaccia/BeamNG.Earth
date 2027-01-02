@@ -2005,7 +2005,7 @@ def embankment_flanks(plans, specs, bases):
                              road_half=w / 2.0)
                     q.bank = np.full(e - a + 1, -side / SLOPE_RUN)
                     q.rid = road_id(str(fid) + FLANK_TAG + ("L" if side > 0 else "R") + str(k))
-                    q.rank = 0
+                    q.rank = GRADE_RANK_NONE        # (earth, no road: it holds no level over a road crossing it)
                     out.append((str(fid) + FLANK_TAG, q))
                 k = j + 1
     return out
@@ -6935,6 +6935,8 @@ class _Planner:
             if roads is not None:
                 surf, share = road_ground(e, n, roads, lift, decks)
                 on = share > 0
+                if race is not None:        # (a racetrack's ground is its own surface, a road crossing it lies on that: #143)
+                    on &= ~race
                 out[on] = share[on] * surf[on] + (1.0 - share[on]) * out[on]
         return out.reshape(shape)
 

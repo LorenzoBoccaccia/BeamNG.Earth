@@ -703,6 +703,12 @@ def test_the_hill_over_a_tunnel_is_no_ground_of_the_road_before_its_mouth():
     assert np.allclose(ground.smooth(sm, face, inside)[~inside], 10.0, atol=1e-6)
     down = np.where(x <= 0.0, 10.0 - 0.05 * np.clip(x + 100.0, 0.0, None), raw)
     assert ground.smooth(sm, down, inside)[(x > -9.0) & (x <= 0.0) & ~inside].max() < 5.8
+    # (and the line goes on as it climbs: held level from 10 m out, the entrance stood 0.6 m under it)
+    line = 10.0 + 0.05 * np.clip(x + 100.0, 0.0, None)
+    for hill in (0.0, 4.0):
+        up = np.where(x <= 0.0, line + np.where(x > -9.0, hill, 0.0), raw)
+        near = (x > -60.0) & (x <= 0.0) & ~inside
+        assert np.allclose(ground.smooth(sm, up, inside)[near], line[near], atol=1e-6)
 
 
 def test_a_viaduct_with_one_ramp_to_the_ground_does_not_float():
