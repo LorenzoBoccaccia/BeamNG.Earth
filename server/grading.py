@@ -8457,7 +8457,9 @@ def road_ground(px, py, roads, lift=ROAD_LIFT, decks=None):
     Past its end a road's ground goes on under the deck it goes on into (decks: a DeckPack; joined_tops), no higher than that deck's
     top: where the deck falls away it stood over its asphalt, 0.42 m on Mount Fuji's Subaru Line (#235). At the deck's top and not under
     it, as the ground further in is (DECK_UNDER_M): the road drives on the terrain up to the joint. The end's own line is the road's,
-    whichever side of it the round-off of a point on it falls (LANE_LINE_M: Italy's 5d5e68dc, square to a deck's end, #967). Pure."""
+    whichever side of it the round-off of a point on it falls (LANE_LINE_M: Italy's 5d5e68dc, square to a deck's end, #967).
+    The verge along a road is ground as any other: under the deck beside it, where the road does not go on into that one (under_decks). Porte Maillot's
+    06600d, 1.2 m higher beside the deck 0de1ee05, laid its verge up to 0.6 m over that deck's lanes (#1100). Pure."""
     xy = np.c_[np.ravel(np.asarray(px, np.float64)), np.ravel(np.asarray(py, np.float64))]
     at = roads.at(xy)
     z = at.z - ROAD_LIFT + lift
@@ -8465,6 +8467,8 @@ def road_ground(px, py, roads, lift=ROAD_LIFT, decks=None):
     if len(past):
         tops = joined_tops(xy[past, 0], xy[past, 1], roads.end(at.own[past], xy[past]), decks)
         z[past] = np.minimum(z[past], tops - ROAD_LIFT + lift)
+        beside = past[~np.isfinite(tops) & ~roads.ahead(at.own[past], xy[past], at.out[past] + LANE_LINE_M)]
+        z[beside] = under_decks(xy[beside, 0], xy[beside, 1], z[beside], decks)
     return z, at.share
 
 

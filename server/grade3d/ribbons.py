@@ -275,6 +275,13 @@ class Surface:
         far = dnp.hypot(ends[..., 0] - xy[:, None, 0], ends[..., 1] - xy[:, None, 1])
         return ends[np.arange(len(xy)), far.argmin(1)]
 
+    def ahead(self, i, xy, out):
+        """(n,) whether each point xy (n, 2), out m from the carriageway of ribbon i (n,), lies ahead of an end of it, not along its side."""
+        r = np.array([(r.xy[0], r.xy[-1], r.xy[1], r.xy[-2], r.half(r.s[[0, -1]])) for r in self.ribbons])[np.asarray(i)]
+        ends, way, half = r[:, :2], r[:, :2] - r[:, 2:4], r[:, 4]
+        to = np.asarray(xy, np.float64)[:, None] - ends
+        return (((to * way).sum(2) > 0.0) & (dnp.hypot(to[..., 0], to[..., 1]) <= np.asarray(out)[:, None] + half)).any(1)
+
     def edge(self, i, side, step=1.0):
         """((k, 3), s) the edge of ribbon i's carriageway (side 1 its left, -1 its right) on the surface, every step m, and the
         stations. Inside a corner the two legs' edges cross: a place on the other leg's pavement is left out."""

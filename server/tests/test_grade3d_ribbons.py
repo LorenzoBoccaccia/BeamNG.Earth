@@ -607,3 +607,13 @@ def test_a_cell_keeps_the_solves_lean_of_its_decks():
     np.testing.assert_allclose(grading._solved_lean(strips, "a", line), np.linspace(0.0, 0.05, 26))
     np.testing.assert_allclose(grading._solved_lean(strips, "a", line[::-1]), -np.linspace(0.05, 0.0, 26))
     np.testing.assert_allclose(grading._solved_lean(strips, "b", line), 0.0)
+
+
+def test_a_road_s_verge_is_under_the_deck_beside_it():
+    roads = ground([_strip(z=12.0)], [("a", _plan(0.0, 200.0, shoulder=2.0))])                # (3 m wide each side and its verge 2 m)
+    deck = np.c_[np.arange(0.0, 201.0, 4.0), np.full(51, 8.5), np.full(51, 10.0), np.zeros(51)]     # (2 m lower, its slab from 4.5 m)
+    x, y = np.full(3, 100.0), np.array([2.0, 3.5, 4.5])
+    bare, share = grading.road_ground(x, y, roads, grading.ROAD_LIFT)
+    z, _share = grading.road_ground(x, y, roads, grading.ROAD_LIFT, grading.DeckPack([(deck, 4.0)]))
+    assert (share > 0).all() and (bare > 11.5).all()
+    np.testing.assert_allclose(z, [bare[0], 10.0 - grading.DECK_UNDER_M, 10.0 - grading.DECK_UNDER_M])       # (the carriageway itself stays)

@@ -683,6 +683,14 @@ class WheelTracksTest(unittest.TestCase):
         part, = report.parts.values()
         self.assertAlmostEqual(part.get("step_m", 0.0), 0.0)
 
+    def test_a_deck_goes_on_at_its_grade_past_its_last_metre(self):
+        # (italy_967, b0d7d379: 10 % and 0.9 m past its last metre, read level there, 0.2 m)
+        st = self.piece("road1", 10.0)
+        st.z, st.tail = 10.0 - 0.1 * st.xy[:, 0], 0.9
+        z, far, _up = dv._top_of(st, np.array([[40.8, 2.0], [41.2, 2.0]]), np.array([5.9, 5.9]))
+        np.testing.assert_allclose([z[0], far[0]], [5.92, 2.0])
+        self.assertTrue(np.isnan(z[1]))
+
     def test_the_ground_it_leads_onto_is_read_under_each_wheel(self):
         # (level with the deck on its line and 0.3 m lower on its right)
         ground = lambda q: np.where(q[:, 1] < -2.0, 9.7, 10.0)       # noqa: E731

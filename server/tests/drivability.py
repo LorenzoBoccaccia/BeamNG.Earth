@@ -797,9 +797,11 @@ def _top_of(st, p, h):
     raw = (q * d).sum(2) / ln                       # (m along each metre of it)
     t = np.clip(raw / ln, 0.0, 1.0)
     off = (d[:, 0] * q[..., 1] - d[:, 1] * q[..., 0]) / ln      # (m to its left)
-    far = dnp.hypot(q[..., 0] - t * d[:, 0], q[..., 1] - t * d[:, 1])
+    run = t.copy()                                  # (past its last metre it goes on at its grade, .tail m)
+    run[:, -1] = np.clip(raw[:, -1] / ln[-1], 0.0, 1.0 + st.tail / ln[-1])
+    far = dnp.hypot(q[..., 0] - run * d[:, 0], q[..., 1] - run * d[:, 1])
     half = np.where(off >= 0, st.half[:-1, 0], st.half[:-1, 1]) * (1 - t) + np.where(off >= 0, st.half[1:, 0], st.half[1:, 1]) * t
-    z = st.z[:-1] * (1 - t) + st.z[1:] * t
+    z = st.z[:-1] * (1 - run) + st.z[1:] * run
     far = np.where(np.abs(z - h[:, None]) < LEVEL_M, far, np.inf)
     k, n = np.argmin(far, axis=1), np.arange(len(p))
     on = far[n, k] <= half[n, k] + 1e-6
