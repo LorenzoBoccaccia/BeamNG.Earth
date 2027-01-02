@@ -292,6 +292,30 @@ def test_joining_two_junctions_cuts_neither():
     assert not [k for k in js.all if js.of[k.a] == js.of[k.b]]
 
 
+def test_joining_goes_on_to_the_junctions_the_joined_ones_cannot_be_apart_from(monkeypatch):
+    # (Suedtiroler: a junction was solved smaller than the next asking found it. Four bridges over one street, the first asked
+    # for: it cannot be apart from the second, nor the second from the third; the third and the fourth can)
+    places = (-900.0, -300.0, 300.0, 900.0)
+    ms = [_m("street", _line(-1500, 0, 1500, 0))] + [m for x, t in zip(places, "abcd") for m in _bridge(x, t)]
+    net, sm, pr, js = _posed(ms)
+    links = sorted((k for k, ln in enumerate(js.all) if ln.path == _path(net, "street")), key=lambda k: js.all[k].i)
+    of = {k: {int(js.of[js.all[k].a]), int(js.of[js.all[k].b])} for k in links}
+    assert len(links) == 3
+    asked = []
+
+    def apart(self, roots):
+        asked.append(set(roots))
+        return {k for k in links[:2] if of[k] & set(roots)}
+    monkeypatch.setattr(junctions.Junctions, "_apart", apart)
+    at = [int(np.hypot(*(sm.xy - (x, 0.0)).T).argmin()) for x in places]
+    js.extent(np.arange(len(sm)) == at[0])
+    needs = js.settle()
+    one = [int(js.of[js.core[v]]) for v in at]
+    assert one[0] == one[1] == one[2] != one[3]
+    assert needs[at[:3]].all() and len(set().union(*asked)) == 4       # (each tested, the fourth too, and once)
+    assert sum(map(len, asked)) == 4
+
+
 def test_a_junction_tested_for_an_earlier_asking_is_not_solved_again_for_the_next(monkeypatch):
     # (Prague: 154 tests of 102 junctions, a third of its solve's time)
     net, sm, pr, js = _posed(_stack(600.0) + _bridge(-300.0, "a"))
