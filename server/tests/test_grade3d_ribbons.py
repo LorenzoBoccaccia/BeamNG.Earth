@@ -617,3 +617,15 @@ def test_a_road_s_verge_is_under_the_deck_beside_it():
     z, _share = grading.road_ground(x, y, roads, grading.ROAD_LIFT, grading.DeckPack([(deck, 4.0)]))
     assert (share > 0).all() and (bare > 11.5).all()
     np.testing.assert_allclose(z, [bare[0], 10.0 - grading.DECK_UNDER_M, 10.0 - grading.DECK_UNDER_M])       # (the carriageway itself stays)
+
+
+def test_a_road_on_the_ground_lies_on_the_one_surface_it_has_with_the_deck_it_overlaps():
+    side = _strip(z=10.25)                                                              # (vienna_s1_rautenweg's 8cb325)
+    deck = _strip(z=10.0, y=5.0, parts=[("d", "deck", 0)], rank=(90.0, 6.0, 200.0))     # (over its left metre, 0.25 m lower)
+    both, alone = (ground(strips, [("a", _plan(0.0, 200.0, shoulder=BAND_M))]) for strips in ([side, deck], [side]))
+    p = [(100.0, y) for y in (-2.0, 2.0, 2.5, 3.0)]
+    np.testing.assert_allclose(both.at(p).z, surface([side, deck]).at(p, 0).z)
+    np.testing.assert_allclose(both.at(p).share, alone.at(p).share)                     # (the ground's as far as the road's alone)
+    assert abs(both.at(p[2:3]).z[0] - alone.at(p[2:3]).z[0]) > 0.05
+    tube = _strip(z=10.0, y=5.0, parts=[("d", "cut", 0)], rank=(90.0, 6.0, 200.0))
+    np.testing.assert_allclose(ground([side, tube], [("a", _plan(0.0, 200.0, shoulder=BAND_M))]).at(p).z, 10.25)

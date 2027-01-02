@@ -129,6 +129,7 @@ LEAD_M = 10             # m of the road measured before and after a deck or a tu
 LEVEL_M = 1.0           # m: a surface this near a path's height is on its level (_surface_under)
 END_M = 0.05            # m past a structure's end a wheel is still on it: both are read to the centimetre
 TURN_M = 3              # m: half the stretch of path a car's heading is read over (its wheelbase; a path may bend at a joint)
+TAPER = 0.1             # m a metre: the most a wheel moves across where the road narrows or widens (a lane's taper)
 JOIN_M = 5.0            # m: a deck or tunnel end this near another's end goes on onto it (a deck runs ~3 m past its map end)
 JOIN_SAME_M = 10.0      # ... this near for the same road's next part (Casagranda's tunnel ends 5.5 m from its bridge; a
                         # parallel carriageway's twin structure is another feature, 10 m or more off)
@@ -838,7 +839,7 @@ def _surface_under(p, path, h, structures, ground):
 def _measure_wheels(report, st, structures, ground, nodes, corner, lines, widths, cut_of):
     """The two outer wheel tracks along st and what joins it before and after (structure_path), TRACK_IN_M inside its
     carriageway's edges, and no farther out than those of the narrowest road before or after it (widths: road_widths; the
-    ground's as drawn, narrowed by cut_of: roads.cut_fn, _measure_ground's): a car keeps its place across."""
+    ground's as drawn, narrowed by cut_of: roads.cut_fn, _measure_ground's): a car keeps its place across, and comes in to a narrower road by TAPER."""
     path, h = structure_path(st, structures, ground, nodes, lines)
     first = int(np.argmin(dnp.hypot(*(path - st.xy[0]).T)))
     on = np.clip(np.arange(len(path)) - first, 0, len(st.xy) - 1)
@@ -851,6 +852,7 @@ def _measure_wheels(report, st, structures, ground, nodes, corner, lines, widths
             if cut is not None:
                 half[part] = np.minimum(half[part], widths[f].width / 2 - np.c_[cut[0], cut[1]])
     k = np.arange(len(path))
+    half = (half[None] + TAPER * np.abs(k[:, None] - k[None])[..., None]).min(1)
     d = path[np.minimum(k + TURN_M, k[-1])] - path[np.maximum(k - TURN_M, 0)]
     normal = np.c_[-d[:, 1], d[:, 0]] / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
     where = {"part": st.fid, "class": st.spec.cls, "kmh": st.spec.kmh, "surface": st.surface}

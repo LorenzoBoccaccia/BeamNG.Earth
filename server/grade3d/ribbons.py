@@ -318,8 +318,24 @@ def deck_lean(strips, surf, fid, xy, half):
     return np.nan_to_num(out)
 
 
+class Ground(Surface):
+    """The Surface of the roads on the ground, ribbons, each place as high as the one surface of them and the decks at their level there."""
+
+    def __init__(self, ribbons, decks=(), rank=None):
+        super().__init__(ribbons)
+        self.whole = Surface([*ribbons, *decks], rank) if len(ribbons) and len(decks) else None
+
+    def at(self, xy, of=None):
+        got = super().at(xy, of)
+        on = np.flatnonzero(got.share > 0.0)
+        if self.whole is not None and len(on):
+            both = self.whole.at(np.asarray(xy, np.float64).reshape(-1, 2)[on], got.own[on])
+            got.z[on], got.grad[on] = both.z, both.grad
+        return got
+
+
 def ground(strips, plans):
-    """The Surface of what of the roads strips lies on the ground: where a plan of plans [(feature id, grading.Plan)] is of that road and
+    """The Ground of what of the roads strips lies on the ground: where a plan of plans [(feature id, grading.Plan)] is of that road and
     along it, as wide on each side as the plan is built. It goes on past the end of such a stretch, round it as far as its band is from
     its line (the first metres of the deck it goes on into), at a tunnel's cover by the joint alone: the plan of a tunnel's mouth, which goes in under the cover, is no road's ground. A
     tunnel's open section yields to a road at another level, and goes on past its ends by the joint alone."""
@@ -328,18 +344,40 @@ def ground(strips, plans):
         if str(fid).endswith(tuple(_grading.TUNNEL_TAG + m for m in _grading.MOUTHS)):
             continue
         by.setdefault(_outputs.road_of(_grading._tunnel_feature(str(fid))), []).append(p)
-    out, o = [], _outputs
+    out, decks, o = [], [], _outputs
     for st in strips:
         roads = {o.road_of(f) for f, _m, _a in st.parts}
         got = [g for road in sorted(roads) for p in by.get(road, ()) for g in _along(st, p, road)]
-        for a, b, trench, at, wide in _stretches(st, got):
+        mine = _stretches(st, got)
+        for a, b in _off_ground(st, mine):
+            cut = _between(st.at, a, b)
+            decks.append((([-v for v in st.rank], st.at[0].tolist(), a),
+                          Ribbon(cut[:, [o.X, o.Y]], cut[:, o.S] - a, (cut[:, o.Z], cut[:, o.GRADE]), cut[:, o.LEAN], cut[:, o.HALF])))
+        for a, b, trench, at, wide in mine:
             cut = _between(st.at, a, b)
             tube = [trench or _covered(st, v) for v in (a, b)]
             rib = Ribbon(cut[:, [o.X, o.Y]], cut[:, o.S] - a, (cut[:, o.Z], cut[:, o.GRADE]), cut[:, o.LEAN], (at - a, wide),
                          [_roads.PORTAL_JOIN_M if t else np.inf for t in tube], trench)
             out.append((([-v for v in st.rank], st.at[0].tolist(), a), rib))
     out.sort(key=lambda q: q[0])
-    return Surface([r for _k, r in out])
+    rank = np.empty(len(out) + len(decks), np.int64)
+    rank[sorted(range(len(rank)), key=lambda i: (out + decks)[i][0])] = np.arange(len(rank))
+    return Ground([r for _k, r in out], [r for _k, r in decks], rank)
+
+
+def _off_ground(st, mine):
+    """[(first station, last)] of the strip st's stretches neither on the ground (_stretches' mine) nor in a tunnel: its decks."""
+    o, s, out = _outputs, st.at[:, _outputs.S], []
+    for (_f, m, first), last in zip(st.parts, st.to()):
+        if m == "cut":
+            continue
+        a, end = s[first], s[last]
+        for g in sorted(mine, key=lambda g: g[0]):
+            if g[1] > a and g[0] < end:
+                out.append((a, min(g[0], end)))
+                a = max(a, g[1])
+        out.append((a, end))
+    return [(a, b) for a, b in out if b - a > JUMP_M]
 
 
 def _between(at, a, b):

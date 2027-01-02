@@ -683,6 +683,13 @@ class WheelTracksTest(unittest.TestCase):
         part, = report.parts.values()
         self.assertAlmostEqual(part.get("step_m", 0.0), 0.0)
 
+    def test_a_wheel_comes_in_to_a_narrower_road_by_a_taper(self):
+        # (paris_maillot_ax, 0de1ee05: 8 % across, its wheel 3 m further in from one metre to the next at its end)
+        st = self.piece("road1", 10.0)
+        st.lean = np.full(len(st.xy), 0.08)
+        leaning = lambda q: 10.0 + 0.08 * q[:, 1]       # noqa: E731
+        self.assertLess(self.step(st, ground=leaning, width=3.0), 0.02)
+
     def test_a_deck_goes_on_at_its_grade_past_its_last_metre(self):
         # (italy_967, b0d7d379: 10 % and 0.9 m past its last metre, read level there, 0.2 m)
         st = self.piece("road1", 10.0)
