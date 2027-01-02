@@ -506,9 +506,9 @@ def test_z_at_reads_a_road_whichever_copy_of_it_was_solved():
     assert np.allclose(region.z_at(part, "rx", "set", pts, tan), 9.0)      # (another road, its name begun the same)
 
 
-def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_with_its_place():
+def test_a_clearance_the_laws_cannot_make_gives_way_as_far_as_they_need_and_is_named_with_its_place():
     # (a level-2 deck, and a road under it at level 1 that turns and comes back over it at level 3 20 m on: two clearances,
-    # some 13 m to climb in the 40 m between them, which no grade limit allows. The clearances are the map's; the grade gives)
+    # some 13 m to climb in the 40 m between them, which no grade limit allows. The grade and drive laws stay; the clearances give, no more than that takes, and say so: #1101)
     c = 750.0
     ms = [Member(("mid", "deck", "0"), _line(c - 300, c, c + 300, c, 10.0), "deck", "secondary", None, 2.0, 4.0, None,
                  None, lane=4.0),
@@ -521,14 +521,16 @@ def test_clearances_the_laws_cannot_make_are_held_and_what_gave_way_is_named_wit
     def z(fid, x, along):
         q = np.array([[x, c]]) + np.outer([-1.0, 0.0, 1.0], along)
         return region.heights([part], fid, "deck", q)[1]
-    need = gsh.HEADROOM_M + gsh.deck_depth(120.0) - 0.1
-    assert z("mid", c - 10, (1.0, 0.0)) - z("lo", c - 10, (0.0, 1.0)) >= need
-    assert z("hi", c + 10, (0.0, 1.0)) - z("mid", c + 10, (1.0, 0.0)) >= need
-    worst = max(part.diagnostics["past"], key=lambda q: q["g"])
-    assert worst["law"] == "grade" and "lo" in worst["road"] and "hi" in worst["road"]
-    # (the grade it has, not a token of it; at the turn between the two crossings)
-    assert worst["g"] > 0.2 and np.hypot(*(np.array(worst["at"]) - c)) < 30.0
+    assert not [q for q in part.diagnostics["past"] if q["law"] in ("grade", "drive")]
+    # (each by its name, its place and how far: what is left of it is what it asked less that, and no less)
+    need, gave = gsh.HEADROOM_M + gsh.deck_depth(120.0) - 0.1, part.diagnostics["gave"]
+    assert gave and all(g.startswith("clearance") and "mid" in g and ("lo" in g or "hi" in g) for g in gave)
+    by = {at: max((float(g.rsplit(", ", 1)[1][:-2]) for g in gave if "at (%d" % at in g), default=0.0) for at in (734, 760)}
+    assert max(by.values()) > 1.0
+    assert z("mid", c - 10, (1.0, 0.0)) - z("lo", c - 10, (0.0, 1.0)) >= need - by[734] - 0.01
+    assert z("hi", c + 10, (0.0, 1.0)) - z("mid", c + 10, (1.0, 0.0)) >= need - by[760] - 0.01
     assert region.solved_at(_Planner(_city(-800, 800)), [[0.0, 0.0]])[0].diagnostics["past"] == []
+    assert region.solved_at(_Planner(_city(-800, 800)), [[0.0, 0.0]])[0].diagnostics["gave"] == []
 
 
 def test_a_part_read_back_from_the_shared_cache_has_the_ends_its_junctions_left(tmp_path):
