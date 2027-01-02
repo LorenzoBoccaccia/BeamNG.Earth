@@ -625,6 +625,72 @@ class JoinTest(unittest.TestCase):
         np.testing.assert_allclose(np.diff(z), 0.04, atol=1e-4)
 
 
+class WheelTracksTest(unittest.TestCase):
+    """#1100: a deck's and a tube's outer wheel tracks are measured on what lies under them, not on the centre line's height."""
+
+    @staticmethod
+    def piece(fid, z, y=0.0, surface="bridge", x=(0.0, 40.0), width=8.0):
+        from types import SimpleNamespace
+        x = np.arange(x[0], x[1] + 0.5, 1.0)
+        return SimpleNamespace(surface=surface, fid=fid, spec=SimpleNamespace(cls="motorway", kmh=None, width=width),
+                               xy=np.c_[x, np.full(len(x), y)], z=np.full(len(x), float(z)), half=np.full((len(x), 2), width / 2), tail=0.0)
+
+    @staticmethod
+    def valley(q):
+        """The ground: level with the deck where the road goes on past it, 60 m under it between."""
+        return np.where((q[:, 0] < 0.0) | (q[:, 0] > 40.0), 10.0, -50.0)
+
+    @classmethod
+    def step(cls, st, others=(), ground=None, width=8.0):
+        from types import SimpleNamespace
+        report = dv.Report()
+        line = np.array([[-30.0, 0.0], [70.0, 0.0]])
+        dv._measure_wheels(report, st, [st, *others], ground or cls.valley, {}, no_corner, {"road1": line},
+                           {"road1": SimpleNamespace(width=width)}, lambda fid, spec, pts: None)
+        part, = report.parts.values()
+        return part.get("step_m", 0.0)
+
+    def test_a_level_deck_has_no_step(self):
+        self.assertEqual(self.step(self.piece("road1", 10.0)), 0.0)
+
+    def test_the_edge_of_a_deck_beside_it_is_a_step(self):
+        # (it begins 20 m along, its edge 0.8 m inside the track's wheel: Porte Maillot's 0de1ee05, 0.25 m)
+        beside = self.piece("road2", 10.25, y=6.0, x=(20.0, 60.0))
+        self.assertAlmostEqual(self.step(self.piece("road1", 10.0), [beside]), 0.25)
+        beside.half[:] = 2.5                    # (narrowed there: it no longer reaches the wheel)
+        self.assertEqual(self.step(self.piece("road1", 10.0), [beside]), 0.0)
+
+    def test_a_deck_parted_from_it_or_on_another_level_is_none(self):
+        for z in (10.35, 15.0):                 # (roadmesh.TRIM_DZ: each slab ends between the two lines; an overpass)
+            self.assertEqual(self.step(self.piece("road1", 10.0), [self.piece("road2", z, y=7.0, x=(20.0, 40.0))]), 0.0)
+
+    def test_ground_over_a_deck_s_edge_is_a_step_and_over_a_tube_s_none(self):
+        bank = lambda q: np.where((abs(q[:, 0] - 20.0) < 8.0) & (q[:, 1] > 2.0), 10.4, self.valley(q))       # noqa: E731
+        self.assertAlmostEqual(self.step(self.piece("road1", 10.0), ground=bank), 0.4)
+        self.assertEqual(self.step(self.piece("road1", 10.0, surface="tunnel"), ground=bank), 0.0)
+
+    def test_the_outside_of_a_bend_between_two_decks_is_no_hole(self):
+        # (prague_924, 2a2d9a62: the wedge between two decks' ends, 6 m of air under it)
+        from types import SimpleNamespace
+        a, b = self.piece("road1", 10.0), self.piece("road2", 10.0)
+        turn = np.radians(30.0)
+        b.xy = np.array([40.0, 0.0]) + np.arange(41.0)[:, None] * [np.cos(turn), np.sin(turn)]
+        report = dv.Report()
+        nodes = {"road1": [(1, 0.0, 0.0), (7, 40.0, 0.0)], "road2": [(7, 40.0, 0.0)]}
+        width = SimpleNamespace(width=8.0)
+        dv._measure_wheels(report, a, [a, b], lambda q: np.full(len(q), -50.0), nodes, no_corner, {"road1": a.xy, "road2": b.xy},
+                           {"road1": width, "road2": width}, lambda fid, spec, pts: None)
+        part, = report.parts.values()
+        self.assertAlmostEqual(part.get("step_m", 0.0), 0.0)
+
+    def test_the_ground_it_leads_onto_is_read_under_each_wheel(self):
+        # (level with the deck on its line and 0.3 m lower on its right)
+        ground = lambda q: np.where(q[:, 1] < -2.0, 9.7, 10.0)       # noqa: E731
+        self.assertAlmostEqual(self.step(self.piece("road1", 10.0), ground=ground), 0.3)
+        # (a road 4 m wide goes on from it: no car there has a wheel so far out)
+        self.assertEqual(self.step(self.piece("road1", 10.0), ground=ground, width=4.0), 0.0)
+
+
 class DrawnLineTest(unittest.TestCase):
     """#960: a road's ground, its deck and the ground a deck goes on over are measured on the line the game draws them on."""
 

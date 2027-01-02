@@ -203,9 +203,10 @@ def highs(lp, options=None):
     """The Result of HiGHS on the LP's cost alone (neither its quad nor its first), run on one of the process's HiGHS threads and waited for. Without HiGHS's presolve,
     for every program: its presolve failed on programs that solve as they are (Popoli's block (-3, -2), its least-cost
     program optimal in 2 s with presolve off and "Solve error", Status 4, with it on; Storrow's and Bowker's "Not Set"
-    alike: found by agent de0f6896). One setting for every solve, no retry; options adds HiGHS options (the elastic
+    alike: found by agent de0f6896). And on its costs as they are, not perturbed: that left a free column (a control height)
+    a dual infeasibility of 2e-6, at which its simplex ended "Not Set" in 3 of 120 orders of one program (#1132). One setting for every solve, no retry; options adds HiGHS options (the elastic
     program's IPM)."""
-    options = dict(options or {}, presolve="off")
+    options = dict(options or {}, presolve="off", dual_simplex_cost_perturbation_multiplier=0.0)
     with _HIGHS_LOCK:
         while len(_HIGHS_RUNNING) < HIGHS_THREADS:
             t = threading.Thread(target=_highs_worker, daemon=True, name="highs_%d" % len(_HIGHS_RUNNING))

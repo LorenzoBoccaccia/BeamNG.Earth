@@ -1110,6 +1110,18 @@ def test_a_program_highs_presolve_broke_on_solves():
     assert res.status == "Optimal", res.status
 
 
+def test_a_program_highs_lost_by_perturbing_its_costs_solves():
+    # (#1132: the first solve of Tamar's junction of 92 roads. Its costs perturbed, HiGHS 1.12 left a free column a dual infeasibility
+    # of 2e-6 and ended "Not Set", in 3 of 120 orders of its rows and columns, this one among them)
+    import os
+    import scipy.sparse as sp
+    d = np.load(os.path.join(os.path.dirname(__file__), "fixtures", "highs_tamar_1132.npz"), allow_pickle=False)
+    A = sp.csr_matrix((d["data"], d["indices"], d["indptr"]), shape=tuple(d["shape"]))
+    res = solve.highs(solve.LP(d["cost"], A, d["lo"], d["hi"], d["col_lo"], d["col_hi"], []))
+    assert res.status == "Optimal", res.status
+    assert abs(res.fun - 258.340818) < 1e-4
+
+
 def test_an_order_of_solves_holds_the_first_s_least_whatever_the_second_costs():
     # (#728: invariant 1 is lexicographic. An entrance's offset x0 and the earthwork x1 share a row x0 + x1 >= 1. One
     # weighted cost moved the entrance wherever the earthwork cost more than its weight; the order takes x0's least first
