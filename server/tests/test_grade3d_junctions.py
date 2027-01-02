@@ -46,13 +46,13 @@ def _solve(ms, elev=_hills):
 def test_a_road_s_heights_and_grades_at_its_samples_are_its_whole_curve(monkeypatch):
     # (#1100: the ribbons' heights. Every breakpoint is at a sample, in a junction, in a connector and along a road alone)
     laid, solved = [], junctions.Junctions._solved
-    monkeypatch.setattr(junctions.Junctions, "_solved", lambda js, chains, cps, why, n, what, log: laid.append((what, solved(
-        js, chains, cps, why, n, what, log))) or laid[-1][1])
+    monkeypatch.setattr(junctions.Junctions, "_solved", lambda js, chains, cps, why, n, what, log, *hard: laid.append((what if log is not None else "line", solved(
+        js, chains, cps, why, n, what, log, *hard))) or laid[-1][1])
     net, sm, pr, js, z = _solve([_m("street", _line(-600, 0, 600, 0)), _m("alone", _line(-600, 900, 600, 900))] + _bridge(-300.0, "a") + _bridge(300.0, "b"))
     assert np.isfinite(js.slope).all()
     seen = set()
     for what, got in laid:
-        for ch, x, _z in got if what != "road alone" or len(js.of_path[got[0][0]["path"]][0]) == 0 else ():
+        for ch, x, _z in got if what != "line" else ():
             seen.add(what)
             s = np.asarray(ch["s"])
             u, v = ch.get("own", (0, len(s) - 1))
@@ -279,9 +279,61 @@ def test_a_short_stretch_of_ground_between_two_bridges_is_in_their_junction():
     assert track(90.0) and not track(1600.0)
 
 
+def test_joining_two_junctions_cuts_neither():
+    # (Casagranda: the last sample of a fork's core, tied to the next junction, was a core of its own, and what lay between was in none)
+    fork = _line(0, 0, 297, 41.7, 4.0)
+    net, sm, pr, js = _posed([_m("street", _line(-600, 0, 600, 0)), _m("fork", fork), _m("side", _line(200, 0, 200, -300))])
+    was, of = js.core.copy(), js.of.copy()
+    (ln,) = [ln for ln in js.all if ln.path == _path(net, "street")]
+    js.one = {(js._flat(ln.path, ln.i), js._flat(ln.path, ln.j))}
+    js._cores()
+    assert (js.core[was >= 0] >= 0).all()
+    assert all(len(np.unique(js.of[js.core[(was >= 0) & (of[was] == g)]])) == 1 for g in np.unique(of))
+    assert not [k for k in js.all if js.of[k.a] == js.of[k.b]]
+
+
+def test_joining_goes_on_to_the_junctions_the_joined_ones_cannot_be_apart_from(monkeypatch):
+    # (Suedtiroler: a junction was solved smaller than the next asking found it. Four bridges over one street, the first asked
+    # for: it cannot be apart from the second, nor the second from the third; the third and the fourth can)
+    places = (-900.0, -300.0, 300.0, 900.0)
+    ms = [_m("street", _line(-1500, 0, 1500, 0))] + [m for x, t in zip(places, "abcd") for m in _bridge(x, t)]
+    net, sm, pr, js = _posed(ms)
+    links = sorted((k for k, ln in enumerate(js.all) if ln.path == _path(net, "street")), key=lambda k: js.all[k].i)
+    of = {k: {int(js.of[js.all[k].a]), int(js.of[js.all[k].b])} for k in links}
+    assert len(links) == 3
+    asked = []
+
+    def apart(self, roots):
+        asked.append(set(roots))
+        return {k for k in links[:2] if of[k] & set(roots)}
+    monkeypatch.setattr(junctions.Junctions, "_apart", apart)
+    at = [int(np.hypot(*(sm.xy - (x, 0.0)).T).argmin()) for x in places]
+    js.extent(np.arange(len(sm)) == at[0])
+    needs = js.settle()
+    one = [int(js.of[js.core[v]]) for v in at]
+    assert one[0] == one[1] == one[2] != one[3]
+    assert needs[at[:3]].all() and len(set().union(*asked)) == 4       # (each tested, the fourth too, and once)
+    assert sum(map(len, asked)) == 4
+
+
+def test_a_junction_tested_for_an_earlier_asking_is_not_solved_again_for_the_next(monkeypatch):
+    # (Prague: 154 tests of 102 junctions, a third of its solve's time)
+    net, sm, pr, js = _posed(_stack(600.0) + _bridge(-300.0, "a"))
+    solved, missed = [], junctions.Junctions._missed
+    monkeypatch.setattr(junctions.Junctions, "_missed", lambda self, chains, *a: solved.append(len(chains)) or missed(self, chains, *a))
+    roots = sorted(set(js.of.tolist()))
+    first = js._apart(roots)
+    later = junctions.Junctions(net, sm, pr, tested=js.tested)
+    assert later._apart(roots) == first and len(solved) == 1
+    # (another height asked of one road there: that junction's test alone is another)
+    pr.chains[_path(net, "two")]["t"] = pr.chains[_path(net, "two")]["t"] + 1.0
+    later._apart(roots)
+    assert len(solved) == 2 and 0 < solved[1] < solved[0]
+
+
 def test_what_is_asked_later_meets_what_was_solved():
     # (one junction and its connectors alone, then the rest, its heights and cross slopes given: the same world)
-    ms = _stack(600.0) + _bridge(-300.0, "a")
+    ms = _stack(600.0) + _bridge(-300.0, "a") + _bridge(-900.0, "b") + [_m("w", _line(-1500, 0, -600, 0))]
     net, sm, pr, js, z = _solve(ms)
     want = np.abs(sm.xy[:, 0] - 600.0) < 80.0
     js1 = junctions.Junctions(net, sm, pr)
@@ -507,7 +559,7 @@ def test_a_road_that_meets_nothing_is_cut_where_the_map_cuts_it():
     assert len(xs) == 4 and not [x for x in xs if abs(x - 2800.0) < 50.0], xs         # (2,800: 200 m from the bridge)
     want = np.hypot(sm.xy[:, 0] - 1200.0, sm.xy[:, 1]) < 30.0
     ext = whole.extent(want)
-    assert ext[want].all() and sm.xy[ext][:, 0].max() < 3700.0
+    assert ext[want].all() and sm.xy[ext][:, 0].max() < 4100.0     # (as far as the next cut)
     whole.extent(np.ones(len(sm), bool))
     z = whole.place()
     assert not whole.failed and np.isfinite(z).all()

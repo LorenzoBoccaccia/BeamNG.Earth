@@ -729,19 +729,23 @@ class SliceRuleKeyTest(unittest.TestCase):
         self.assertNotEqual(hashlib.sha256(decisions.canonical(old)).hexdigest()[:32], decisions.vkey(VERSIONS)[0],
                             "a rule-2 archive never mixes with a rule-1 one")
 
-    VKEY_RULE2 = "66ecbe4c61ed17b4914052e70576be75"      # (the frozen 1.11.4 doc + slice_rule 2 and the fork formats 45/168; tq557)
+    # (the key of the frozen 1.11.4 doc with slice_rule 2 and RULE2_FORMATS: literals all, so the key's rule is pinned
+    # by itself and a new format of the fork leaves it alone, #1021)
+    RULE2_FORMATS = {"facts": 47, "plans": "229.47.sh2l0"}
+    VKEY_RULE2 = "ea07870cbbd4f47a7f5199412bee1f6f"
 
     def test_vkey_doc_live_default_env(self):
         """PLAN-v6 8 / 9: in a fresh interpreter with a default player's environment (build_decisions.player_env,
         nothing else set), the live vkey doc of 1.11.4's versions is the frozen 1.11.4 doc with only slice_rule 2
-        and the fork's formats added, and its vkey is the pinned literal; the frozen doc without slice_rule still
-        hashes to 981b95."""
+        and the fork's formats as they are now, and its vkey is that doc's by the rule the pinned literals hold; the
+        frozen doc without slice_rule still hashes to 981b95."""
         import subprocess
         from test_decslice import DOC_1114, VKEY_1114
         self.assertEqual(hashlib.sha256(decisions.canonical(DOC_1114)).hexdigest()[:32], VKEY_1114)
         self.assertEqual(VKEY_1114, "981b95b5dc851af80bcc21b5b4fdb8d1")
+        frozen = dict(DOC_1114, slice_rule=2, **self.RULE2_FORMATS)
+        self.assertEqual(hashlib.sha256(decisions.canonical(frozen)).hexdigest()[:32], self.VKEY_RULE2)
         rule2 = dict(DOC_1114, slice_rule=2, facts=roads.FACTS_FORMAT, plans=plancache.plans_format())
-        self.assertEqual(hashlib.sha256(decisions.canonical(rule2)).hexdigest()[:32], self.VKEY_RULE2)
         here = Path(__file__).resolve()
         code = ("import json, sys\nsys.path[:0] = [%r, %r]\nimport build_decisions as bd\nbd.player_env()\n"
                 "import decisions\nv = json.loads(sys.argv[1])\n"
@@ -753,7 +757,7 @@ class SliceRuleKeyTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         doc, vk = json.loads(p.stdout.strip().splitlines()[-1])
         self.assertEqual(doc, rule2, "the live doc moved from 1.11.4's by more than slice_rule (a moved golden: stop)")
-        self.assertEqual(vk, self.VKEY_RULE2)
+        self.assertEqual(vk, hashlib.sha256(decisions.canonical(rule2)).hexdigest()[:32])
 
     def test_vkey_doc_requires_native_first(self):
         import types

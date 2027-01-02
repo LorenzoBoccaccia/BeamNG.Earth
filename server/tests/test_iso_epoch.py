@@ -42,10 +42,10 @@ PRE_ISO_SHARE_CODE = "5ae290d9af110f1e"
 ISO1_SHARE_CODE = "f9e757b72d29c2af"
 # The products' bytes for PayloadTest's fixed input (sha256): unchanged by the salt; the plans are the fork's 3D solve's
 # (e65e78b81's were z e59a2c12..., plans 32cb316c... / d83f0049...).
-PAYLOAD = {"z": "5ded080bafc0b428ff85524aeb14894ebd125ff5a2f8a180ce1311d2c058290e",
+PAYLOAD = {"z": "266d2018293dbc4daa8b298f438d9e3c0574f73d2b8d2555e2040872ca612138",
            "stores": [["cellfacts", "facts.json", "8cccc3b57cbbaa53f5ab25c2000adbcd782da82edbee0e6cc0d31748187faa62"],
-                      ["plans", "plans.npz", "aad6f4b467adf4f4d48b6fff9c052aa3945e6c914c7575aacb94b18b92107b44"],
-                      ["plans", "plans.npz", "c0a639e804b5832a27932f0b206fcc8f68195150810ad581ea9b781b0c029699"]],
+                      ["plans", "plans.npz", "7ab7dd0838629e59261e176f6d664742fa006f078016bc2aa256bfd17160168d"],
+                      ["plans", "plans.npz", "a541083b3d7a8ec8d9506bf51d431406e67e9e1c4fe9d4650593ee7026e2b163"]],
            "specs": "1972a8dd37efb62647718b00803d3303659957bb869113d78ee480484cb3902a"}
 
 
