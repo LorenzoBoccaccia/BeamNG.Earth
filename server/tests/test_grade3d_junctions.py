@@ -852,3 +852,33 @@ def test_a_ring_that_closes_where_another_road_joins_it_is_on_one_surface_with_i
 def test_a_road_whose_ends_are_apart_is_not_held_to_itself():
     net, sm, pr, _js = _posed(_loop(np.linspace(0.0, 345.0, 24)), _hill)
     assert not [c for c in pr.couplings if c[0] == c[2]]
+
+
+def test_the_level_a_road_leaves_an_intersection_by_is_that_intersections():
+    # (#999: it was the most a clearance asks anywhere on the whole path, so with more of the map read the same junction was another)
+    here = [_m("w", _line(-600, 0, -40, 0)), _m("over", _line(-40, 0, 300, 0), "deck", level=1.0), _m("low", _line(0, -300, 0, 300)),
+            _m("e", _line(300, 0, 900, 0))]
+    more = [_m("far", _line(900, 0, 1500, 0), "deck", level=3.0), _m("under", _line(1200, -300, 1200, 300), "deck", level=2.0)]
+    got = []
+    for ms in (here, here + more):
+        linenet.reset()
+        net, sm, _pr, js = _posed(ms)
+        p = _path(net, "over")
+        x = sm.xy[sm.of(p)][:, 0]
+        got.append(([(round(float(x[a]), 3), round(float(x[b]), 3)) for q, a, b in js.cores if q == p and x[b] < 100.0],
+                    [js.level[js.off[p] + int(np.abs(x - v).argmin())] for v in (0.0, 300.0)]))
+    assert got[0] == got[1] and got[0][1][0] > 0.0 and got[0][1][1] == 0.0, got
+
+
+def test_two_paths_over_a_tunnel_are_two_intersections_whatever_clearance_is_asked_farther_on():
+    # (Zurich's Brunau: the one path was solved before the bridge was read, and with it the two were one junction, half of it solved)
+    here = [_m("tube", _line(-2000, 0, 60, 0), "tunnel", level=-1.0), _m("out", _line(60, 0, 160, 0)), _m("hop", _line(160, 0, 500, 0), "deck", level=1.0),
+            _m("one", _line(-700, -200, -700, 200)), _m("two", _line(-560, -200, -560, 200))]
+    more = [_m("rail", _line(330, -300, 330, 300), "rail")]
+    got = []
+    for ms in (here, here + more):
+        linenet.reset()
+        net, _sm, pr, js = _posed(ms)
+        of = {name: {int(js.of[q]) for q, (p, _a, _b) in enumerate(js.cores) if p == _path(net, name)} for name in ("one", "two")}
+        got.append((len(of["one"] & of["two"]), max(float(c[5]) for c in pr.couplings if c[4] == "ge")))
+    assert got[0][0] == got[1][0] == 0 and got[1][1] > got[0][1], got
