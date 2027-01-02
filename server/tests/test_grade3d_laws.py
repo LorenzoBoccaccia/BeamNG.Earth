@@ -127,6 +127,45 @@ def test_under_a_deck_the_road_keeps_its_ground_and_the_deck_s_approaches_yield(
     assert np.all(w[np.abs(x) > 290.0] > 0.0)             # (far off, on its terrain)
 
 
+def _climbing(cls, rise, deck=True):
+    """(samples, laws, the line's path) of a track of class cls along x, over a street on a 24 m deck at x = 0 (without deck,
+    on the ground all along), its ground rising at rise (per metre) from the street on."""
+    elev = lambda xy: 10.0 + rise * np.maximum(xy[:, 0], 0.0)
+    ms = [_m("w", _line(-500, 0, -12, 0, 123), "rail"), _m("deck", _line(-12, 0, 12, 0, 7), "rail_deck", level=1.0),
+          _m("e", _line(12, 0, 500, 0, 123), "rail")] if deck else [_m("w", _line(-500, 0, 500, 0, 251), "rail")]
+    net = network.build([m._replace(cls=cls) for m in ms] + [_m("st", _line(0, -300, 0, 300, 61))])
+    laws.racks(net, elev)
+    sm = samples.sample(net, layers.order(net))
+    return net, sm, laws.lay(net, sm, elev(sm.xy)), _p(net, "w")
+
+
+def test_a_narrow_gauge_track_up_a_mountain_is_a_rack_line():
+    # (#1113, Goeschenen's railway to Andermatt: held to a mainline's 2.5 % over a street at the foot of its climb, it left
+    # its ground for 372 m up the gorge, 20 m under it)
+    net, sm, lw, p = _climbing("narrow_gauge", 0.14)
+    sl = sm.of(p)
+    assert np.allclose(lw.grade[sl], laws.RACK_GRADE) and np.allclose(lw.kmh[sl], laws.RACK_KMH)        # (on its deck too)
+    x = sm.xy[sl, 0]
+    assert np.all(lw.w[sl][np.abs(x) > 210.0] > 0.0) and np.any(lw.w[sl][np.abs(x) < 30.0] == 0.0)     # (held but at the street)
+    assert net.members[[str(m.key) for m in net.members].index("st")].cls == "secondary"
+
+
+def test_every_other_track_keeps_its_law():
+    # (Japan's main lines are narrow gauge too; an adhesion railway's 6 %; a standard gauge line whose heightmap is a hillside)
+    for cls, rise in (("narrow_gauge", 0.0), ("narrow_gauge", 0.06), ("rail", 0.14)):
+        net, sm, lw, p = _climbing(cls, rise)
+        assert np.allclose(lw.grade[sm.of(p)], laws.RAIL_GRADE) and np.allclose(lw.kmh[sm.of(p)], laws.RAIL_KMH), (cls, rise)
+
+
+def test_a_step_in_the_heightmap_is_no_rack():
+    net = network.build([_m("t", _line(-500, 0, 500, 0, 251), "rail")._replace(cls="narrow_gauge")])
+    for elev, rack in ((lambda xy: np.where(xy[:, 0] > 3.0, 30.0, 10.0), False),
+                       (lambda xy: 10.0 + 12.0 * np.exp(-(xy[:, 0] / 30.0) ** 2), False),
+                       (lambda xy: 10.0 + 0.08 * np.clip(xy[:, 0], 0.0, 130.0), True)):
+        laws.racks(net, elev)
+        assert {m.cls for m in net.members} == {"rack" if rack else "narrow_gauge"}
+
+
 def _posed(ms, elev):
     from grade3d import problem
     net, sm, lw = _lay(ms, elev)

@@ -44,7 +44,12 @@ the sea), a polder's road.
   once for its whole path: Shanghai South's flyover track and the track it leaves, read at their paths' middles (one in
   the city, one in an empty yard 1.8 km off), were held to 3.5 % and 2.5 % under the same streets, and their 14.2 m
   over and under the Humin elevated 214 m from their switch had no answer (#267). layers.Reach reads the same grades:
-  what the laws let two places part by decides whether the map's joins hold them together."""
+  what the laws let two places part by decides whether the map's joins hold them together.
+
+- A rack railway: a narrow-gauge track whose ground climbs steeper than wheels on rails alone do (RACK_MIN_GRADE, over
+  RACK_RUN_M) climbs on a rack, and is held to RACK_GRADE and RACK_KMH all along, on its bridges and in its tunnels too,
+  in a city or not (racks; the coordinator, 2027-01-02, #1113). The map has no tag of it. Goeschenen's railway to
+  Andermatt climbs up to 18 % in its gorge: held to a mainline's 2.5 %, it left its ground by 20 m."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -63,6 +68,11 @@ RAIL_CITY_KMH = 50.0        # ... and in one
 RAIL_CITY_R_MIN_M = 300.0   # m: the tightest vertical curve of a track in a city (outside: gradeshapes.R_MIN_RAIL_M)
 RAIL_GRADE = 0.025          # a track's grade outside a city (the survey's 99th percentile over 100 m)
 RAIL_CITY_GRADE = 0.035     # ... and in one
+RACK_MIN_GRADE = 0.07       # a narrow-gauge track's ground as steep as this is a rack line's (the Bernina railway,
+#                             without a rack, climbs at most 7.0 %)
+RACK_RUN_M = 100.0          # m of open track it climbs so over, each half of it the same way (a step in the heightmap is no climb)
+RACK_GRADE = 0.18           # the steepest a rack line climbs (the Schoellenen railway's 18 %)
+RACK_KMH = 40.0             # ... and its speed
 URBAN_R_M = 250.0           # a track's place is in a city with URBAN_ROADS_M of road within this of it
 URBAN_ROADS_M = 3000.0      # (streets 100 m apart: ~5000 m within 250 m; open country a few hundred)
 CITY_STEP_M = 50.0          # m between a track's places where its city is read (a sample's: its nearest place's)
@@ -183,6 +193,31 @@ def cities(network):
     return out
 
 
+def racks(network, elev):
+    """Gives every track of a path with a rack on it the class "rack", in network.members: a path of narrow-gauge track whose
+    open track's ground (elev(xy)) climbs over RACK_MIN_GRADE, the same way, over both halves of RACK_RUN_M of it. Before the
+    network's layers and samples, which read the laws."""
+    from . import samples as _samples
+    half, step = RACK_RUN_M / 2.0, RACK_RUN_M / 10.0
+    for path in network.paths:
+        ms = [network.members[i] for i in path.members()]
+        if not any(m.cls == "narrow_gauge" for m in ms):
+            continue
+        s = np.arange(0.0, float(path.length) + 1e-6, step)
+        xy, mem = _samples._along(network.net, path, s)[:2]
+        open_ = np.array([network.members[int(i)].kind == "rail" and network.members[int(i)].cls == "narrow_gauge" for i in mem], bool)
+        z = np.where(open_, np.asarray(elev(xy), np.float64).ravel(), np.nan)
+        n = int(round(half / step))
+        if len(s) <= 2 * n:
+            continue
+        up = (z[n:] - z[:-n]) / half                # (each half's climb, nan where an end of it is on no open track)
+        a, b = up[:-n], up[n:]
+        whole = np.array([open_[k:k + 2 * n + 1].all() for k in range(len(a))], bool)
+        if (whole & (np.minimum(np.abs(a), np.abs(b)) > RACK_MIN_GRADE) & (a * b > 0)).any():
+            for i in path.members():
+                network.members[i] = network.members[i]._replace(cls="rack")
+
+
 def _place(network, p, s, k):
     """The index of the nearest of path p's k + 1 places (cities') to each arc length s."""
     L, s = float(network.paths[p].length), np.asarray(s, np.float64)
@@ -206,8 +241,10 @@ def city_in(network, p, lo, hi):
 
 
 def member_law(m, urban=False):
-    """(grade, vertical curve radius m, km/h) of member m (a track's by urban)."""
+    """(grade, vertical curve radius m, km/h) of member m (a track's by urban, a rack line's its own: racks)."""
     if _network.family(m.kind) == "rail":
+        if m.cls == "rack":
+            return RACK_GRADE, (RACK_KMH / 3.6) ** 2 / _gsh.A_VERT_RAIL, RACK_KMH
         kmh = float(m.kmh) if m.kmh else (RAIL_CITY_KMH if urban else RAIL_KMH)
         v = kmh / 3.6
         r_min = RAIL_CITY_R_MIN_M if urban else _gsh.R_MIN_RAIL_M

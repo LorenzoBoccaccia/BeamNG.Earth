@@ -66,6 +66,7 @@ class _Parts:
 
     def __init__(self):
         self.lock, self.parts, self.asked = threading.RLock(), [], {}
+        self.tested = {}                    # (junctions.Junctions.tested)
         self.area = None                    # (_posed's last: the next asking is mostly round the same roads)
 
     def add(self, part):
@@ -267,8 +268,9 @@ def _posed(planner, read):
     """(read, network, samples, problem): the roads over the tiles read, posed."""
     area = np.array(sorted(read), np.int64)
     net = network.build(_members(planner, read), _linenet.Network(), lambda q: np.isin(_tiles(planner, q), area))
-    sm = samples.sample(net, layers.order(net))
     elev = ground.planner_elev(planner)
+    laws.racks(net, elev)
+    sm = samples.sample(net, layers.order(net))
     off = np.array([m.kind == "tunnel" for m in net.members], bool)[sm.member]
     g = ground.smooth(sm, ground.under_decks(net, sm, ground.read(elev, sm)), off)
     lw = laws.lay(net, sm, g, shore(planner, net, sm, g), ground.over_tunnels(net, sm, elev, g))
@@ -296,8 +298,11 @@ def _solve(planner, key, pts, got):
         _read, net, sm, pr = posed
         want = np.isfinite(tree.query(sm.xy, distance_upper_bound=NEAR_M)[0])
         known = (*_given(net, sm, got.parts), _cuts(planner, sm))
-        js = junctions.Junctions(net, sm, pr, *known)
-        more = _tiles_round(planner, *_needs(net, sm, js.extent(want))) - read
+        js = junctions.Junctions(net, sm, pr, *known, tested=got.tested)
+        beyond = lambda out: _tiles_round(planner, *_needs(net, sm, out)) - read
+        more = beyond(js.extent(want))
+        if not more:                    # (the junctions next to those asked for are read: which of them are one)
+            more = beyond(js.settle(lambda out: not beyond(out)))
         if not more:
             got.area = posed
             break

@@ -103,7 +103,7 @@ RAILS = ("rail", "rail_deck")
 Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park ramp layered under ring",
                     defaults=(None, False, None, None, None, False, None, False, (), False))
 # key: hashable, unique, the same from every cell; line (k, 2) frame ENU; kind: "ground", "deck", "tunnel", "rail",
-# "rail_deck"; cls: road class ("rail" for track); kmh: speed limit or None; level: the map's level (OSM's layer) of a
+# "rail_deck"; cls: road class (a track's "rail", "narrow_gauge", or "rack": grade3d.laws.racks); kmh: speed limit or None; level: the map's level (OSM's layer) of a
 # deck or a rail deck, 0 on the ground (_over: the order of two crossing members of one kind); half: half
 # width (m); limit: the road's signed height limit (m), a callable q (x, y) -> m or None (its signs, read where it
 # crosses: grading's roads.road_sign_at, the dips' own) or None; nodes: its road's map nodes (a frozenset of connector
