@@ -58,6 +58,7 @@ from . import curves as _curves, problem as _problem, solve as _solve
 KNOT_M = _curves.MIN_KNOT_M             # m: the shortest piece of a curve
 ROOM_M = 4.0 * KNOT_M                   # m: the shortest connector but a street's on its ground: four pieces of a curve, so it has
                                         # control heights of its own between the heights and grades of its two ends
+LAWS = "drive", "grade"                 # the laws no road is ever past where anything else can give way (solve.relaxed, the user, #1101)
 MEET_M = 1.0e-3                         # m: a road this near its meeting place is there
 FAR_M = 500.0                           # m: a road on the ground is cut where nothing meets it this far either way (the user's 500 m)
 DIVISION = "cuts", "along", "level", "runs", "cores", "of_path", "all", "core", "link", "home", "of", "had", "beside", "one"   # (Junctions._cores')
@@ -153,6 +154,7 @@ class Junctions:
         self.log = []                       # ([dict] one per junction solved)
         self.links = []                     # ([dict] one per connector laid)
         self.past, self.parted = [], []     # (solve.past, solve.parted of what was solved)
+        self.gave = []                      # ([str] what gave way to the laws a road is driven by, and how far: solve.relaxed)
         self.failed = []                    # ((samples (k,), why) of each junction, connector and lone road with no answer)
         self.slope = np.full(n, np.nan)     # (the grade along its path of what was solved, at each sample: with the heights the whole curve)
         self.want = np.zeros(n, bool)
@@ -818,7 +820,7 @@ class Junctions:
         for ch, x, z in self._solved(chains, [], [], len(chains), "road alone", []):
             self.z[self.sm.of(ch["path"])], self.slope[self.sm.of(ch["path"])] = z, _slope(ch, x)
 
-    def _solved(self, chains, cps, why, count, what, log, hard=()):
+    def _solved(self, chains, cps, why, count, what, log, hard=LAWS):
         """[(chain, its unknowns, its heights)] of those with an answer, of count pieces (each chain's "piece") posed as one
         program and solved each by itself. What each is goes to log, self.past, .parted, .joined and .failed, the cross slopes to
         self.lean; nothing where log is None."""
@@ -828,11 +830,11 @@ class Junctions:
 
         def run(g):
             t0 = time.perf_counter()
-            r = self._run(g)
-            return r, dict(samples=sum(len(chains[c]["s"]) for c in g.chains), roads=len(g.chains), controls=g.n, rows=int(g.A.shape[0]),
+            r, gave = self._run(g)
+            return r, gave, dict(samples=sum(len(chains[c]["s"]) for c in g.chains), roads=len(g.chains), controls=g.n, rows=int(g.A.shape[0]),
                            status=r.status, seconds=round(time.perf_counter() - t0, 3))
         whole, done, out = np.zeros(lp.A.shape[1]), np.zeros(count, bool), []
-        for n, (g, (r, d)) in enumerate(zip(progs, _map(run, progs))):
+        for n, (g, (r, gave, d)) in enumerate(zip(progs, _map(run, progs))):
             d["at"] = [round(float(v), 1) for v in np.concatenate([chains[c]["xy"] for c in g.chains]).mean(0)]
             done[n] = r.status == "Optimal"
             if log is not None:
@@ -846,6 +848,8 @@ class Junctions:
                     what, len(g.chains), *d["at"], r.status, "; ".join(_solve._named(chains, cps, why, problem.names, held)))))
                 continue
             whole[g.cols] = r.x
+            if log is not None:
+                self.gave += ["%s, %.3f m" % (_solve._named(chains, cps, why, problem.names, [k])[0], v) for k, v in gave]
             for c in g.chains:
                 ch, o = chains[c], int(self.off[chains[c]["path"]]) + chains[c]["first"]
                 x = whole[lp.lay["coff"][c]:lp.lay["coff"][c] + _solve.width(ch)]
@@ -865,7 +869,7 @@ class Junctions:
         self.parted += _solve.parted(problem, lp, whole)
         return out
 
-    def _programs(self, chains, cps, why, count, hard=()):
+    def _programs(self, chains, cps, why, count, hard=LAWS):
         """(chains, couplings, their why, Problem, LP, [_Program]) of count pieces, the laws hard ("grade", "drive", "curve") never past their limits. They are posed in the order of their own places, and what ties them in theirs: a
         path's number is its members' least key, another where more of the map is read, and a program in another order is
         solved to other last bits."""
@@ -882,12 +886,12 @@ class Junctions:
         _problem.shape(chains)
         problem = _problem.Problem(chains, cps, why, [ch["name"] for ch in chains])
         lp, progs = self._split(problem, count)
-        if hard:
-            on = self._laws(lp, hard)
-            held = np.zeros(lp.A.shape[1], bool)
-            held[lp.lay["base"]:lp.lay["base"] + len(on)] = on
-            for g in progs:
-                g.col_hi = np.where(held[g.cols], 0.0, g.col_hi)
+        on = self._laws(lp, hard)
+        held = np.zeros(lp.A.shape[1], bool)
+        held[lp.lay["base"]:lp.lay["base"] + len(on)] = on
+        for g in progs:
+            g.laws, g.most = held[g.cols], g.col_hi
+            g.col_hi = np.where(g.laws, 0.0, g.col_hi)
         return chains, cps, why, problem, lp, progs
 
     @staticmethod
@@ -933,9 +937,13 @@ class Junctions:
         held = [(h, e) for h, e in g.held if h.any()]
         if held:        # (what it holds first itself: not what another solved with it does)
             lp.first, lp.held = g.first, held
-        r = _solve.answer(lp)
+        r, gave = _solve.answer(lp), []
+        if r.status == "Infeasible" and g.laws.any():
+            got = _solve.relaxed(lp, g.laws, g.most)
+            if got:
+                r, gave = _solve.answer(got[0]), got[1]
         r.groups = g.groups
-        return r
+        return r, gave
 
 
 def _map(f, items):
