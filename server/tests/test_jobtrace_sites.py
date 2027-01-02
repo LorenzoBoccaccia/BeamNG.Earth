@@ -77,7 +77,7 @@ def planner(short=(), stage_short=(), shared=None):
     g._cell_deck_patches = lambda k: []
     g._stack_entry = lambda k, dg: None
     g._make_cell = lambda k: ([], [], [], [], None)
-    g.unders, g._deck_unders = {}, lambda k: []      # (the fork's _plan_cell keeps its cell's deck unders too)
+    g.unders, g._deck_unders, g.strips, g._solved_strips = {}, lambda k: [], {}, lambda k: []      # (the fork's _plan_cell keeps its cell's deck unders too)
     return g
 
 

@@ -219,6 +219,40 @@ class ShortPlansTest(unittest.TestCase):
                 self.assertIs(g._plan_set([key], True)[0][0], again[0])
             self.assertTrue(b.complete)
 
+    def test_the_road_surface_over_a_short_cell_is_made_once_and_read_short_each_time(self):
+        # (#1100, Popoli: its cells' plans were short, so their surface was made anew for every point asked: 55 minutes a junction)
+        import numpy as np
+        from unittest import mock
+        import grading
+        from grade3d import outputs, ribbons
+        key = (14, 3, 4)
+
+        class P:
+            xy = np.zeros((2, 2))
+        for roads_only in (False, True):
+            g = grading._Planner.__new__(grading._Planner)
+            g.lock, g.key_locks = threading.Lock(), {}
+            g.cells, g.stages, g.strips, g.failed = {key: [("w1", P())]}, {}, {key: ["piece"]}, {}
+            g.short, g.stage_short = {key: (True, False, False)}, {}
+            g._foreign = lambda k: None
+            made = []
+
+            def ground(strips, plans):
+                made.append(plans)
+                return mock.Mock(ribbons=["one"])
+            with mock.patch.object(ribbons, "ground", ground), mock.patch.object(outputs, "joined", lambda strips: strips):
+                for _ in range(3):
+                    with revisit.scope() as b:
+                        first = g._road_surface([key], roads_only)
+                    self.assertFalse(b.complete, "what reads a short cell is short")
+                self.assertEqual(len(made), 1)
+                g.cells[key] = [("w1", P())]            # (planned again)
+                self.assertIsNot(g._road_surface([key], roads_only), first)
+                self.assertEqual(len(made), 2)
+                g.strips[key] = ["another"]
+                g._road_surface([key], roads_only)
+                self.assertEqual(len(made), 3)
+
     def test_a_set_made_over_a_cell_read_as_nothing_is_not_kept(self):
         # (tq390, Codex r1: the cell's fetch failed a moment ago (RETRY_S: read as nothing), and another thread made its
         # stage before the set was put in: the set without its roads was kept)
@@ -276,7 +310,7 @@ class ShortPlansTest(unittest.TestCase):
         g.lock = Spy()
         g.cells, g.stages, g.keeps, g.covers, g.opens, g.dgcells = {}, {}, {}, {}, {}, {}
         g.failed, g.short, g.stage_short, g._road_stages = {}, {}, {key: (True, False, False)}, {key: "stage"}
-        g.unders, g._deck_unders = {}, lambda k: []     # (the fork's _plan_cell keeps its cell's deck unders too)
+        g.unders, g._deck_unders, g.strips, g._solved_strips = {}, lambda k: [], {}, lambda k: []     # (the fork's _plan_cell keeps its cell's deck unders too)
         g.key_locks, g.store, g.shared = {}, None, None
         g._dg_local = threading.local()
         g._cell_deck_patches = lambda k: []

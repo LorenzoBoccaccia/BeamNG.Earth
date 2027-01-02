@@ -52,7 +52,8 @@ TURN = np.pi / 2        # the most a stretch of a leg turns: its two ends are ne
 ASIDE = 1.5             # a line whose points are this many times as far apart as their stations steps aside there
 LEVEL_M = 1.0           # m between two ribbons over one point from which they are two surfaces
 SPREAD_M = 0.5          # m: a line's spline is this near its chords at most (the search for a point's stretches)
-NEAR_M = 0.5            # m: a plan's point this near a road's line is on it, and two of its plans this near go on into each other
+NEAR_M = 0.5            # m: two of a road's plans this near along it go on into each other
+JUMP_M = 0.5            # m along a road over which its edge goes from one wall's line to the next one's
 CELL_M = 16.0           # m: the side of the grid that pairs points and chords
 X, Y, Z, LEAN, HALF, BAND = 0, 1, 2, 3, 4, 6       # a table's channels: HALF and BAND the left's, then the right's
 CHANNELS = 8
@@ -223,11 +224,13 @@ class Surface:
                 turn = np.r_[0.0, np.cumsum(np.abs(_turns(line(s, 1))))]
                 part = np.minimum((turn[:-1] / TURN).astype(np.int64), int(turn[-1] / TURN)) if len(s) > 2 else np.zeros(1, np.int64)
                 far = float(np.max(c[3, :, BAND:])) + SPREAD_M
+                # (m it reaches past its road's ends: a leg cut at a corner runs on past it, and no further past the road's end than the road)
+                past = lambda from_, to: (rib.reach[0] + from_ - rib.s[0], rib.reach[1] + rib.s[-1] - to)
                 for q in np.unique(part):
                     k = np.flatnonzero(part == q)
                     pieces.append((r, s[k[0]] + move, s[k[-1] + 1] + move, open_[0] if k[0] == 0 else True,
                                    open_[1] if k[-1] == len(s) - 2 else True, g[0] + move, g[-1] + move,
-                                   rib.reach[0] if a + k[0] == 0 else np.inf, rib.reach[1] if a + k[-1] == len(rib.s) - 2 else np.inf, rib.yields))
+                                   *past(s[k[0]], s[k[-1] + 1]), rib.yields))
                     seg.append(np.c_[xy[k], xy[k + 1], s[k] + move, s[k + 1] + move, np.full(len(k), len(pieces) - 1), np.full(len(k), far)])
             self.leg0.append(np.array(mine))
         coef = np.concatenate(coef, axis=1)
@@ -237,14 +240,14 @@ class Surface:
         # (a ribbon's own stretches: the longest first, so that a sliver between two corners bends nothing)
         self.order = np.empty(len(pieces), np.int64)
         self.order[np.lexsort((self.piece[:, 1] - self.piece[:, 2], rank[self.rib]))] = np.arange(len(pieces))
-        fast.require(713, "RoadSurface")
+        fast.require(715, "RoadSurface")
         c, p, i32 = np.ascontiguousarray, self.piece, np.int32
         self.kernel = fast._ef.RoadSurface(
             self.brk, c(coef.transpose(1, 2, 0)), c(self.seg[:, [0, 1, 2, 3, 4, 5, 7]]), self.seg[:, 6].astype(i32), c(p[:, [1, 2, 5, 6, 7, 8]]),
             (p[:, [3, 4, 9]] > 0) @ np.array([1, 2, 4], np.uint8), self.rib.astype(i32), self.order.astype(i32), CELL_M, LEVEL_M)
 
     def at(self, xy, of=None):
-        """The surface at the points xy (n, 2) (At): of the road whose band each is deepest in, or as ribbon of (one, or one a
+        """The surface at the points xy (n, 2) (At): of the road whose carriageway each is deepest in or nearest to, or as ribbon of (one, or one a
         point) has it: nan where that ribbon's own band does not reach."""
         x, y = np.asarray(xy, np.float64).reshape(-1, 2).T
         if self.kernel is None:
@@ -264,6 +267,13 @@ class Surface:
         d = (3.0 * c3 * t + 2.0 * c2) * t + c1
         d = d / np.maximum(dnp.hypot(d[:, X], d[:, Y]), 1e-9)[:, None]
         return ((c3 * t + c2) * t + c1) * t + c0 + np.reshape(np.broadcast_to(u, s.shape), (-1, 1)) * np.c_[-d[:, 1], d[:, 0]]
+
+    def end(self, i, xy):
+        """(n, 2) of the two ends of ribbon i (n,), the nearer to each point xy (n, 2)."""
+        i, xy = np.asarray(i), np.asarray(xy, np.float64)
+        ends = np.array([(r.xy[0], r.xy[-1]) for r in self.ribbons])[i]
+        far = dnp.hypot(ends[..., 0] - xy[:, None, 0], ends[..., 1] - xy[:, None, 1])
+        return ends[np.arange(len(xy)), far.argmin(1)]
 
     def edge(self, i, side, step=1.0):
         """((k, 3), s) the edge of ribbon i's carriageway (side 1 its left, -1 its right) on the surface, every step m, and the
@@ -287,18 +297,21 @@ def surface(strips):
 
 def ground(strips, plans):
     """The Surface of what of the roads strips lies on the ground: where a plan of plans [(feature id, grading.Plan)] is of that road and
-    along it, as wide on each side as the plan is built. It goes on past the end of such a stretch as far as its band (a deck's
-    start), at a tunnel's cover by the joint alone. A tunnel's open section yields to a road at another level."""
+    along it, as wide on each side as the plan is built. It goes on past the end of such a stretch, round it as far as its band is from
+    its line (the first metres of the deck it goes on into), at a tunnel's cover by the joint alone: the plan of a tunnel's mouth, which goes in under the cover, is no road's ground. A
+    tunnel's open section yields to a road at another level, and goes on past its ends by the joint alone."""
     by = {}
     for fid, p in plans:
+        if str(fid).endswith(tuple(_grading.TUNNEL_TAG + m for m in _grading.MOUTHS)):
+            continue
         by.setdefault(_outputs.road_of(_grading._tunnel_feature(str(fid))), []).append(p)
     out, o = [], _outputs
     for st in strips:
         roads = {o.road_of(f) for f, _m, _a in st.parts}
-        got = [g for road in sorted(roads) for p in by.get(road, ()) for g in [_along(st, p)] if g is not None]
+        got = [g for road in sorted(roads) for p in by.get(road, ()) for g in _along(st, p, road)]
         for a, b, trench, at, wide in _stretches(st, got):
             cut = _between(st.at, a, b)
-            tube = [not trench and _covered(st, v) for v in (a, b)]
+            tube = [trench or _covered(st, v) for v in (a, b)]
             rib = Ribbon(cut[:, [o.X, o.Y]], cut[:, o.S] - a, (cut[:, o.Z], cut[:, o.GRADE]), cut[:, o.LEAN], (at - a, wide),
                          [_roads.PORTAL_JOIN_M if t else np.inf for t in tube], trench)
             out.append((([-v for v in st.rank], st.at[0].tolist(), a), rib))
@@ -323,14 +336,20 @@ def _covered(st, s):
     return any(m == "cut" and v[a] - NEAR_M <= s <= v[b] + NEAR_M for (_f, m, a), b in zip(st.parts, st.to()))
 
 
-def _along(st, p):
-    """(stations (k,), widths (k, 4) as Ribbon's half, trench) of the plan p along the strip st, ascending; None where it runs beside it."""
+def _along(st, p, road):
+    """[(stations (k,), widths (k, 4) as Ribbon's half, trench)] of the stretches where the plan p of the road runs along the strip st,
+    ascending: a road that leaves the strip by more than its own core and comes back to it is not along it between. Only where
+    the strip is that road: one that comes back to its own start has two stations there."""
     o, xy = _outputs, np.asarray(p.xy, np.float64)[:, :2]
     line = st.at[:, [o.X, o.Y]]
     lo, hi = np.minimum(line[:-1], line[1:]), np.maximum(line[:-1], line[1:])
-    near = np.flatnonzero(((hi >= xy.min(0) - NEAR_M) & (lo <= xy.max(0) + NEAR_M)).all(1))
+    mine = np.zeros(len(lo), bool)
+    for (f, _m, first), last in zip(st.parts, st.to()):
+        if o.road_of(f) == road:                    # (a part's first sample may lie past the node its road starts at)
+            mine[max(first - 1, 0):last + 1] = True
+    near = np.flatnonzero(mine & ((hi >= xy.min(0) - NEAR_M) & (lo <= xy.max(0) + NEAR_M)).all(1))
     if not len(near):
-        return None
+        return []
     a, d = line[near], line[near + 1] - line[near]
     q = xy[:, None] - a[None]
     t = np.clip((q * d).sum(2) / np.maximum((d * d).sum(1), 1e-12), 0.0, 1.0)
@@ -339,9 +358,11 @@ def _along(st, p):
     i = np.arange(len(xy))
     g = near[k]
     s = st.at[g, o.S] + t[i, k] * (st.at[g + 1, o.S] - st.at[g, o.S])
-    on = r[i, k] <= NEAR_M
+    # (the solve moves a road's end to its junction, and its samples cut a sharp corner: the plan is along the road while it is on its
+    # core)
+    on = r[i, k] <= max(p.half, p.road_half, NEAR_M)
     if on.sum() < 2:
-        return None
+        return []
     more = 0.0 if p.widen is None else np.asarray(p.widen, np.float64)
     less = np.zeros((len(xy), 2))
     if p.cut is not None and p.cut.shape[1] >= 12:
@@ -350,19 +371,36 @@ def _along(st, p):
     wide = np.minimum(np.reshape(p.road_half + more, (-1, 1)), np.maximum(np.reshape(p.half + more, (-1, 1)) - less, 0.0))
     # (its band ends with its core, and where the grading ends its ground on that side: a wall, the edge of the road beside it)
     band = np.broadcast_to(np.reshape(np.maximum(p.half, p.road_half) + more, (-1, 1)), less.shape)
+    wall = np.full((len(xy) - 1, 2), np.inf)
     if p.cut is not None:
-        line = np.asarray(p.cut, np.float64)[:, [0, 3]]
-        line = np.where(np.isfinite(line), line, np.inf)
-        band = np.minimum(band, np.minimum(np.r_[line[:1], line], np.r_[line, line[-1:]]))
-    wide = np.minimum(np.broadcast_to(wide, less.shape), band)
-    wide = np.c_[wide, np.clip(band, wide + EDGE_M, wide + BAND_M)]
-    s, wide = s[on], wide[on]
-    if s[-1] < s[0]:
-        s, wide = s[::-1], wide[::-1][:, [1, 0, 3, 2]]
-    keep = np.r_[True, np.diff(np.maximum.accumulate(s)) > 1e-3]
-    if keep.sum() < 2:
-        return None
-    return s[keep], wide[keep], bool(p.open_tunnel or p.tunnel_section)
+        wall = np.asarray(p.cut, np.float64)[:, [0, 3]]
+        wall = np.where(np.isfinite(wall), wall, np.inf)
+    # (its edges where the plan has them, which may run beside the solve's line)
+    ways, u = np.sign(s[-1] - s[0]) or 1.0, (d[k, 0] * q[i, k, 1] - d[k, 1] * q[i, k, 0]) / np.maximum(dnp.hypot(d[k, 0], d[k, 1]), 1e-9)
+
+    def built(wall):
+        b = np.minimum(band, wall)
+        w = np.minimum(wide, b)
+        return np.maximum(np.c_[w, np.clip(b, w + EDGE_M, w + BAND_M)] + (ways * u)[:, None] * np.array([1.0, -1.0, 1.0, -1.0]), 0.0)
+    # (a wall's line is a segment's: at a point between two the road has the width of the one before it and that of the one after)
+    pre, post = built(np.r_[wall[:1], wall]), built(np.r_[wall, wall[-1:]])
+    step, went = dnp.hypot(*np.diff(xy, axis=0).T), np.abs(np.diff(s))
+    goes = on[1:] & on[:-1] & (went <= step + 2.0 * max(p.road_half, NEAR_M))
+    out = []
+    for run in np.split(np.arange(len(xy)), np.flatnonzero(~goes) + 1):
+        if len(run) < 2:
+            continue
+        gap = np.diff(s[run])
+        far = np.minimum(np.abs(np.r_[0.0, gap]), np.abs(np.r_[gap, 0.0])) / 3.0
+        far = np.where((pre[run] != post[run]).any(1), np.minimum(far, JUMP_M / 2.0), 0.0) * (np.sign(s[run[-1]] - s[run[0]]) or 1.0)
+        v = np.c_[s[run] - far, s[run] + far].ravel()[1:-1]
+        w = np.stack([pre[run], post[run]], axis=1).reshape(-1, 4)[1:-1]
+        if v[-1] < v[0]:
+            v, w = v[::-1], w[::-1][:, [1, 0, 3, 2]]
+        keep = np.r_[True, np.diff(np.maximum.accumulate(v)) > 1e-3]
+        if keep.sum() >= 2:
+            out.append((v[keep], w[keep], bool(p.open_tunnel or p.tunnel_section)))
+    return out
 
 
 def _stretches(st, plans):
@@ -375,7 +413,10 @@ def _stretches(st, plans):
         for at, wide, _t in mine:
             if runs and at[0] <= runs[-1][0][-1] + NEAR_M:
                 new = at > runs[-1][0][-1] + 1e-3
-                runs[-1] = np.r_[runs[-1][0], at[new]], np.r_[runs[-1][1], wide[new]]
+                s, w = runs[-1]
+                if at[0] >= s[-1] - NEAR_M:         # (one plan's end is the next's start: as wide there as the wider)
+                    w = np.r_[w[:-1], [np.maximum(w[-1], wide[0])]]
+                runs[-1] = np.r_[s, at[new]], np.r_[w, wide[new]]
             else:
                 runs.append((at, wide))
         for at, wide in runs:
