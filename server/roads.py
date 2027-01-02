@@ -12280,6 +12280,9 @@ class TunnelProfiles(BridgeProfiles):
                 # (the 3D solve's line is the floor: it cleared what crosses over the tube itself; the sections' dips,
                 # fits and smoothing put Riva Pontera's floor 2.2 m under it at the portal, a 54x lift past the limit)
                 floor = np.where(np.isfinite(shaped), shaped, floor)
+                # (and no pass after it moves it, _solved_parts: tied to the road beside it, the A23's floor stood 2.65 m over the
+                # solve's line)
+                self.__dict__.setdefault("_obs_tl", threading.local()).__dict__.setdefault("solved", set()).add(k)
             starts = np.zeros(len(kinds), bool)
             if ceil is not None:
                 kinds, starts = under_ceiling(s, kinds, floor, ceil)

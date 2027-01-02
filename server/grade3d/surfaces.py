@@ -28,6 +28,7 @@ import numpy as np
 import grading as _grading
 import gradeshapes as _gsh
 
+ONE_PLACE_M = 0.01          # m: a road's sample nearer than this to another's line is on it
 FREE_KNOTS = 2              # breakpoints in the link after a join: its height and tangent there and its bend are its own
 FOLD_M = 0.5                # m of road from a corner to where its inside edge stops being over itself, at least: less is no step
 FOLD_STEP_M = 0.25          # m: what that is read to
@@ -265,7 +266,7 @@ def lay(network, samples, chains, held):
             u, v = _unit(xa, i - 1, i + 1), _unit(xb, j, j + 1)
             foot = xb[j] + t * (xb[min(j + 1, len(xb) - 1)] - xb[j])
             d = float((xa[i] - foot) @ np.array([-v[1], v[0]]))
-            level = pb in joined.get((pa, i), ()) and abs(d) < 0.01       # (the map's own join holds the two at one height)
+            level = pb in joined.get((pa, i), ()) and abs(d) < ONE_PLACE_M       # (the map's own join holds the two at one height)
             out.append((pa, i, pb, j, "on", d, float(t), (float(u @ v), float(u[0] * v[1] - u[1] * v[0])), not level,
                         i in tangent))
     ends = _closing(samples, on)

@@ -1,6 +1,7 @@
 """Step 8 of the 3D solve: the heights as the build reads them.
 
     profiles(network, samples, z) -> {fid: [(xy (k, 2), z (k,), mode)]}
+    ribbons(network, samples, chains, z, grade, lean) -> [Strip]    the same heights as whole roads, for one surface (ribbons.Surface)
 
 The grader's _Planner._shape_region form, read by every consumer of the interchange solve today (_shape_at): the decks
 (roads.DECK_Z_HOOK), the tunnels' floors (roads.TUNNEL_Z_HOOK), the tracks' beds (railways.TRACK_Z_HOOK), the road plans
@@ -14,6 +15,8 @@ own end (the path's samples on it, its two ends' heights interpolated along the 
 - a track and a track's deck: "track" under "rail:<way>", the bed the railways draw on.
 
 The heights are the solve's, in the frame the ground was read in (the planner's)."""
+from dataclasses import dataclass
+
 import numpy as np
 
 from . import network as _network
@@ -28,6 +31,11 @@ def fid_of(m):
     if fam == "rail":
         return "rail:" + way
     return str(m.key[0] if isinstance(m.key, tuple) else m.key)
+
+
+def road_of(fid):
+    """The road a feature id is of: its own, or the one its lane section is cut from."""
+    return str(fid).partition("~lanes")[0]
 
 
 def pieces(network, samples, z):
@@ -66,6 +74,102 @@ def profiles(network, samples, z):
         m = network.members[i]
         prof.setdefault(fid_of(m), []).append((xy, zz, MODE[m.kind]))
     return prof
+
+
+X, Y, S, Z, GRADE, LEAN, HALF = range(7)       # a Strip's columns
+
+
+@dataclass
+class Strip:
+    """A stretch of one road as it was solved, over its bridges and through its tunnels: what a ribbons.Ribbon is made of.
+    at (k, 7): each sample's place (m), its station from the first, the height, the grade along the road, the cross slope toward its left
+    (m per m) and its lanes' half width. The solve's curve has its breakpoints at samples, so between two of them it is the one cubic
+    with their heights and grades. parts [(feature id, mode, first sample)]: each to the next one's first; where the strip ends at a
+    change of its parts, both. rank (km/h, half width, length) of the whole path."""
+    at: np.ndarray
+    parts: list
+    rank: tuple
+
+    def back(self):
+        """The strip from its other end."""
+        at = self.at[::-1].copy()
+        at[:, S] = at[0, S] - at[:, S]
+        at[:, [GRADE, LEAN]] *= -1.0
+        return Strip(at, [(f, m, len(at) - 1 - e) for (f, m, _i), e in zip(self.parts[::-1], self.to()[::-1])], self.rank)
+
+    def cut(self, a, b):
+        """The strip from its sample a to its sample b, one that ends where its parts change with both of them."""
+        at = self.at[a:b + 1].copy()
+        at[:, S] -= at[0, S]
+        return Strip(at, [(f, m, max(i - a, 0)) for (f, m, i), e in zip(self.parts, self.to()) if i <= b and e >= a], self.rank)
+
+    def to(self):
+        """Each part's last sample."""
+        return [i for _f, _m, i in self.parts[1:]] + [len(self.at) - 1]
+
+    def ways(self, end):
+        """{(road, mode)} the strip is at its first sample (end 0) or its last (1): a road by the id its lane sections share."""
+        return {(road_of(f), m) for (f, m, a), b in zip(self.parts, self.to()) if (b == len(self.at) - 1 if end else a == 0)}
+
+
+def ribbons(network, samples, chains, z, grade, lean):
+    """[Strip] of the roads' stretches with a height z (NaN: none), their grade and cross slope (all per sample, along each path);
+    chains: the problem's, a path each."""
+    out = []
+    road = np.array([_network.family(m.kind) == "road" for m in network.members], bool)
+    half = np.array([float(m.lane) for m in network.members])
+    for p, c in enumerate(chains):
+        sl = samples.of(p)
+        s, member = samples.s[sl], samples.member[sl]
+        on = np.flatnonzero(np.isfinite(z[sl]) & road[member])
+        rank = float(np.max(c["kmh"], initial=0.0)), float(np.max(c["lane"], initial=0.0)), float(s[-1])
+        for k in np.split(on, np.flatnonzero(np.diff(on) > 1) + 1):
+            if len(k) < 2:
+                continue
+            a, b = int(k[0]), int(k[-1])
+            new = [i for i in range(max(a, 1), b + 1) if member[i] != member[i - 1]]
+            first = member[a - 1] if a in new else member[a]        # (it starts where its road changes: what that comes from too)
+            parts = [(fid_of(network.members[m]), MODE[network.members[m].kind], i)
+                     for m, i in [(first, 0)] + [(member[i], i - a) for i in new] if road[m]]
+            out.append(Strip(np.c_[samples.xy[sl][k], s[k] - s[a], z[sl][k], grade[sl][k], lean[sl][k], half[member[k]]], parts, rank))
+    return out
+
+
+def joined(strips, near=0.1):
+    """The strips with those that go on into each other made one: a road solved in two askings ends in the one where it starts in the
+    other (within near m). The same strips whichever was solved first, and whichever way each was read. Their parts are those with a length."""
+    from scipy.spatial import cKDTree
+    if not strips:
+        return []
+    ends = [(i, e) for i in range(len(strips)) for e in (0, 1)]
+    xy = np.array([strips[i].at[-e, :2] for i, e in ends])
+    way = np.array([(st.at[1 - 3 * e, :2] - st.at[-e, :2]) for i, e in ends for st in (strips[i],)])
+    way /= np.maximum(np.hypot(*way.T), 1e-9)[:, None]             # (into the strip)
+    is_ = [strips[i].ways(e) for i, e in ends]
+    goes = {}
+    pairs = [(float(np.hypot(*(xy[u] - xy[v]))), *sorted((u, v), key=lambda w: xy[w].tolist())) for u, v in cKDTree(xy).query_pairs(near)]
+    for _d, u, v in sorted(pairs, key=lambda q: (q[0], xy[q[1]].tolist(), sorted(is_[q[1]] & is_[q[2]]))):      # (the nearest first)
+        if u // 2 != v // 2 and u not in goes and v not in goes and is_[u] & is_[v] and float(way[u] @ way[v]) < -0.5:
+            goes[u], goes[v] = v, u
+    out, seen = [], set()
+    # (from the ends that go on nowhere, then the rings; each road from the end of the lesser place)
+    for u in sorted(range(len(ends)), key=lambda w: (w in goes, xy[w].tolist())):
+        if u // 2 in seen:
+            continue
+        got = []
+        while u is not None and u // 2 not in seen:
+            seen.add(u // 2)
+            got.append(strips[u // 2].back() if u % 2 else strips[u // 2])
+            u = goes.get(u ^ 1)
+        at, parts, n, m = [got[0].at[:1]], [], 0, 0.0
+        for st in got:
+            at.append(st.at[1:] + np.eye(7)[S] * m)
+            for (f, mode, a), b in zip(st.parts, st.to()):
+                if a < b and (not parts or (road_of(f), mode) != (road_of(parts[-1][0]), parts[-1][1])):
+                    parts.append((f, mode, a + n))
+            n, m = n + len(st.at) - 1, m + float(st.at[-1, S])
+        out.append(Strip(np.concatenate(at), parts, tuple(max(v) for v in zip(*(st.rank for st in got)))))
+    return out
 
 
 def ceilings(network, samples, problem, z):

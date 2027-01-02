@@ -49,13 +49,12 @@ pub const OPEN_TUNNEL: u8 = 2;
 /// edge a road running beside it keeps its own ground, whatever the rank gap: a street along the top of a trench is
 /// on the ground beside it, not on the trench's floor. A road crossing it still eases onto it (the cross fade below)
 pub const TUNNEL: u8 = 4;
-/// m: two surfaces this far apart where one road crosses another are two levels (grading.LANE_UNDER_M): a road
-/// below another's carriageway/shoulder core at another level gives way inside that core
+/// m: two surfaces this far apart where one road crosses another are two levels: a road below
+/// another's carriageway/shoulder core at another level gives way inside that core
 pub const LANE_UNDER_M: f64 = 2.45;
 
-/// True when two road surfaces at a point are two levels: the upper more than LANE_UNDER_M above the lower
-/// (grading.LANE_UNDER_M). A carriageway at another level gives way inside the higher road's core; the
-/// carriageway-first exemption and the overlap yield hold only at the same level.
+/// True when two road surfaces at a point are two levels: the upper more than LANE_UNDER_M above the lower.
+/// A carriageway at another level gives way inside the higher road's core; the carriageway-first exemption and the overlap yield hold only at the same level.
 #[inline(always)]
 pub fn another_level(upper: f64, lower: f64) -> bool {
     upper - lower > LANE_UNDER_M
@@ -551,7 +550,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     let hs = if cwall.is_finite() { q.h.min(cwall) } else { q.h };
     let drop = cwall.is_finite() && !ctop.is_finite() && d > cwall;
     // (level) a tunnel's open section or trench at another level below the point's road core gives way inside it:
-    // its floor, cover trench or band does not cut the core above (grading.LANE_UNDER_M, Porte Maillot's f222a)
+    // its floor, cover trench or band does not cut the core above (LANE_UNDER_M, Porte Maillot's f222a)
     let lower = another_level(st.level, target);
     if (g.open || g.tun) && lower {
         if st.hid == g.rid {
@@ -622,7 +621,7 @@ fn pair1(st: &mut Pt, g: &Seg, q: &Pre, p: &Prm, far1: f64) {
     // each other's bands, the ground between them a slope: giving way there drew a 5 m step along the band's edge,
     // which notches at every vertex: spikes between a hairpin's legs, the user's report 2026-11-01. On each other's
     // lanes they still give way, above)
-    // (level) a cutting band at another level below the road does not pull its core down (grading.LANE_UNDER_M)
+    // (level) a cutting band at another level below the road does not pull its core down
     if st.bid >= 0 && st.bid & LEG_ROAD_MASK != g.rid & LEG_ROAD_MASK && !another_level(target, st.bz) {
         yf = yf.max(apart(target - st.bz));
     }

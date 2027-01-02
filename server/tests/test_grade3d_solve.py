@@ -9,7 +9,7 @@ import scipy.sparse as sp
 import gradeshapes as gsh
 import linenet
 from gradeshapes import Member, TRAIN_HALF_M
-from grade3d import ground, laws, layers, network, problem, region, samples, solve
+from grade3d import ground, junctions, laws, layers, network, problem, region, samples, solve
 
 
 def _line(x0, y0, x1, y1, n=11):
@@ -1117,12 +1117,12 @@ def test_an_order_of_solves_holds_the_first_s_least_whatever_the_second_costs():
     import scipy.sparse as sp
     lp = solve.LP(np.array([0.0, 1.0]), sp.csr_matrix(np.array([[1.0, 1.0]])), np.array([1.0]), np.array([np.inf]),
                   np.zeros(2), np.full(2, np.inf), [None])
-    assert solve.highs(lp).x[1] < 1e-9                  # (one cost: the earthwork's least moves the entrance by 1 m)
+    assert solve.answer(lp).x[1] < 1e-6                  # (one cost: the earthwork's least moves the entrance by 1 m)
     lp.first = np.array([1.0, 0.0])
     lp.held = [(lp.first, solve.PORTAL_HOLD_M)]
-    res = solve.highs(lp)
+    res = solve.answer(lp)
     assert res.status == "Optimal" and res.first_s is not None
-    assert res.x[0] <= solve.PORTAL_HOLD_M + 1e-9 and abs(res.x[0] + res.x[1] - 1.0) < 1e-9
+    assert res.x[0] <= solve.PORTAL_HOLD_M + 1e-6 and abs(res.x[0] + res.x[1] - 1.0) < 1e-6
     assert len(res.row_dual) == 1                      # (the held row is the order's own, not the program's)
 
 
@@ -1160,6 +1160,24 @@ def test_the_map_s_joins_are_posed_as_a_forest_one_height_per_joined_set():
     assert solve._forest(ab, [2, 3, 0]) == [2, 3]
 
 
+def test_a_join_a_surface_holds_is_not_held_level_too():
+    # (#1049: a mouth d m to the side is d x the road's cross slope over its line; the join's own row besides made that 0)
+    def on(pa, ia, pb, jb, height=True):
+        return (pa, ia, pb, jb, "on", 5.7, 0.0, (1.0, 0.0), height, True)
+    chains = [dict(t=np.zeros(5)) for _ in range(3)]
+
+    def held(ons, apart, out=5.7):
+        """The joins held, the mouths of roads 1 and 2 apart (m) from each other, 2's out (m) from road 0's line."""
+        cps = [(1, 0, 0, 3, "eq", 0.0, 5.7), (2, 0, 0, 3, "eq", 0.0, out), (2, 0, 1, 0, "eq", 0.0, apart)] + ons
+        return solve._joined(cps, solve._flat(chains, cps)[1])
+    assert held([], 1.7) == [0, 1]
+    assert held([on(1, 0, 0, 3), on(2, 0, 0, 3)], 1.7) == []     # (two mouths on road 0, 1.7 m apart)
+    assert held([on(1, 0, 0, 3), on(2, 0, 0, 3)], 0.0) == [2]    # (at one place: one height, both 5.7 m out)
+    assert held([on(1, 0, 0, 3)], 1.7) == [1, 2]
+    # (road 2 meets road 0 on its line: that join holds it, and the mouth of 1 is on 0's surface, no join of it held)
+    assert held([on(1, 0, 0, 3), on(2, 0, 0, 3, height=False)], 5.7, 0.0) == [1]
+
+
 def test_a_road_leans_into_its_bends_the_same_however_many_pieces_it_is_drawn_in():
     # (#1057, the A61's motorway: 1 % at one member's end, 0 at the next one's start 0.6 m on, 4 cm at the slip road beside it)
     a = np.arange(26) * 4.0 / 300.0
@@ -1193,15 +1211,18 @@ def test_a_road_s_lean_does_not_depend_on_how_far_it_was_read():
 
 
 def test_a_contradiction_is_named_from_the_solver_s_own_certificate():
-    # (#709: a block with no answer is named by the rows of HiGHS's infeasibility certificate, its dual ray, in the one
+    # (#709: a block with no answer is named by the rows of its solver's infeasibility certificate, in the one
     # solve: Vienna's block (0, 6) with a 2 m clearance put between two samples the map joins, 62k rows, was named in
     # 9.6 s; its elastic program under IPM took 258 s. Here: the same, _contradicted)
     pr = _contradicted(_street_and_ramp("deck", 1.0, (-300.0, -4.0)))
     lp = solve.program(pr)
-    res = solve.highs(lp)
-    assert res.status == "Infeasible" and res.ray is not None, res.status
-    held = solve._certificate(lp, res.ray)
-    assert any(g[0] == "clear" for g in held), held
+    assert lp.first is not None
+    for order in (lp.first, None):                     # (HiGHS's, of the first solve of an order; Clarabel's, of a program alone)
+        lp.first = order
+        res = solve.answer(lp)
+        assert res.status == "Infeasible" and res.ray is not None, res.status
+        held = solve._certificate(lp, res.ray)
+        assert any(g[0] == "clear" for g in held[:solve.NAMED_MOST]), held
     with pytest.raises(solve.NotSolved, match="certificate.*clearance"):
         solve.solve(pr)
 
@@ -1326,4 +1347,90 @@ def test_a_program_whose_costs_differ_by_eight_orders_is_solved():
     lp = solve.LP(d["cost"], sp.csr_matrix((d["data"], d["indices"], d["indptr"]), shape=tuple(d["shape"])), d["lo"], d["hi"],
                   d["col_lo"], d["col_hi"], [])
     lp.first, lp.held = d["first"], [(d["held"], float(d["slack"]))]
-    assert solve.highs(lp).status == "Optimal"
+    assert solve.answer(lp).status == "Optimal"
+
+
+def _programs(chains, pr):
+    """The pieces' programs of a problem's chains taken in the order given, as the junctions pose them, and where each chain's
+    unknowns are."""
+    to = {c: n for n, c in enumerate(chains)}
+    turned = problem.Problem([pr.chains[c] for c in chains], [(to[c[0]], c[1], to[c[2]], *c[3:]) for c in pr.couplings], pr.why,
+                             [pr.names[c] for c in chains])
+    for c in turned.chains:
+        c["piece"] = 0
+    lp, progs = junctions.Junctions._split(turned, 1)
+    return lp, progs[0]
+
+
+def test_a_program_has_one_answer_in_any_order_of_its_roads_rows_and_columns():
+    # (#1099: 14 of 124 programs of five sites moved over 1 cm when shuffled, Popoli's most by 0.67 m)
+    _net, _sm, _lw, pr = _pose(_grid_with_bridges(), _hilly)
+    rng, n = np.random.default_rng(5), len(pr.chains)
+    lp, g = _programs(range(n), pr)
+    x = junctions.Junctions._run(g).x[:g.n]
+    k, r = np.r_[rng.permutation(g.n), g.n + rng.permutation(len(g.cost) - g.n)], rng.permutation(g.A.shape[0])
+    mixed = junctions._Program(cost=g.cost[k], quad=g.quad[k[:g.n]][:, k[:g.n]], A=g.A[r][:, k], lo=g.lo[r], hi=g.hi[r],
+                               col_lo=g.col_lo[k], col_hi=g.col_hi[k], groups=[g.groups[i] for i in r], first=g.first[k],
+                               held=[(h[k], e) for h, e in g.held])
+    y = np.zeros(g.n)
+    y[k[:g.n]] = junctions.Junctions._run(mixed).x[:g.n]
+    assert np.abs(y - x).max() < 1e-3
+    order = rng.permutation(n).tolist()
+    lt, t = _programs(order, pr)
+    y = junctions.Junctions._run(t).x
+    for at, c in enumerate(order):
+        a, b = (slice(q.lay["coff"][i], q.lay["coff"][i + 1]) for q, i in ((lt, at), (lp, c)))
+        assert np.abs(y[a] - x[b]).max() < 1e-3
+
+
+def test_the_bend_of_a_deck_raised_at_its_middle_is_spread_along_it():
+    # (#1099: a deck 120 m long, its ends on the street, its middle 2 m over it, no earthwork and no law in its way. Its curve is
+    # one cubic: the least bending is the even one, z'' = -2 h / a^2 all along. The linear cost on |z''| had it all at one end,
+    # twice as sharp there and none at the other)
+    from grade3d import curves
+    a, h, x = 60.0, 2.0, np.linspace(0.0, 120.0, 21)
+    deck = _chain(np.full(21, 10.0), np.stack([x, np.zeros(21)], axis=1), 1.0, 1.0, 0.0, ground=False)
+    street = _chain(np.full(3, 10.0), [[a, -4.0], [a, 0.0], [a, 4.0]], 1.0, 1.0, 1.0)
+    pr = problem.Problem([deck, street], [(0, 0, 1, 1, "eq", 0.0), (0, 20, 1, 1, "eq", 0.0), (0, 10, 1, 1, "ge", h)],
+                         [("join", 0), ("join", 1), ("clear", 0)], ["the deck", "the street"])
+    sol = solve.solve(pr)
+    bend = curves.basis(deck["curve"], np.linspace(0.0, 2.0 * a, 25), 2) @ sol.c[:deck["curve"].n_control]
+    assert np.allclose(bend, -2.0 * h / a ** 2, rtol=0.01), bend
+
+
+def test_the_loose_end_of_a_road_follows_its_ground_whatever_is_solved_with_it():
+    # (#1099, Compiegne's service road fee70493, its ground as read: at a deck's price on bending its end left the ground to run
+    # straighter, 0.86 m there and 0.19 m here. The price is of the median earthwork of the roads solved together: beside a
+    # motorway a service road's own earthwork is a small part of it)
+    t = np.array([42.7, 42.99, 43.32, 43.69, 44.1, 44.51, 44.91, 45.29, 45.61, 45.87, 46.06, 46.23, 46.37])
+    s = np.linspace(0.0, 46.0, len(t))
+    ms = [_m("road", _line(0, 0, 46, 0, len(t)), cls="service"), _m("big", _line(0, 500, 400, 500, 101), cls="motorway")]
+    net, sm, _lw, _pr, sol, _got = _run(ms, lambda xy: np.interp(xy[:, 0], s, t))
+    at = sm.of(net.at[0][0])
+    off = sol.z[at] - np.interp(sm.xy[at][:, 0], s, t)
+    assert abs(off[-1]) < 0.05 and np.abs(off).max() < 0.1, off
+
+
+def test_of_two_roads_as_fast_the_one_that_ends_on_the_other_lies_on_it():
+    """However much wider it is (Marseille's stub down a quay, #1049), read where they meet (#999); a faster road goes before either, a
+    road that ends on a loop's seam lies on the loop, and roads that end on each other in a ring each lie on the one they end on."""
+    def on(*roads):
+        """{(the road laid on, the one whose surface it is)} of the roads (key, line, km/h, half width)."""
+        linenet.reset()
+        net = network.build([_m(k, xy, kmh=v)._replace(lane=w, half=w) for k, xy, v, w in roads])
+        sm = samples.sample(net, layers.order(net))
+        pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(_hilly, sm)), None, None))
+        key = [str(net.members[p.parts[0][0]].key) for p in net.paths]
+        return {(key[c[0]], key[c[2]]) for c in pr.couplings if c[4] == "on" and c[0] != c[2]}
+    along, side = _line(-100, 0, 100, 0), np.array([[0.0, 0.0], [60.0, 120.0], [120.0, 300.0]])
+    for a, b in (("a", "b"), ("b", "a")):
+        assert on((a, side, 40.0, 2.5), (b, along, 40.0, 1.5)) == {(a, b)}
+        assert on((a, side, 60.0, 2.5), (b, along, 40.0, 1.5)) == {(b, a)}                          # (the faster, wherever it ends)
+        assert on((a, side, 40.0, 2.5), (b, _line(0, 0, 200, 0), 40.0, 1.5), ("c", _line(0, 0, -100, 200), 40.0, 1.5)) \
+            == {(b, a), ("c", a)}                                                                   # (end to end: the wider)
+    turn = np.radians(np.linspace(0.0, 360.0, 49))
+    loop = 40.0 * np.stack([np.cos(turn) - 1.0, np.sin(turn)], axis=1)
+    assert on(("a", _line(0, 0, 200, 0), 40.0, 2.5), ("b", loop, 40.0, 1.5)) == {("a", "b")}       # (a loop has no ends)
+    ring = [np.array(q, np.float64) for q in ([[0, 0], [300, 0]], [[200, 0], [50, 260]], [[75, 216.6667], [0, 0], [-60, -173.3333]])]
+    got = on(("a", ring[0], 40.0, 2.5), ("b", ring[1], 40.0, 1.5), ("c", ring[2], 40.0, 3.0))
+    assert got == {("a", "c"), ("b", "a"), ("c", "b")}, got
