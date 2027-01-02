@@ -127,6 +127,8 @@ LIFT_HALF = 5           # m: half the chord of lift_g (shorter: the DEM's metre 
 TRACK_IN_M = 0.8        # m from the carriageway's edge to the outer wheel tracks
 LEAD_M = 10             # m of the road measured before and after a deck or a tunnel
 LEVEL_M = 1.0           # m: a surface this near a path's height is on its level (_surface_under)
+END_M = 0.05            # m past a structure's end a wheel is still on it: both are read to the centimetre
+TURN_M = 3              # m: half the stretch of path a car's heading is read over (its wheelbase; a path may bend at a joint)
 JOIN_M = 5.0            # m: a deck or tunnel end this near another's end goes on onto it (a deck runs ~3 m past its map end)
 JOIN_SAME_M = 10.0      # ... this near for the same road's next part (Casagranda's tunnel ends 5.5 m from its bridge; a
                         # parallel carriageway's twin structure is another feature, 10 m or more off)
@@ -523,8 +525,8 @@ def _measure_ground(report, cells, frame, ground, roads, corner, replaced=frozen
 
 
 def _structure(surface, fid, spec, xy, z, ground):
-    """A bridge deck or a tunnel floor every metre: SimpleNamespace(surface, fid, spec, xy, z), z the surface a car meets
-    (a deck where the ground is higher: that ground). None when shorter than 3 m."""
+    """A bridge deck or a tunnel floor every metre: SimpleNamespace(surface, fid, spec, xy, z, tail), z the surface a car meets
+    (tail: m it goes on past its last metre; a deck where the ground is higher: that ground). None when shorter than 3 m."""
     centre = _resample(xy)
     if centre is None:
         return None
@@ -533,7 +535,7 @@ def _structure(surface, fid, spec, xy, z, ground):
     zz = dnp.interp(arc, s, z)
     if surface == "bridge":
         zz = np.maximum(zz, ground(centre))
-    return SimpleNamespace(surface=surface, fid=fid, spec=spec, xy=centre, z=zz)
+    return SimpleNamespace(surface=surface, fid=fid, spec=spec, xy=centre, z=zz, tail=float(s[-1] - arc[-1]))
 
 
 def _drawn_decks(bridges, cells, box, frame, roads):
@@ -797,8 +799,8 @@ def _top_of(st, p, h):
     z = st.z[:-1] * (1 - t) + st.z[1:] * t
     far = np.where(np.abs(z - h[:, None]) < LEVEL_M, far, np.inf)
     k, n = np.argmin(far, axis=1), np.arange(len(p))
-    # (not past its ends: 0.5 m, the part of a metre its last sample may lie short of its end, _resample)
-    on = (far[n, k] <= half[n, k] + 1e-6) & ~((k == 0) & (raw[:, 0] < -0.5)) & ~((k == len(ln) - 1) & (raw[:, -1] > ln[-1] + 0.5))
+    on = far[n, k] <= half[n, k] + 1e-6
+    on &= ~((k == 0) & (raw[:, 0] < -END_M)) & ~((k == len(ln) - 1) & (raw[:, -1] > ln[-1] + st.tail + END_M))
     return np.where(on, z[n, k], np.nan), np.where(on, far[n, k], np.inf)
 
 
@@ -806,20 +808,25 @@ def _surface_under(p, path, h, structures, ground):
     """(n,) the height of what a wheel at the points p (n, 2) stands on, beside a path of the heights h: the deck or tube there
     on the path's level; of two, the higher, and from roadmesh.TRIM_DZ apart that whose line is the nearer, where their
     slabs are parted (roadmesh.trim_overlaps); on a deck, the ground where that is higher (_structure); with no
-    structure there, the ground. Where the path itself is over a gap between two structures, its own height."""
+    structure there, the ground. The path's own height where its deck or tube does not reach (the outside of a bend at a
+    joint, paved: roads.deck_pads) and over a gap to what it leads onto: a road on the ground is measured as the ground's."""
     import roadmesh
-    box = p.min(0), p.max(0)
+    box = np.minimum(p, path).min(0), np.maximum(p, path).max(0)
     near = [s for s in structures if (s.xy.min(0) - s.half.max() <= box[1]).all() and (s.xy.max(0) + s.half.max() >= box[0]).all()]
-    g = ground(p)
-    level = np.abs(ground(path) - h) < LEVEL_M
+    g, n = ground(p), np.arange(len(p))
+    land = np.where(np.abs(g - h) < LEVEL_M, g, h)
     if not near:
-        return np.where(level, g, h)
+        return land
     z, far = (np.stack(v) for v in zip(*(_top_of(s, p, h) for s in near)))
-    k, n = np.argmin(far, axis=0), np.arange(len(p))
+    on = np.stack([_top_of(s, path, h)[1] for s in near])
+    own = np.argmin(on, axis=0)
+    short = np.isfinite(on[own, n]) & np.isnan(z[own, n])
+    z[own[short], n[short]], far[own[short], n[short]] = h[short], dnp.hypot(*(p - path)[short].T)
+    k = np.argmin(far, axis=0)
     first = z[k, n]
     top = np.fmax.reduce(np.where(np.abs(z - first) < roadmesh.TRIM_DZ[0], z, np.nan), axis=0)
     deck = np.array([s.surface == "bridge" for s in near])[k]
-    return np.where(np.isfinite(first), np.where(deck, np.maximum(np.nan_to_num(top), g), top), np.where(level, g, h))
+    return np.where(np.isfinite(first), np.where(deck, np.maximum(np.nan_to_num(top), g), top), land)
 
 
 def _measure_wheels(report, st, structures, ground, nodes, corner, lines, widths, cut_of):
@@ -837,7 +844,8 @@ def _measure_wheels(report, st, structures, ground, nodes, corner, lines, widths
             cut = cut_of(f, widths[f], path[part])
             if cut is not None:
                 half[part] = np.minimum(half[part], widths[f].width / 2 - np.c_[cut[0], cut[1]])
-    d = np.gradient(path, axis=0)
+    k = np.arange(len(path))
+    d = path[np.minimum(k + TURN_M, k[-1])] - path[np.maximum(k - TURN_M, 0)]
     normal = np.c_[-d[:, 1], d[:, 0]] / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
     where = {"part": st.fid, "class": st.spec.cls, "kmh": st.spec.kmh, "surface": st.surface}
     cap = corner(_feature(st.fid), path)

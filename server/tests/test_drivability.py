@@ -633,7 +633,7 @@ class WheelTracksTest(unittest.TestCase):
         from types import SimpleNamespace
         x = np.arange(x[0], x[1] + 0.5, 1.0)
         return SimpleNamespace(surface=surface, fid=fid, spec=SimpleNamespace(cls="motorway", kmh=None, width=width),
-                               xy=np.c_[x, np.full(len(x), y)], z=np.full(len(x), float(z)), half=np.full((len(x), 2), width / 2))
+                               xy=np.c_[x, np.full(len(x), y)], z=np.full(len(x), float(z)), half=np.full((len(x), 2), width / 2), tail=0.0)
 
     @staticmethod
     def valley(q):
@@ -668,6 +668,20 @@ class WheelTracksTest(unittest.TestCase):
         bank = lambda q: np.where((abs(q[:, 0] - 20.0) < 8.0) & (q[:, 1] > 2.0), 10.4, self.valley(q))       # noqa: E731
         self.assertAlmostEqual(self.step(self.piece("road1", 10.0), ground=bank), 0.4)
         self.assertEqual(self.step(self.piece("road1", 10.0, surface="tunnel"), ground=bank), 0.0)
+
+    def test_the_outside_of_a_bend_between_two_decks_is_no_hole(self):
+        # (Prague's Barrandov bridge: the wedge between two decks' ends, 6 m of air under it)
+        from types import SimpleNamespace
+        a, b = self.piece("road1", 10.0), self.piece("road2", 10.0)
+        turn = np.radians(30.0)
+        b.xy = np.array([40.0, 0.0]) + np.arange(41.0)[:, None] * [np.cos(turn), np.sin(turn)]
+        report = dv.Report()
+        nodes = {"road1": [(1, 0.0, 0.0), (7, 40.0, 0.0)], "road2": [(7, 40.0, 0.0)]}
+        width = SimpleNamespace(width=8.0)
+        dv._measure_wheels(report, a, [a, b], lambda q: np.full(len(q), -50.0), nodes, no_corner, {"road1": a.xy, "road2": b.xy},
+                           {"road1": width, "road2": width}, lambda fid, spec, pts: None)
+        part, = report.parts.values()
+        self.assertEqual(part.get("step_m", 0.0), 0.0)
 
     def test_the_ground_it_leads_onto_is_read_under_each_wheel(self):
         # (level with the deck on its line and 0.3 m lower on its right)
