@@ -20,10 +20,11 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import mapdata  # noqa: E402
 import roadlayercache  # noqa: E402
-from tests import test_cache_pruning as B  # noqa: E402
+import test_cache_pruning as B  # noqa: E402
 
 PACK_OK = B.PACK_OK
 _real = B._real

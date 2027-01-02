@@ -124,6 +124,15 @@ def basis(curve, s, d=0):
     raise ValueError("d is 0, 1 or 2: %r" % (d,))
 
 
+def held_end(curve, end, at):
+    """(controls, their heights): the three control heights at the curve's start (end 0) or its end (1) that give it the height,
+    the grade and the z'' of at there: at an end these are on those three alone. As rows of the grade and of z'' they are 1e-1 to 1e-4
+    of the height's, and Clarabel ended "AlmostSolved" on two tracks at Tamar (#1101)."""
+    on = np.arange(curve.n_control - 3, curve.n_control) if end else np.arange(3)
+    M = sparse.vstack([basis(curve, [curve.length if end else 0.0], d) for d in range(3)]).toarray()
+    return on, np.linalg.solve(M[:, on], np.asarray(at, np.float64))
+
+
 def _cancelled(curve, s, G, second):
     """The grade's rows G at stations s, a term the grid of places (network.PLACE_M) alone keeps from 0 at 0. At a breakpoint between equal
     spans the middle control's term is 0; the grid leaves such spans up to a step apart and the term at 1e-8, and HiGHS's dual

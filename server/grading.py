@@ -3822,9 +3822,11 @@ class _Planner:
         nr = len(c.get("rail_bridges", ()))
         # (a track's level: the ground's on the ground, the map's on a bridge (rail_bridge_levels), as a road's: every
         # track was level 1, a viaduct on level 3 under the road bridge on level 2 it crosses over)
-        for kind, lines, fids, lvs in (("rail", c.get("rail_ground", ()), c.get("rail_ground_ids", ()), None),
-                                       ("rail_deck", c.get("rail_bridges", ()), c.get("rail_bridge_ids", ()),
-                                        c.get("rail_bridge_levels") or [1.0] * nr)):
+        # (its class: "narrow_gauge" where the map has it so, the one a rack line may be (grade3d.laws.racks, #1113))
+        for kind, lines, fids, lvs, clss in (
+                ("rail", c.get("rail_ground", ()), c.get("rail_ground_ids", ()), None, c.get("rail_ground_cls", ())),
+                ("rail_deck", c.get("rail_bridges", ()), c.get("rail_bridge_ids", ()),
+                 c.get("rail_bridge_levels") or [1.0] * nr, c.get("rail_bridge_cls", ()))):
             for n, (line, fid) in enumerate(zip(lines, fids)):
                 line = np.asarray(line, np.float64)[:, :2]
                 if len(line) < 2:
@@ -3837,7 +3839,8 @@ class _Planner:
                 # rail deck ending by a street it bridges, two such points 4.6 cm apart, was joined to the street and
                 # held 5.83 m over it at once, its block left with no roads)
                 ids, at = _piece_nodes(nodes, fid, line)
-                out.append(_gsh.Member(key, line, kind, "rail", None, float(lvs[n]) if lvs is not None else 0.0, 2.0,
+                cls = "narrow_gauge" if n < len(clss) and clss[n] == "narrow_gauge" else "rail"
+                out.append(_gsh.Member(key, line, kind, cls, None, float(lvs[n]) if lvs is not None else 0.0, 2.0,
                                        None, ids, node_xy=at, lane=_gsh.TRAIN_HALF_M))
         out += self._shape_tunnels(k)
         with self.lock:
@@ -4539,7 +4542,7 @@ class _Planner:
         # the rail bridges (railways.DRAWN lines' bridge pieces): the roads under them dip as under a road overpass
         # (_lower_underpasses), nothing else (no ramps, no abutments: a line's deck is never raised for a road).
         # (GitHub #311 / #345 / #364: the track lay across the road under a rail bridge)
-        rail, rail_g, rail_ids, rail_gids, rail_lv = [], [], [], [], []
+        rail, rail_g, rail_ids, rail_gids, rail_lv, rail_cls, rail_gcls = [], [], [], [], [], [], []
         if f is not None and len(f) and f.attrs.get("subtype") is not None:
             import railways
             sub, rcls = f.attrs["subtype"], f.attrs.get("class")
@@ -4552,6 +4555,7 @@ class _Planner:
                     if kind == "bridge":
                         rail += [np.asarray(r, np.float64) for r in rings if len(r) >= 2]
                         rail_ids += [str(f.ids[i]) for r in rings if len(r) >= 2]
+                        rail_cls += [str(rcls[i]) for r in rings if len(r) >= 2]
                         # (a rail deck's level: the map's, as a road bridge's; stacked with it by it)
                         rail_lv += [float(rlv[n]) if n < len(rlv) else 1.0 for n, r in enumerate(rings) if len(r) >= 2]
                     elif kind == "ground" and ground and got[0] != "tram":
@@ -4559,6 +4563,7 @@ class _Planner:
                         # GitHub #324)
                         rail_g += [np.asarray(r, np.float64) for r in rings if len(r) >= 2]
                         rail_gids += [str(f.ids[i]) for r in rings if len(r) >= 2]
+                        rail_gcls += [str(rcls[i]) for r in rings if len(r) >= 2]
         bridges, ground_l, ends, end_of, bcls, ground_ids, bids, blevels, bhalf = [], [], [], [], [], [], [], [], []
         bparts = []                     # (per bridge: its part key, roads.part_keys': _struct_parts' one copy a part)
         ground_link = []                # (per ground part: a freeway's link: the junction raise, _end_lift_raw)
@@ -4646,6 +4651,7 @@ class _Planner:
                 "end_of": end_of, "span_bridges": span_xy,
                 "ends": np.asarray(ends, np.float64).reshape(-1, 2), "rail_bridges": rail_xy, "rail_ground": rail_gxy,
                 "rail_bridge_ids": rail_ids, "rail_ground_ids": rail_gids, "rail_bridge_levels": rail_lv,
+                "rail_bridge_cls": rail_cls, "rail_ground_cls": rail_gcls,
                 "height_limits": limits,
                 # (each line's box [min e, min n, max e, max n], made once: the passes skip the far ones at once)
                 "ground_box": _line_boxes([g[0] for g in ground_l]), "rail_ground_box": _line_boxes(rail_gxy)}
