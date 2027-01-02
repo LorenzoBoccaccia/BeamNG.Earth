@@ -65,5 +65,42 @@ class DeckShouldersTest(unittest.TestCase):
             roads.NARROW_HOOK = hook
 
 
+class LeaningDeckTest(unittest.TestCase):
+    """A deck is drawn at the cross slope the solve gave it (#1100; paris_maillot_ax's 0de1ee05: 8 % in the solve, drawn level)."""
+    box = (-40.0, -30.0, 40.0, 30.0)
+
+    def chunks(self, lean=0.05, walks=None):
+        shape = {"skew": [None, None], "ov": [None, None], "bank": np.full(61, lean)}
+        return roads._deck_chunks([_deck(8.0, "primary")], self.box, walks=walks, shapes=[shape])
+
+    def test_the_slab_and_its_lines_lean(self):
+        got = self.chunks()
+        for (left, right, _v, _m, _layer, z), c in roadmesh.ribbon_pairs([c for c in got if c.get("deck")]):
+            bank = roadmesh._bank_rows(c, len(z))
+            np.testing.assert_allclose(roadmesh.tilted(left, right, z, bank, left), 20.2, atol=2e-3)
+            np.testing.assert_allclose(roadmesh.tilted(left, right, z, bank, right), 19.8, atol=2e-3)
+        level = {round(float(c["n"][0][1]), 2): c["n"][0][2] for c in self.chunks(0.0) if not c.get("deck")}
+        for c in got:
+            if not c.get("deck"):
+                x, y, z = c["n"][0][:3]
+                self.assertAlmostEqual(z - level[round(float(y), 2)], 0.05 * y, places=2)
+
+    def test_a_deck_off_its_lanes_line_leans_about_that_line(self):
+        # (a sidewalk on its left alone: its slab's middle is 1 m left of the lanes' line)
+        deck = [c for c in self.chunks(walks={"d": (2.0, (1,))}) if c.get("deck") and not c.get("ctx")]
+        for c in deck:
+            np.testing.assert_allclose(np.asarray(c["n"])[:, 1:3], [[1.0, 20.05]] * len(c["n"]), atol=2e-3)
+
+    def test_a_deck_the_solve_has_level_is_drawn_as_it_was(self):
+        hook = roads.DECK_LEAN_HOOK
+        try:
+            roads.DECK_LEAN_HOOK = lambda frame, fid, line, half: np.full(len(line), 0.002)     # (8 mm at its edge)
+            self.assertIsNone(roads._leaning(None, [_deck(8.0)], None))
+            roads.DECK_LEAN_HOOK = lambda frame, fid, line, half: np.full(len(line), 0.02)
+            self.assertEqual(len(roads._leaning(None, [_deck(8.0)], None)), 1)
+        finally:
+            roads.DECK_LEAN_HOOK = hook
+
+
 if __name__ == "__main__":
     unittest.main()

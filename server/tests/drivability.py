@@ -772,12 +772,15 @@ def _measure_structure(report, st, structures, ground, nodes, corner, lines):
 
 
 def _edges(structures, cells, frame, roads):
-    """Gives each structure its .half: (k, 2) m from its line to its carriageway's left and right edge at each metre, as
+    """Gives each structure its .lean: (k,) the cross slope toward its left it is drawn at, and its .half: (k, 2) m from its line to its carriageway's left and right edge at each metre, as
     drawn (a deck tapering into another and narrowed where its shoulder does not fit: roads._deck_ws)."""
     width, cut_of = roads.deck_width_fn(frame, cells), roads.cut_fn(frame, True)
     for st in structures:
-        st.half = np.full((len(st.xy), 2), st.spec.width / 2.0)
+        st.half, st.lean = np.full((len(st.xy), 2), st.spec.width / 2.0), np.zeros(len(st.xy))
         if st.surface == "bridge":
+            lean = roads.deck_lean(frame, st.fid, st.spec, st.xy)
+            if lean is not None:
+                st.lean = lean
             ws, cut = width(st.fid, st.xy), cut_of(st.fid, st.spec, st.xy)
             if ws is not None:
                 st.half[:] = np.asarray(ws, np.float64)[:, None] / 2.0
@@ -786,8 +789,8 @@ def _edges(structures, cells, frame, roads):
 
 
 def _top_of(st, p, h):
-    """(z, m from its line) of structure st's surface at the points p (n, 2) it lies under, on the pass of it within LEVEL_M
-    of the heights h there; nan and inf where it has none."""
+    """(z, m from its line, its height there over its line's) of structure st's surface at the points p (n, 2) it lies under, on the
+    pass of it within LEVEL_M of the heights h there; nan and inf where it has none."""
     a, d = st.xy[:-1], np.diff(st.xy, axis=0)
     ln = np.maximum(dnp.hypot(*d.T), 1e-9)
     q = p[:, None] - a[None]
@@ -801,7 +804,8 @@ def _top_of(st, p, h):
     k, n = np.argmin(far, axis=1), np.arange(len(p))
     on = far[n, k] <= half[n, k] + 1e-6
     on &= ~((k == 0) & (raw[:, 0] < -END_M)) & ~((k == len(ln) - 1) & (raw[:, -1] > ln[-1] + st.tail + END_M))
-    return np.where(on, z[n, k], np.nan), np.where(on, far[n, k], np.inf)
+    up = ((st.lean[:-1] * (1 - t) + st.lean[1:] * t) * off)[n, k]
+    return np.where(on, z[n, k] + up, np.nan), np.where(on, far[n, k], np.inf), up
 
 
 def _surface_under(p, path, h, structures, ground):
@@ -817,11 +821,11 @@ def _surface_under(p, path, h, structures, ground):
     land = np.where(np.abs(g - h) < LEVEL_M, g, h)
     if not near:
         return land
-    z, far = (np.stack(v) for v in zip(*(_top_of(s, p, h) for s in near)))
+    z, far, up = (np.stack(v) for v in zip(*(_top_of(s, p, h) for s in near)))
     on = np.stack([_top_of(s, path, h)[1] for s in near])
     own = np.argmin(on, axis=0)
     short = np.isfinite(on[own, n]) & np.isnan(z[own, n])
-    z[own[short], n[short]], far[own[short], n[short]] = h[short], dnp.hypot(*(p - path)[short].T)
+    z[own[short], n[short]], far[own[short], n[short]] = (h + up[own, n])[short], dnp.hypot(*(p - path)[short].T)
     k = np.argmin(far, axis=0)
     first = z[k, n]
     top = np.fmax.reduce(np.where(np.abs(z - first) < roadmesh.TRIM_DZ[0], z, np.nan), axis=0)

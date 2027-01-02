@@ -633,7 +633,7 @@ class WheelTracksTest(unittest.TestCase):
         from types import SimpleNamespace
         x = np.arange(x[0], x[1] + 0.5, 1.0)
         return SimpleNamespace(surface=surface, fid=fid, spec=SimpleNamespace(cls="motorway", kmh=None, width=width),
-                               xy=np.c_[x, np.full(len(x), y)], z=np.full(len(x), float(z)), half=np.full((len(x), 2), width / 2), tail=0.0)
+                               xy=np.c_[x, np.full(len(x), y)], z=np.full(len(x), float(z)), half=np.full((len(x), 2), width / 2), lean=np.zeros(len(x)), tail=0.0)
 
     @staticmethod
     def valley(q):

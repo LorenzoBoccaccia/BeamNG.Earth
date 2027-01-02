@@ -295,6 +295,22 @@ def surface(strips):
     return Surface(ribs, rank)
 
 
+def deck_lean(strips, surf, fid, xy, half):
+    """(k,) the cross slope (m per m toward its left) of the slab of road fid's deck along its line xy (k, 2), half m wide on each side:
+    between its two edges on surf, the Surface of strips (outputs.Strip), so its own lean and, where another road lies over it, the one
+    surface of both. 0 where the solve has no deck of that road; its edges are read no farther out than its lanes."""
+    o, xy = _outputs, np.asarray(xy, np.float64)[:, :2]
+    d = np.gradient(xy, axis=0)
+    left = np.c_[-d[:, 1], d[:, 0]] / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
+    out = np.full(len(xy), np.nan)
+    for i, st in enumerate(strips):
+        if any(m in ("deck", "set") and o.road_of(f) == o.road_of(fid) for f, m, _a in st.parts):
+            w = min(float(half), float(st.at[:, o.HALF].min()))
+            a, b = (surf.at(xy + u * left, i).z for u in (w, -w))
+            out = np.where(np.isfinite(out), out, (a - b) / (2.0 * w))
+    return np.nan_to_num(out)
+
+
 def ground(strips, plans):
     """The Surface of what of the roads strips lies on the ground: where a plan of plans [(feature id, grading.Plan)] is of that road and
     along it, as wide on each side as the plan is built. It goes on past the end of such a stretch, round it as far as its band is from

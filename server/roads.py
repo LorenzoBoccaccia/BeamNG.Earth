@@ -9593,6 +9593,8 @@ DECK_Z_HOOK = None      # grading sets it (BNE_INTERCHANGE + carriageways): hook
                         # or None] per deck line: its heights in the frame's up metres, and the m of structure the solve
                         # held under its road where that is not the deck's own for its span (None: it is): a deck the
                         # solve made of a road on the ground over a tube is that tube's roof (gradeshapes.COVER_M)
+DECK_LEAN_HOOK = None   # grading sets it: hook(frame, fid, line, half) -> (k,) the cross slope (m per m toward its left) the 3D
+                        # solve has the deck at along its line, half m wide on each side (#1100), or None
 ROAD_CORE_HOOK = None   # grading sets it: hook(spec) -> half m of the road's graded core (grading.plan_halves): what the
                         # ground under a road is graded over, and so what a tunnel's arch cover is read under (_over_arches)
 NARROW_HOOK = None      # grading sets it (the 3D solve's shoulders, #161): hook(frame, lines, fids, deck) -> [(left (k,),
@@ -16032,6 +16034,25 @@ BOX_FLOOR_PAD_M = 0.3       # m an underwater floor's slab reaches past its carr
                             # tunnel's floor): Paris's slabs reached into other floors' gaps, 4 -> 61 crack points
 
 
+DECK_LEVEL_M = 0.01     # m: a deck whose edges lie nowhere this far over or under its line is drawn level
+
+
+def deck_lean(frame, fid, spec, line):
+    """(k,) the cross slope (m per m toward its left) a deck part is drawn at along its line (k, 2+), as shifted; None: level."""
+    lean = None if DECK_LEAN_HOOK is None else DECK_LEAN_HOOK(frame, fid, line, spec.width / 2)
+    return lean if lean is not None and float(np.abs(lean).max()) * spec.width / 2 >= DECK_LEVEL_M else None
+
+
+def _leaning(frame, got, shift_of):
+    """Per deck part of got [(fid, spec, pts (k, 3), lon)] _deck_chunks' shape of one that leans (deck_lean), None of a level one."""
+    out = []
+    for fid, spec, pts, _lon in got:
+        sh = shift_of(fid, pts) if shift_of else None
+        lean = deck_lean(frame, fid, spec, pts if sh is None else offset_polyline(pts, sh))
+        out.append(None if lean is None else {"skew": [None, None], "ov": [None, None], "bank": lean})
+    return out if any(s is not None for s in out) else None
+
+
 def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=None, shift_of=None, width_of=None,
                    context_of=None, context_m=None, left_hand=False, country=None, sheet_marks=None, surface=None):
     """The chunks of the bridges crossing the tile box `exact` (deck surfaces flagged "deck", their
@@ -16103,6 +16124,8 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
                 got = [(fid, spec, np.c_[xy, z], lon) for fid, spec, xy, z, lon in
                        bridges.parts(cells, (x0 - margin, y0 - margin, x1 + margin, y1 + margin))
                        if np.isfinite(z).all()]
+        if not shaped:
+            shapes = _leaning(frame, got, shift_of)
         dd = getattr(bridges, "depth_of", None)
         # (BNE_ROADSHAPE=sheet: the forks from their own wider input, never drawn: _sheet_window_parts)
         # (no cost where no fork can touch the tile: every tile a fork reaches draws its one-way branch)
@@ -16869,6 +16892,18 @@ def _bank_on(line, bank, q):
     return dnp.interp(arc, s0, np.asarray(bank, np.float64)), off
 
 
+def _shape_bank(shp, pts):
+    """The cross slope (k,) of a deck of shape shp along its line pts (k, 3), or None: level."""
+    bank = None if shp is None else shp.get("bank")
+    return None if bank is None or len(bank) != len(pts) else np.asarray(bank, np.float64)
+
+
+def _tilted(line, pts, bank):
+    """line (m, 3) on the level deck of the line pts (k, 3) laid on it at its cross slope bank (k,). Pure."""
+    b, off = _bank_on(pts, bank, line)
+    return np.c_[np.asarray(line, np.float64)[:, :2], np.asarray(line, np.float64)[:, 2] + b * off]
+
+
 def _deck_rows(piece, shp):
     """A deck piece's nodes: simplified to SIMPLIFY_M / SIMPLIFY_Z_M and densified to MAX_SPACING; a shaped deck's
     (roadshape, shp not None) to the chord rule, its rows at most roadshape.MAX_STEP_M apart (roadmesh.ribbons takes
@@ -17526,6 +17561,9 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
         dw, dc = _deck_frame(spec, walks.get(fid))
         shp = shapes[i] if shapes is not None else None
         frame_line = _deck_body(spec, walks.get(fid), pts, cuts[i])[0]
+        bank = _shape_bank(shp, pts)
+        if bank is not None:
+            frame_line = _tilted(frame_line, pts, bank)
         for piece0 in clip_polyline(frame_line, *(junction_box if fid in joint_profiles else wide)):
           for piece in _sheet_pieces(piece0, frame_line, sheet.get(i)):
             for c in split(densify(piece) if i in unioned else _deck_rows(piece, shp)):
@@ -17536,6 +17574,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                     if shp is not None:
                         ch["kr"] = True
                         _deck_shape_ends(ch, frame_line, shp, False)
+                        if bank is not None:
+                            ch["bk"] = [round(float(v), 5) for v in _bank_on(pts, bank, ch["n"])[0]]
                     if roadshape.PROFILE_BUILT:
                         _part_ends(ch, frame_line)
                     if fid in joint_profiles:
@@ -17572,18 +17612,9 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                 line[:, 2] += DECK_WALK_LIFT_M
                 lines.append((DECK_WALK, wm, line))
         shp = shapes[i] if shapes is not None else None
-        bank = None
-        if shp is not None and shp.get("bank") is not None and len(shp["bank"]) == len(pts):
-            bank = np.asarray(shp["bank"], np.float64)
-            # (a banked shaped deck: its markings and sidewalks tilted with it, z + bank x their offset left)
-            tilted = []
-            for look, w, line in lines:
-                if not look.get("deck"):
-                    b_, off = _bank_on(pts, bank, line)
-                    line = np.array(line, np.float64, copy=True)
-                    line[:, 2] += b_ * off
-                tilted.append((look, w, line))
-            lines = tilted
+        bank = _shape_bank(shp, pts)
+        if bank is not None:        # (its slab's own line too, off its lanes' where it has a sidewalk on one side or is cut on one)
+            lines = [(look, w, _tilted(line, pts, bank)) for look, w, line in lines]
         for look, w, line in lines:
             for piece in [q for p0 in clip_polyline(line, *exact)
                           for q in (_sheet_pieces(p0, line, sheet.get(i)) if look.get("deck") else (p0,))]:

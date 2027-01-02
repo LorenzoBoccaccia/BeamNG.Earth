@@ -955,7 +955,7 @@ class Plan:
 
 def _unders_in(unders, m):
     """_Planner._deck_unders' in another frame (m: its map of places)."""
-    return [(np.c_[m(ln[:, :2]), ln[:, 2]], half) for ln, half in unders]
+    return [(np.c_[m(ln[:, :2]), ln[:, 2:]], half) for ln, half in unders]
 
 
 def _strips_in(strips, m):
@@ -4183,7 +4183,7 @@ class _Planner:
 
 
     def _deck_unders(self, key):
-        """[(line (k, 3): x, y and its top's height in the frame, half width of its slab)] of the decks of cell key's
+        """[(line (k, 4): x, y, its top's height in the frame and its cross slope toward its left, half width of its slab)] of the decks of cell key's
         roads as the 3D solve laid them (its "deck" pieces, _shape_region): what the ground stays under (under_decks,
         #195), kept with the cell's plans (_plan_cell, plancache). The slab is the deck builder's (the road's width
         and roadmesh.PARAPET_W each side). A deck the solve makes of a road on the ground over a tube (grade3d.decks:
@@ -4202,10 +4202,11 @@ class _Planner:
         if not half and not ghalf:
             return out
         reg = self._shape_region(key)
+        strips = self._cell_strips(key) or []
 
         def add(xy, z, h):
             if len(xy) >= 2 and np.isfinite(z).all() and float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) > 0.0:
-                out.append((np.ascontiguousarray(np.c_[xy, z]), h + roadsmod.roadmesh.PARAPET_W))
+                out.append((np.ascontiguousarray(np.c_[xy, z, _solved_lean(strips, fid, xy)]), h + roadsmod.roadmesh.PARAPET_W))
 
         for fid in sorted(reg):
             road = fid.partition("~lanes")[0]
@@ -4221,7 +4222,7 @@ class _Planner:
         return out
 
     def _span_unders(self, key):
-        """[(line (k, 3), half width)] as _deck_unders' of the tracks' spans over road tunnels in cell key
+        """[(line (k, 4), half width)] as _deck_unders' of the tracks' spans over road tunnels in cell key
         (railways.span_undersides), each line's height its deck's underside and DECK_UNDER_M (under_decks holds the
         ground that far under a deck's top): the ground never stands over a span's deck, as over a road's (#269)."""
         if not RAIL_GRADE_ON:
@@ -4234,7 +4235,7 @@ class _Planner:
         own = self._clip_box(key, 0.0)
         rcells = [self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
                   for k in railways.cells_near(self.frame, own)]
-        return [(np.ascontiguousarray(np.c_[xy, under + DECK_UNDER_M]), railways.DECK_HALF_M)
+        return [(np.ascontiguousarray(np.c_[xy, under + DECK_UNDER_M, np.zeros(len(xy))]), railways.DECK_HALF_M)
                 for xy, under in railways.span_undersides(
                     self.frame, rcells, own, self.elev,
                     load=lambda k: self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads"))
@@ -4312,6 +4313,27 @@ class _Planner:
             while len(memo) > PLAN_SETS_MAX:
                 memo.popitem(last=False)
         return got
+
+    def _deck_lean(self, fid, xy, half):
+        """(k,) the cross slope of road fid's deck along its line xy (ribbons.deck_lean), read on what the solve laid in the cells within
+        its slab of the line."""
+        from grade3d import outputs as _outputs
+        from grade3d import ribbons as _ribbons
+        r = half + _ribbons.BAND_M
+        keys = sorted({k for dx, dy in ((0, 0), (r, r), (r, -r), (-r, r), (-r, -r)) for k in self._homes_of(xy + (dx, dy))}, key=str)
+        recs = [self._cell_strips(k) or () for k in keys]
+        of, mk = [st for rec in recs for st in rec], tuple(str(k) for k in keys)
+        memo = self.__dict__.setdefault("_solved_surfaces", OrderedDict())
+        with self.lock:
+            had = memo.get(mk)
+        if had is None or len(had[0]) != len(of) or any(a is not b for a, b in zip(had[0], of)):
+            strips = _outputs.joined(of)
+            had = of, strips, _ribbons.surface(strips)
+            with self.lock:
+                memo[mk] = had
+                while len(memo) > PLAN_SETS_MAX:
+                    memo.popitem(last=False)
+        return _ribbons.deck_lean(had[1], had[2], fid, xy, half)
 
     def _under_pack(self, keys):
         """The DeckPack of the decks the solve laid in cells keys (_cell_unders), each once, in their own order
@@ -7475,6 +7497,36 @@ def _deck_z_hook(frame, lines, fids=None):
 roadsmod.DECK_Z_HOOK = _deck_z_hook
 
 
+def _deck_lean_hook(frame, fid, xy, half):
+    """roads.DECK_LEAN_HOOK: (k,) the cross slope (m per m toward its left) the 3D solve has road fid's deck at along its line xy
+    (frame ENU (k, 2+)), half m wide on each side (_Planner._deck_lean); None without a plan store."""
+    store = _ACTIVE_STORE
+    if store is None or len(xy) < 2:
+        return None
+    xy = np.asarray(xy, np.float64)
+    la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+    la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+    pl, _idx = store.planners_of(la[len(la) // 2:len(la) // 2 + 1], lo[len(lo) // 2:len(lo) // 2 + 1])[0]
+    e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
+    return pl._deck_lean(str(fid), np.c_[np.asarray(e, np.float64), np.asarray(n, np.float64)], float(half))
+
+
+roadsmod.DECK_LEAN_HOOK = _deck_lean_hook
+
+
+def _solved_lean(strips, fid, xy):
+    """(k,) the cross slope toward the left of the line xy (k, 2) that the solve gave road fid there (strips: outputs.Strip), at its
+    nearest sample; 0 where it has none."""
+    from grade3d import outputs as _o
+    at = [st.at[a:b + 1] for st in strips for (f, _m, a), b in zip(st.parts, st.to()) if _o.road_of(f) == _o.road_of(fid) and b > a]
+    if not at:
+        return np.zeros(len(xy))
+    way = np.concatenate([np.gradient(a[:, [_o.X, _o.Y]], axis=0) for a in at])
+    at = np.concatenate(at)
+    k = np.argmin(dnp.hypot(xy[:, None, 0] - at[None, :, _o.X], xy[:, None, 1] - at[None, :, _o.Y]), axis=1)
+    return at[k, _o.LEAN] * np.sign((way[k] * np.gradient(xy, axis=0)).sum(1))
+
+
 def _road_plans(pl, key):
     """({road: [Plan]}, the roads with a line on either side somewhere: Plan.cut) of cell key's plans on the ground
     (planner pl's frame): a road's pieces and its lane sections' under the road's id (_shape_pick's family), not a
@@ -8464,8 +8516,8 @@ DECK_UNDER_REACH_M = 30.0
 
 
 class DeckPack:
-    """The decks the solve laid, [(line (k, 3): x, y and its top's height, half width of its slab)], as under_decks
-    reads them: every segment's a, b (m, 2), za, zb, flat (the half width the ground is held under its top over), of
+    """The decks the solve laid, [(line (k, 4): x, y, its top's height and its cross slope toward its left (k, 3: level), half width of its slab)], as under_decks
+    reads them: every segment's a, b (m, 2), za, zb, la, lb (the slope), flat (the half width the ground is held under its top over), of
     (its deck), seg_first / seg_last (the deck starts / ends with it; not "last": genground writes a .last, and the
     planning reads no attribute of that name, test_plan_neutral), before / after (m its band goes on before its start
     / past its end: to the deck it goes on into); box (x0, y0, x1, y1): the points it can lower."""
@@ -8511,6 +8563,8 @@ class DeckPack:
         self.b = np.ascontiguousarray(np.concatenate([ln[1:, :2] for ln in lines]), f64)
         self.za = np.concatenate([ln[:-1, 2] for ln in lines])
         self.zb = np.concatenate([ln[1:, 2] for ln in lines])
+        lean = [ln[:, 3] if ln.shape[1] > 3 else np.zeros(len(ln)) for ln in lines]
+        self.la, self.lb = np.concatenate([v[:-1] for v in lean]), np.concatenate([v[1:] for v in lean])
         self.flat = np.concatenate(flat)
         self.of, self.seg_first, self.seg_last = np.concatenate(of), np.concatenate(first), np.concatenate(last)
         r = float(self.flat.max()) + DECK_UNDER_REACH_M
@@ -8569,12 +8623,20 @@ def _under_pairs(px, py, decks, extra):
     return P[on], S[on], tc[on], d[on]
 
 
+def _deck_top(px, py, decks, S, tc):
+    """The top of the decks over the points, each at tc along segment S (_under_pairs): on past the slab's edge as at the edge."""
+    d = decks.b[S] - decks.a[S]
+    off = (d[:, 0] * (py - decks.a[S, 1]) - d[:, 1] * (px - decks.a[S, 0])) / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-6)
+    return (decks.za[S] + tc * (decks.zb[S] - decks.za[S])
+            + (decks.la[S] + tc * (decks.lb[S] - decks.la[S])) * np.clip(off, -decks.flat[S], decks.flat[S]))
+
+
 def _under_pick(px, py, z, decks):
     """under_decks' heights at the points, or None where no deck lowers any."""
     P, S, tc, d = _under_pairs(px, py, decks, DECK_UNDER_REACH_M)
     if not len(P):
         return None
-    top = decks.za[S] + tc * (decks.zb[S] - decks.za[S])
+    top = _deck_top(px[P], py[P], decks, S, tc)
     held = top - DECK_UNDER_M + DECK_UNDER_RAMP * np.maximum(d - decks.flat[S], 0.0)
     hit = held < z[P]
     if not hit.any():
@@ -8602,7 +8664,7 @@ def joined_tops(px, py, end, decks):
         mine = joined[rows[P], decks.of[S]]
         P, S, tc = P[mine], S[mine], tc[mine]
         got = np.full(len(rows), np.inf)
-        np.minimum.at(got, P, decks.za[S] + tc * (decks.zb[S] - decks.za[S]))
+        np.minimum.at(got, P, _deck_top(px[r][rows][P], py[r][rows][P], decks, S, tc))
         out[c0 + rows] = got
     return out
 

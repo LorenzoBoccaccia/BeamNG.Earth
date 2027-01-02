@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import fast  # noqa: E402
 import grading  # noqa: E402
 from grade3d import curves, outputs  # noqa: E402
-from grade3d.ribbons import BAND_M, Ribbon, Surface, ground  # noqa: E402
+from grade3d.ribbons import BAND_M, Ribbon, Surface, deck_lean, ground, surface  # noqa: E402
 
 TRACK_IN_M = 0.8        # (tests/drivability.py's: the outer wheel tracks, from the carriageway's edge)
 STEP_LIMIT = 0.01       # m: |z(s - 1) - 2 z(s) + z(s + 1)| at 1 m along a wheel track
@@ -562,3 +562,48 @@ def test_past_its_end_a_road_s_ground_is_no_higher_than_the_deck_it_goes_on_into
 def test_a_road_with_no_plan_is_no_ground():
     st = _strip()
     assert len(ground([st], []).ribbons) == 0 and np.isnan(ground([st], []).at([(100.0, 0.0)]).z).all()
+
+
+def _deck_strip(lean=0.0, **kw):
+    st = _strip(parts=[("a", "deck", 0)], **kw)
+    st.at[:, outputs.LEAN] = lean
+    return st
+
+
+def test_a_deck_leans_as_solved_whichever_way_its_line_runs():
+    strips = [_deck_strip(0.05)]
+    line = np.c_[np.arange(20.0, 181.0, 4.0), np.zeros(41)]
+    np.testing.assert_allclose(deck_lean(strips, surface(strips), "a", line, 4.0), 0.05, atol=1e-9)
+    np.testing.assert_allclose(deck_lean(strips, surface(strips), "a", line[::-1], 4.0), -0.05, atol=1e-9)
+    np.testing.assert_allclose(deck_lean(strips, surface(strips), "b", line, 4.0), 0.0)        # (no deck of b's)
+
+
+def test_a_deck_leans_onto_the_road_over_its_edge():
+    main = _strip(z=0.2, y=5.0, rank=(90.0, 6.0, 200.0), parts=[("m", "deck", 0)])      # (its edge 1 m over the deck's left one, 0.2 m up)
+    strips = [_deck_strip(), main]
+    sf = surface(strips)
+    line = np.c_[np.arange(20.0, 181.0, 4.0), np.zeros(41)]
+    lean = deck_lean(strips, sf, "a", line, 3.0)
+    edge = sf.at(line + [0.0, 3.0], 0).z - sf.at(line - [0.0, 3.0], 0).z
+    np.testing.assert_allclose(6.0 * lean, edge, atol=1e-9)
+    assert (lean > 0.02).all()
+
+
+def test_the_ground_under_a_leaning_deck_leans_with_it():
+    line = np.c_[np.arange(0.0, 101.0, 4.0), np.zeros(26), np.full(26, 10.0), np.full(26, 0.05)]
+    x, y = np.full(3, 50.0), np.array([4.0, 0.0, -4.0])
+    for ln in (line, np.c_[line[::-1, :3], -line[:, 3]]):        # (the same deck read from its other end)
+        pack = grading.DeckPack([(ln, 4.0)])
+        np.testing.assert_allclose(grading.under_decks(x, y, np.full(3, 20.0), pack), 10.0 - grading.DECK_UNDER_M + 0.05 * y)
+        # (and the road it leads onto is no higher than its top there)
+        np.testing.assert_allclose(grading.joined_tops(np.full(3, 0.5), y, np.zeros((3, 2)), pack), 10.0 + 0.05 * y)
+    level = grading.DeckPack([(line[:, :3], 4.0)])
+    np.testing.assert_allclose(grading.under_decks(x, y, np.full(3, 20.0), level), 10.0 - grading.DECK_UNDER_M)
+
+
+def test_a_cell_keeps_the_solves_lean_of_its_decks():
+    strips = [_deck_strip(np.linspace(0.0, 0.05, 51))]
+    line = np.c_[np.arange(0.0, 201.0, 8.0), np.zeros(26)]
+    np.testing.assert_allclose(grading._solved_lean(strips, "a", line), np.linspace(0.0, 0.05, 26))
+    np.testing.assert_allclose(grading._solved_lean(strips, "a", line[::-1]), -np.linspace(0.05, 0.0, 26))
+    np.testing.assert_allclose(grading._solved_lean(strips, "b", line), 0.0)
