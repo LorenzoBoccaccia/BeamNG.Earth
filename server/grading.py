@@ -6941,8 +6941,6 @@ class _Planner:
             if roads is not None:
                 surf, share = road_ground(e, n, roads, lift, decks)
                 on = share > 0
-                if race is not None:        # (a racetrack's ground is its own surface, a road crossing it lies on that: #143)
-                    on &= ~race
                 out[on] = share[on] * surf[on] + (1.0 - share[on]) * out[on]
         return out.reshape(shape)
 

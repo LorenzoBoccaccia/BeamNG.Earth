@@ -20,7 +20,6 @@ MEDIAN_M = 12.0
 SIGMA_M = 6.0
 FACE_M = 10.0               # m before a tunnel's mouth where the heightmap may read the hillside: of 109 mouths at 7 sites a quarter
                             # stand over 0.5 m above their approach's line at the mouth, 8 % of them 12 m out (#791)
-LINE_M = 40.0               # m: an approach's line at its tunnel's mouth is read from FACE_M to this far out (roads.MOUTH_FAR_M)
 
 
 def planner_elev(planner):
@@ -134,36 +133,24 @@ def over_tunnels(network, samples, elev, ground):
 def smooth(samples, raw, off=None, median_m=MEDIAN_M, sigma_m=SIGMA_M):
     """Each path's raw ground, its running median over median_m, then a Gaussian of sigma_m (paths of fewer than 5
     samples as they are). off (N,) bool: the samples not on their ground (in a tunnel). A road's ground is smoothed with
-    its own alone, each approach by itself, its line going on into the tunnel; within FACE_M of the mouth it is no higher
-    than that line (AGENTS.md 1: the approach road's line at that point, not the hillside the portal is cut into). The line
-    is the straight one through its ground from FACE_M to LINE_M out: held level from there, an entrance stood under its
-    approach by what the road climbs in FACE_M."""
+    its own alone, straight on over them; within FACE_M of them it is no higher than that line from farther out (AGENTS.md
+    1: the approach's line, not the hillside the portal is cut into)."""
     raw = np.asarray(raw, np.float64)
     out = raw.copy()
 
     def smoothed(v, h):
         return _grading.smooth_profile(_grading.median_profile(v, h, median_m), h, sigma_m)
-
-    def approach(z, h, mouths):
-        """An approach's ground z (k,), a sample every h m, smoothed; mouths: whether a tunnel begins at its start, at its end."""
-        d, pads, z = np.arange(len(z)) * h, [], z.copy()
-        for at_end in (False, True):
-            u = d[-1] - d if at_end else d          # (m out of this mouth)
-            far = np.flatnonzero((u > FACE_M) & (u <= LINE_M))
-            if not mouths[at_end] or not len(far):
-                pads.append(np.zeros(0))
-                continue
-            b, a = np.polyfit(u[far], z[far], 1) if len(far) > 1 else (0.0, float(z[far[0]]))
-            z = np.where(u <= FACE_M, np.minimum(z, a + b * u), z)
-            pads.append(a - b * h * np.arange(1, int(np.ceil(3.0 * sigma_m / h)) + 1))
-        return smoothed(np.r_[pads[0][::-1], z, pads[1]], h)[len(pads[0]):len(pads[0]) + len(z)]
     for p, h in enumerate(samples.h):
         sl = samples.of(p)
         if sl.stop - sl.start >= 5 and h > 0:
             out[sl] = smoothed(raw[sl], h)
             on = np.zeros(0, bool) if off is None else ~off[sl]
             if on.any() and not on.all():
-                edge = np.flatnonzero(np.diff(np.r_[False, on, False]))
-                for i, j in zip(edge[::2].tolist(), edge[1::2].tolist()):       # (each approach: samples i .. j - 1)
-                    out[sl.start + i:sl.start + j] = approach(raw[sl.start + i:sl.start + j], h, (i > 0, j < len(on)))
+                s, z = samples.s[sl], raw[sl]
+                edge = np.flatnonzero(on[1:] != on[:-1])
+                mouth = np.where(on[edge], s[edge], s[edge + 1])
+                far = on & (np.abs(s[:, None] - mouth).min(1) > FACE_M)
+                if far.any():
+                    z = np.where(on & ~far, np.minimum(z, np.interp(s, s[far], z[far])), z)
+                out[sl] = np.where(on, smoothed(np.interp(s, s[on], z[on]), h), out[sl])
     return out
