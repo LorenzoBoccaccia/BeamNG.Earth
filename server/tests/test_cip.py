@@ -202,7 +202,7 @@ class Archive(unittest.TestCase):
             for with_gaps, src, height in modes:
                 # (both of upstream's lidar sections in the build, as its own clients read either; the fork's roadz
                 # reads "lidar" alone, the map's ground stretches always on: lidar_gaps)
-                path = os.path.join(rz.lidar_root(), src, str(KEY.z), str(KEY.x), f"{KEY.y}.npz")
+                path = os.path.join(rz.lidar_files(), src, str(KEY.z), str(KEY.x), f"{KEY.y}.npz")
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 lines = roadz.Lines.build([(lonlat, [height, height + 1], 1, "", "")], corrected=True)
                 lines.save(path)
