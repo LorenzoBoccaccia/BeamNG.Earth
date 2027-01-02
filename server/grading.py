@@ -2005,7 +2005,7 @@ def embankment_flanks(plans, specs, bases):
                              road_half=w / 2.0)
                     q.bank = np.full(e - a + 1, -side / SLOPE_RUN)
                     q.rid = road_id(str(fid) + FLANK_TAG + ("L" if side > 0 else "R") + str(k))
-                    q.rank = 0
+                    q.rank = GRADE_RANK_NONE        # (earth, no road: it holds no level over a road crossing it)
                     out.append((str(fid) + FLANK_TAG, q))
                 k = j + 1
     return out
