@@ -69,7 +69,7 @@ class NumberedStac:
 
 
 def tree(root):
-    return sorted(os.path.relpath(os.path.join(d, f), root) for d, _s, fs in os.walk(root) for f in fs)
+    return sorted(Path(d, f).relative_to(root).as_posix() for d, _s, fs in os.walk(root) for f in fs)
 
 
 class StacFilesTest(unittest.TestCase):
