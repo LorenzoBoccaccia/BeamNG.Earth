@@ -101,6 +101,7 @@ DRIVE_FIRST = 10.0          # ... and a g m of a major road's drive law's, this 
 DRIVE_HOLD_GM = 1.0e-3      # g m: the drive law's least excess (the first solve's) is held to within this after it
 TIE_FIRST = 1.0             # m of a tunnel entrance's offset a m2 of an inferred tie's excess costs in the first solve (a m past
                             # its limit over a m of road, _tie_rows): 100 m2 of it weigh as much as 1 g m of grade or curve
+TIE_HOLD_M2 = 1.0e-5        # m2: the ties' least excess (the first solve's) is held to within this after it
 MEET_FIRST = 0.3            # m of a tunnel entrance's offset a m one of a road's last three control heights is off where it goes on into the next
                             # program (a chain's "meet") costs in the first solve: an entrance stays (AGENTS.md 1), and the two
                             # programs are one instead (junctions)
@@ -1206,11 +1207,7 @@ def program(problem):
         ties = dict(M=sp.vstack([ties["M"]] + ease["M"] + near["M"], format="csr"), lim=np.r_[ties["lim"], ease["lim"], np.zeros(len(near["m"]))],
                     m=np.r_[ties["m"], ease["m"], near["m"]], k=ties["k"] + ease["k"] + near["k"])
     kq = len(ties["lim"])
-    # (an inferred tie's excess is weighed against the earth as a law's is, a m2 of it as a g m: before it, 0.2 m2 of them at a
-    # hairpin of Bowker lifted a trunk 3.1 m off its ground, #1101)
-    tied = np.array([couplings[k][0] if k >= 0 else -1 - k for k in ties["k"]], np.int64)
-    wq = LAW_W * ties["m"] * unit[tied]
-    wq[kq - len(price):] = price
+    wq = np.r_[np.zeros(kq - len(price)), price]
     own = ties["lim"][:kq - len(near["m"])]
     ties["lo"], ties["hi"] = np.r_[-own, near["lo"]], np.r_[own, near["hi"]]
     meets = [(p, end, *_curves.held_end(c["curve"], end, at)) for p, c in enumerate(chains) for end, at in c.get("meet", ())]
@@ -1300,7 +1297,7 @@ def program(problem):
     lp = rows.lp(cvec, lo, hi, lay)
     lp.quad = H
     drive = np.array([g[0] == "drive" for g in laws["group"]], bool)
-    if kp or ku or drive.any() or km:
+    if kp or ku or drive.any() or kq or km:
         # (an order of solves: invariant 3's 0.20 g for a major road, the only roads with a drive law, gives way only
         # where no answer holds it, the coordinator on #555: at a price beside the earthwork Paris' trunk gave it up for
         # 1500 m2; then a line on the ground over a tunnel, its least lift; then invariant 1's entrances' least offset. Then the costs, with both held. What the grade and curve
@@ -1318,6 +1315,8 @@ def program(problem):
                          np.tile(np.where(drive, 0.0, LAW_FIRST_M * laws["m"]), 4) + DRIVE_FIRST * LAW_FIRST_M * excess,
                          TIE_FIRST * np.tile(ties["m"], 2), np.full(2 * km, MEET_FIRST)]
         lp.held = [(np.r_[zero, np.zeros(2 * kp + 2 * kt + ku), excess, np.zeros(2 * kq + 2 * km)], DRIVE_HOLD_GM)] if drive.any() else []
+        if kq:
+            lp.held.append((np.r_[zero, np.zeros(2 * kp + 2 * kt + ku + 4 * kl), np.tile(ties["m"], 2), np.zeros(2 * km)], TIE_HOLD_M2))
         if km:
             lp.held.append((np.r_[np.zeros(ncol - 2 * km), np.ones(2 * km)], MEET_HOLD_M))
         if ku:
