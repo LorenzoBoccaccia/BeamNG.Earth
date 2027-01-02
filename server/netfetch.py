@@ -480,9 +480,14 @@ POLICIES["wmts.geo.admin.ch"] = replace(POLICIES["wmts.geo.admin.ch"], rate=15.0
 POLICIES["orthos.its.ny.gov"] = replace(POLICIES["orthos.its.ny.gov"], rate=2.0, burst=6.0, max_conc=3)
 
 # The project's own tile host (cdn.py, imagery "bngs2": Cloudflare R2 behind its CDN; tile packs, ~64 tiles a request)
+# All it serves has another source (Pages' copy of the data, the other photo and terrain hosts), so it is given up
+# quickly while it does not connect: at 20 s for each of its two addresses a file took 120 s to fail, and five failures
+# 40 s apart never fell within the breaker's 30 s, so every file waited as long again (#253). An answer in between
+# clears the count: only 3 failures in a row open the breaker.
 _CDN_HOST = os.environ.get("BNGE_CDN_BASE", "https://tiles.tgforever.net").split("://", 1)[-1].split("/", 1)[0]
 POLICIES[_CDN_HOST] = HostPolicy(rate=50.0, burst=200.0, max_conc=16, daily_budget=60000, allow_prefetch=True,
-                                 offline_ok=True, miss_ttl=30 * DAY, **TILE_HOST)
+                                 offline_ok=True, miss_ttl=30 * DAY, connect_timeout=3.0, breaker_threshold=3,
+                                 breaker_window=120.0, **TILE_HOST)
 POLICIES[_CDN_HOST + "#snowpack"] = replace(POLICIES[_CDN_HOST], max_attempts=1, timeout=5.0, connect_timeout=3.0,
                                            miss_ttl=None, optional=True)
 # A self-hosted BeamMP collector gets the server list's limits too (keep existing policies for known hosts).
