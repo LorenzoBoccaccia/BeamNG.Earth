@@ -59,6 +59,8 @@ KNOT_M = _curves.MIN_KNOT_M             # m: the shortest piece of a curve
 ROOM_M = 4.0 * KNOT_M                   # m: the shortest connector but a street's on its ground: four pieces of a curve, so it has
                                         # control heights of its own between the heights and grades of its two ends
 MEET_M = 1.0e-3                         # m: a road this near its meeting place is there
+APART_FIRST = 0.3                       # m of a tunnel entrance's offset a m a road's last control heights are off its meeting place costs where a
+                                        # junction is asked whether it can be apart (_missed): an entrance stays (AGENTS.md 1), and the two are one
 FAR_M = 500.0                           # m: a road on the ground is cut where nothing meets it this far either way (the user's 500 m)
 DIVISION = "cuts", "along", "level", "runs", "cores", "of_path", "all", "core", "link", "home", "of", "had", "beside", "one"   # (Junctions._cores')
 
@@ -687,15 +689,19 @@ class Junctions:
         return {k for k in out if not {int(self.of[self.all[k].a]), int(self.of[self.all[k].b])} & self.had}
 
     def _missed(self, chains, cps, why, count):
-        """[(the chain's "core", which end)]: the meeting places the roads chains of count junctions miss, _apart's."""
+        """[(the chain's "core", which end)]: the meeting places the roads chains of count junctions miss, _apart's: whatever a
+        road is dug to be there. Beside the digging a tunnel's entrance saves (solve.DIG_FIRST), a place a mm off a road's ground was missed,
+        and a junction with an entrance was apart from none: 573 roads were one at Zurich's Duttweilerbruecke (#958)."""
         chains, _cps, _why, _problem_, lp, progs = self._programs(chains, cps, why, count)
         first, meets = lp.A.shape[1] - 6 * len(lp.lay["meets"]), lp.lay["meets"]
+        dug = lp.lay["N"] + 2 * lp.lay["m"]     # (the columns before it and past the control heights: the earthwork's)
 
         def missed(g):
             at = np.flatnonzero(g.cols >= first)
             if not len(at):
                 return ()
-            r = _solve.highs(_solve.LP(g.first, g.A, g.lo, g.hi, g.col_lo, g.col_hi, g.groups))
+            cost = np.where(g.cols >= first, APART_FIRST, np.where(g.cols < dug, 0.0, g.first))
+            r = _solve.highs(_solve.LP(cost, g.A, g.lo, g.hi, g.col_lo, g.col_hi, g.groups))
             if r.status != "Optimal":                   # (it contradicts itself: joined to another it would still)
                 return ()
             return {meets[(c - first) % (3 * len(meets)) // 3] for c in g.cols[at[r.x[at] > MEET_M]].tolist()}

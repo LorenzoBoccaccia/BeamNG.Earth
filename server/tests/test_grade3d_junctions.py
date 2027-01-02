@@ -316,6 +316,24 @@ def test_joining_goes_on_to_the_junctions_the_joined_ones_cannot_be_apart_from(m
     assert sum(map(len, asked)) == 4
 
 
+def test_a_junction_with_a_tunnel_is_apart_from_the_next_ones_whatever_its_roads_are_dug_for_it():
+    # (Zurich's Duttweilerbruecke: a metre of a road's last control heights off its meeting place cost less than the digging to it, so a
+    # junction with a tunnel's entrance could be apart from none: 297 cores and the 178 roads round them became one, of 573 roads, #958)
+    ms = [_m("w", _line(-900, 0, -150, 0)), _m("tube", _line(-150, 0, 150, 0), "tunnel", level=-1.0), _m("e", _line(150, 0, 900, 0)),
+          _m("over", _line(0, -500, 0, 500)), _m("x", _line(-600, -300, -600, 300)), _m("y", _line(600, -300, 600, 300))]
+    bumps = lambda xy: _hills(xy) + 0.3 * np.sin(xy[:, 0] / 11.0)
+    _net, _sm, pr, js = _posed(ms, bumps)
+    js.extent(np.ones(len(js.sm), bool))
+    js.settle()
+    assert not js.one
+    solved, was = [], js._solved
+    js._solved = lambda chains, *a, **kw: solved.append(was(chains, *a, **kw)) or solved[-1]
+    js.place()
+    off = [float(np.abs(curves.basis(ch["curve"], [ch["s"][-1] if end else 0.0], d) @ x[:ch["curve"].n_control] - at[d])[0])
+           for got in solved for ch, x, _z in got for end, at in ch.get("meet", ()) for d in (0, 1)]
+    assert not js.failed and off and max(off) < 5e-3, max(off)
+
+
 def test_a_junction_tested_for_an_earlier_asking_is_not_solved_again_for_the_next(monkeypatch):
     # (Prague: 154 tests of 102 junctions, a third of its solve's time)
     net, sm, pr, js = _posed(_stack(600.0) + _bridge(-300.0, "a"))

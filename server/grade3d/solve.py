@@ -102,9 +102,9 @@ DRIVE_HOLD_GM = 1.0e-3      # g m: the drive law's least excess (the first solve
 TIE_FIRST = 1.0             # m of a tunnel entrance's offset a m2 of an inferred tie's excess costs in the first solve (a m past
                             # its limit over a m of road, _tie_rows): 100 m2 of it weigh as much as 1 g m of grade or curve
 TIE_HOLD_M2 = 1.0e-5        # m2: the ties' least excess (the first solve's) is held to within this after it
-MEET_FIRST = 0.3            # m of a tunnel entrance's offset a m one of a road's last three control heights is off where it goes on into the next
-                            # program (a chain's "meet") costs in the first solve: an entrance stays (AGENTS.md 1), and the two
-                            # programs are one instead (junctions)
+MEET_FIRST = 30.0           # ... and a m one of a road's last three control heights is off where it goes on into the next program (a
+                            # chain's "meet"): dearer than any digging to it (DIG_FIRST, a m a m2 of road: 1 a control height 20 m
+                            # long). Whether it can be there is asked before (junctions._missed)
 MEET_HOLD_M = 1.0e-3        # m: their least total (the first solve's) is held to within this after it
 HELD_ZERO = 1.0e-9           # of what the first solve holds: this much of it is none (its simplex ends at its corners, 0 among them)
 CLEAR_STEP_M = 1.0          # m: the stations of a clearance's pairs are this far apart at most (the measure's own reading step: at 4 m a cubic
