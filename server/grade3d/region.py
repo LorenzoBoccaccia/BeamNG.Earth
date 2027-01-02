@@ -323,7 +323,7 @@ def _solve(planner, key, pts, got):
         dk = decks.find(net, sm, pr, z)
     diag = {"members": len(net.members), "samples": len(sm), "solved": int(new.sum()), "given": int(np.isfinite(known[0]).sum()),
             "cells": len({_cell_of(x) for x in read}), "tiles": len(read), "reads": len(rounds), "rounds": rounds, "posing": posing, "junctions": len(js.log), "largest": max([d["samples"] for d in js.log], default=0),
-            "connectors": len(js.links), "past": js.past, "parted": js.parted, "joined": max(js.joined, default=0.0),
+            "connectors": len(js.links), "past": js.past, "gave": js.gave, "parted": js.parted, "joined": max(js.joined, default=0.0),
             "joins": len(js.joined)}
     return Part(asked, _segments(prof), time.perf_counter() - t0, diag, dk, _leans(net, sm, z, js.lean), _ends(net, sm, js),
                 outputs.ribbons(net, sm, pr.chains, z, js.slope, js.lean))

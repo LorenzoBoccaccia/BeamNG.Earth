@@ -248,6 +248,46 @@ def answer(lp):
     return res
 
 
+GIVES = ("on",), ("clear", "under", "over")     # the rows that give way where the laws a road is driven by have no answer with
+                            # them, in this order: one pavement, which we infer; then the map's clearances (relaxed)
+GIVE_M = 1.0e-4             # m: a row that gives way gives this much more than the least, so there is room to solve in
+
+
+def relaxed(lp, laws, most):
+    """(the program lp, which has no answer, with one; [(group, m)] what gave way and how far): the laws a road is driven by, the
+    excess columns laws ((n,) bool) held at 0 in it, stay, and the rows of GIVES give way by the least that leaves an answer: the
+    first kind alone where that is enough, then the next with it, a metre of it at a hundred metres of the one before. Where
+    none of them leaves one, the laws give way too, their columns as far as most, as little as they can (program's first
+    solve). None where the laws are not why it has none: what the map asks contradicts itself, and that is its builder's to
+    hear (NotSolved). One rule with one order (the user's, #1101; the coordinator, 2026-12-30)."""
+    kind = np.array([next((t for t, names in enumerate(GIVES) if g is not None and g[0] in names), -1) for g in lp.groups], np.int64)
+    n, hi = lp.A.shape[1], np.where(laws, most, lp.col_hi)
+    if highs(LP(np.zeros(n), lp.A, lp.lo, lp.hi, lp.col_lo, hi, [])).status != "Optimal":
+        return None
+    for last in range(len(GIVES) + 1):
+        at = np.flatnonzero((kind >= 0) & (kind <= last))
+        k, free = len(at), last == len(GIVES)
+        if not k and not free:
+            continue
+        S = sp.csr_matrix((np.ones(k), (at, np.arange(k))), shape=(lp.A.shape[0], k))
+        price = 100.0 ** kind[at]
+        cost = np.r_[np.where(laws, 100.0 ** len(GIVES), 0.0) if free else np.zeros(n), price, price]
+        got = highs(LP(cost, sp.hstack([lp.A, -S, S], format="csr"), lp.lo, lp.hi, np.r_[lp.col_lo, np.zeros(2 * k)],
+                       np.r_[hi if free else lp.col_hi, np.full(2 * k, np.inf)], []))
+        if got.status != "Optimal":
+            continue
+        over, under = got.x[n:n + k], got.x[n + k:]
+        by, lo, up = {}, np.array(lp.lo, np.float64), np.array(lp.hi, np.float64)
+        up[at] += np.where(over > VIOLATION_M, over + GIVE_M, 0.0)
+        lo[at] -= np.where(under > VIOLATION_M, under + GIVE_M, 0.0)
+        for r, v in zip(at.tolist(), (over + under).tolist()):
+            if v > VIOLATION_M:
+                by[lp.groups[r]] = max(by.get(lp.groups[r], 0.0), v)
+        return LP(lp.cost, lp.A, lo, up, lp.col_lo, hi if free else lp.col_hi, lp.groups, quad=lp.quad, first=lp.first,
+                  held=lp.held), sorted(by.items(), key=lambda kv: -kv[1])
+    return None
+
+
 def _clarabel(lp, A, lo, hi):
     """The Result of the LP's cost and quad under lo <= A x <= hi and its columns' bounds, by Clarabel (native quadprog)."""
     import fast

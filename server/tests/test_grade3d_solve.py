@@ -1367,17 +1367,17 @@ def test_a_program_has_one_answer_in_any_order_of_its_roads_rows_and_columns():
     _net, _sm, _lw, pr = _pose(_grid_with_bridges(), _hilly)
     rng, n = np.random.default_rng(5), len(pr.chains)
     lp, g = _programs(range(n), pr)
-    x = junctions.Junctions._run(g).x[:g.n]
+    x = junctions.Junctions._run(g)[0].x[:g.n]
     k, r = np.r_[rng.permutation(g.n), g.n + rng.permutation(len(g.cost) - g.n)], rng.permutation(g.A.shape[0])
     mixed = junctions._Program(cost=g.cost[k], quad=g.quad[k[:g.n]][:, k[:g.n]], A=g.A[r][:, k], lo=g.lo[r], hi=g.hi[r],
                                col_lo=g.col_lo[k], col_hi=g.col_hi[k], groups=[g.groups[i] for i in r], first=g.first[k],
                                held=[(h[k], e) for h, e in g.held])
     y = np.zeros(g.n)
-    y[k[:g.n]] = junctions.Junctions._run(mixed).x[:g.n]
+    y[k[:g.n]] = junctions.Junctions._run(mixed)[0].x[:g.n]
     assert np.abs(y - x).max() < 1e-3
     order = rng.permutation(n).tolist()
     lt, t = _programs(order, pr)
-    y = junctions.Junctions._run(t).x
+    y = junctions.Junctions._run(t)[0].x
     for at, c in enumerate(order):
         a, b = (slice(q.lay["coff"][i], q.lay["coff"][i + 1]) for q, i in ((lt, at), (lp, c)))
         assert np.abs(y[a] - x[b]).max() < 1e-3
@@ -1427,3 +1427,37 @@ def test_of_two_roads_as_fast_the_one_that_ends_on_the_other_lies_on_it():
     assert order([(40, 2.5), (40, 1.5)], [(1, 0, 1, 4), (0, 4, 1, 0)]) == [1, 0]       # (a loop has no ends)
     ring = [(0, 4, 1, 2), (1, 4, 2, 2), (2, 4, 0, 2)]
     assert order([(40, 2.5), (40, 1.5), (40, 3.0), (30, 9.0)], ring) == [2, 1, 0, 3]
+
+
+def _steep(groups, rows):
+    """An LP on (z0, z1, excess) of two heights 1 m apart whose climb is at most 0.1 plus the excess, the excess held at 0,
+    with rows [(lo, a z0 + b z1, hi)] of groups."""
+    A = sp.csr_matrix(np.array([[-1.0, 1.0, -1.0], [-1.0, 1.0, 1.0]] + [[a, b, 0.0] for _lo, (a, b), _hi in rows]))
+    lo, hi = np.r_[-np.inf, -0.1, [r[0] for r in rows]], np.r_[0.1, np.inf, [r[2] for r in rows]]
+    return solve.LP(np.zeros(3), A, lo, hi, np.array([-np.inf, -np.inf, 0.0]), np.array([np.inf, np.inf, 0.0]),
+                    [("grade", 0), ("grade", 0)] + groups)
+
+
+def test_what_gives_way_to_a_drive_law_is_one_pavement_first_then_a_clearance_then_the_law():
+    # (the user, #1101: no road past its laws while anything we infer, or a clearance, can give way; the least that leaves an
+    # answer. z1 - z0 is asked to be 0.5 where the grade allows 0.1)
+    laws, most = np.array([False, False, True]), np.full(3, np.inf)
+    low, on, clear, join = (0.0, (1, 0), 0.0), (0.5, (0, 1), 0.5), (0.5, (0, 1), np.inf), (0.5, (0, 1), 0.5)
+
+    def got(groups, rows):
+        lp = _steep(groups, rows)
+        assert solve.highs(lp).status == "Infeasible"
+        new, gave = solve.relaxed(lp, laws, most)
+        assert solve.highs(new).status == "Optimal"
+        return new.col_hi[2], [(g, round(v, 6)) for g, v in gave]
+    assert got([("join", 0), ("on", 1)], [low, on]) == (0.0, [(("on", 1), 0.4)])
+    # (a clearance stays whole where a pavement can give all of it; alone it gives, to the same place)
+    assert got([("on", 0), ("clear", 1)], [low, clear]) == (0.0, [(("on", 0), 0.4)])
+    assert got([("join", 0), ("clear", 1)], [low, clear]) == (0.0, [(("clear", 1), 0.4)])
+    # (the map's joins do not: the law gives)
+    assert got([("join", 0), ("join", 1)], [low, join]) == (np.inf, [])
+
+
+def test_what_contradicts_itself_without_the_laws_gives_way_to_nothing():
+    lp = _steep([("clear", 0), ("clear", 1)], [(1.0, (-1, 1), np.inf), (1.0, (1, -1), np.inf)])
+    assert solve.relaxed(lp, np.array([False, False, True]), np.full(3, np.inf)) is None
