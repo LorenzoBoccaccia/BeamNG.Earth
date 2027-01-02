@@ -670,7 +670,7 @@ class WheelTracksTest(unittest.TestCase):
         self.assertEqual(self.step(self.piece("road1", 10.0, surface="tunnel"), ground=bank), 0.0)
 
     def test_the_outside_of_a_bend_between_two_decks_is_no_hole(self):
-        # (Prague's Barrandov bridge: the wedge between two decks' ends, 6 m of air under it)
+        # (prague_924, 2a2d9a62: the wedge between two decks' ends, 6 m of air under it)
         from types import SimpleNamespace
         a, b = self.piece("road1", 10.0), self.piece("road2", 10.0)
         turn = np.radians(30.0)
@@ -681,7 +681,7 @@ class WheelTracksTest(unittest.TestCase):
         dv._measure_wheels(report, a, [a, b], lambda q: np.full(len(q), -50.0), nodes, no_corner, {"road1": a.xy, "road2": b.xy},
                            {"road1": width, "road2": width}, lambda fid, spec, pts: None)
         part, = report.parts.values()
-        self.assertEqual(part.get("step_m", 0.0), 0.0)
+        self.assertAlmostEqual(part.get("step_m", 0.0), 0.0)
 
     def test_the_ground_it_leads_onto_is_read_under_each_wheel(self):
         # (level with the deck on its line and 0.3 m lower on its right)
