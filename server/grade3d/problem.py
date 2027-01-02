@@ -256,7 +256,7 @@ def shape(chains):
 def part(ch, i0, i1):
     """The chain of samples i0..i1 of chain ch alone, its arc lengths from its own first sample (shape makes its curve)."""
     s = np.asarray(ch["s"], np.float64)
-    out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "v", "kmh", "lo", "most", "tube", "land", "way", "ground",
+    out = {k: v[i0:i1 + 1] for k, v in ch.items() if k in ("t", "w", "xy", "R", "drive", "v", "kmh", "lo", "most", "tube", "land", "ground",
                                                            "road", "beside", "bridged", "lane", "tilt", "bank0", "leans", "ease")
            and v is not None}
     out.update(s=s[i0:i1 + 1] - s[i0], ds=ch["ds"][i0:i1], glim=ch["glim"][i0:i1], step=ch["step"],
@@ -373,18 +373,12 @@ def starts(samples, chains, couplings, under):
 def pose(network, samples, laws, lines=None):
     """The Problem of the network (step 1) on its samples (step 3) at its laws (step 5); lines: the map's landing lines
     (landings.Map; None: the network is the whole map, its ground its samples')."""
-    import re
-    way = {}
-    for m in network.members:           # (a member's OSM way: its key up to a section's or lane run's suffix)
-        way.setdefault(re.split(r"[.#~]", str(m.key), maxsplit=1)[0], len(way))
-    of_way = np.array([way[re.split(r"[.#~]", str(m.key), maxsplit=1)[0]] for m in network.members], np.int64)
     chains = []
     ground = np.array([m.kind in ("ground", "rail") for m in network.members])
     road = np.array([m.kind == "ground" for m in network.members])
     tied = {p for j in samples.joins for p in (j[0], j[2])}
     for p in range(len(network.paths)):
         ch = laws.chain(samples, p)
-        ch["way"] = of_way[samples.member[samples.of(p)]]
         if samples.h[p] < MIN_STEP_M:
             ch["R"] = np.zeros(len(ch["t"]))
             ch["drive"] = np.zeros(len(ch["t"]))

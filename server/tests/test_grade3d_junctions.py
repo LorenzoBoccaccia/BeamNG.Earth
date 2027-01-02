@@ -331,6 +331,21 @@ def test_a_junction_tested_for_an_earlier_asking_is_not_solved_again_for_the_nex
     assert len(solved) == 2 and 0 < solved[1] < solved[0]
 
 
+def test_a_junction_is_not_tested_again_for_a_road_read_elsewhere(monkeypatch):
+    # (Zurich's yard at Duttweilerbruecke, 15,000 samples: the next asking had more of the map, which numbered its roads anew, and its
+    # test was solved again, 28 s)
+    ms = _stack(600.0) + _bridge(-300.0, "a")
+    _net, _sm, _pr, js = _posed(ms)
+    js._apart(sorted(set(js.of.tolist())))
+    assert js.tested
+    _net, sm, _pr, more = _posed([_m("0 far", _line(-900, 5000, 900, 5000)), _m("0 across", _line(0, 4500, 0, 5500))] + ms)
+    more.tested = js.tested
+    solved, missed = [], junctions.Junctions._missed
+    monkeypatch.setattr(junctions.Junctions, "_missed", lambda self, chains, *a: solved.append([ch["xy"] for ch in chains]) or missed(self, chains, *a))
+    more._apart(sorted(set(more.of.tolist())))
+    assert all(xy[:, 1].min() > 4000.0 for chains in solved for xy in chains)
+
+
 def test_what_is_asked_later_meets_what_was_solved():
     # (one junction and its connectors alone, then the rest, its heights and cross slopes given: the same world)
     ms = _stack(600.0) + _bridge(-300.0, "a") + _bridge(-900.0, "b") + [_m("w", _line(-1500, 0, -600, 0))]
