@@ -1458,6 +1458,16 @@ def test_what_gives_way_to_a_drive_law_is_one_pavement_first_then_a_clearance_th
     assert got([("join", 0), ("join", 1)], [low, join]) == (np.inf, [])
 
 
+def test_a_program_that_misses_an_answer_by_a_hair_gives_way_by_one_and_is_solved():
+    # (the rows leave one climb, the 0.1 its grade allows, or 1e-9 m less than none: a connector at Popoli, whose solver ended "AlmostPrimalInfeasible")
+    for by in (0.0, 1.0e-9):
+        lp = _steep([("on", 0), ("on", 1)], [(0.1 + by, (-1, 1), np.inf), (-np.inf, (-1, 1), 0.1)])
+        new, gave = solve.relaxed(lp, np.array([False, False, True]), np.full(3, np.inf))
+        assert gave == [] and np.abs(np.r_[new.hi[np.isfinite(new.hi)] - lp.hi[np.isfinite(lp.hi)]]).max() <= 2.1 * solve.GIVE_M
+        new.quad = sp.identity(3, format="csr")
+        assert solve.answer(new).status == "Optimal"
+
+
 def test_what_contradicts_itself_without_the_laws_gives_way_to_nothing():
     lp = _steep([("clear", 0), ("clear", 1)], [(1.0, (-1, 1), np.inf), (1.0, (1, -1), np.inf)])
     assert solve.relaxed(lp, np.array([False, False, True]), np.full(3, np.inf)) is None

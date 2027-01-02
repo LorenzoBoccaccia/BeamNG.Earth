@@ -278,8 +278,8 @@ def relaxed(lp, laws, most):
             continue
         over, under = got.x[n:n + k], got.x[n + k:]
         by, lo, up = {}, np.array(lp.lo, np.float64), np.array(lp.hi, np.float64)
-        up[at] += np.where(over > VIOLATION_M, over + GIVE_M, 0.0)
-        lo[at] -= np.where(under > VIOLATION_M, under + GIVE_M, 0.0)
+        up[at] += over + GIVE_M
+        lo[at] -= under + GIVE_M
         for r, v in zip(at.tolist(), (over + under).tolist()):
             if v > VIOLATION_M:
                 by[lp.groups[r]] = max(by.get(lp.groups[r], 0.0), v)
@@ -326,8 +326,9 @@ def _clarabel(lp, A, lo, hi):
     y = np.zeros(A.shape[0])            # (each row's multiplier, its upper side's less its lower's)
     y[eq], y[up] = z[:a], z[a:b]
     y[down] -= z[b:b + int(down.sum())]
-    ray = y if status == "PrimalInfeasible" else None
-    status = {"Solved": "Optimal", "PrimalInfeasible": "Infeasible"}.get(status, status)
+    # (an "Almost" infeasible one is by a hair: whether it has an answer, and what gives for it, a simplex says, relaxed)
+    status = {"Solved": "Optimal", "PrimalInfeasible": "Infeasible", "AlmostPrimalInfeasible": "Infeasible"}.get(status, status)
+    ray = y if status == "Infeasible" else None
     return Result(status, x, float(lp.cost @ x + 0.5 * x @ (H @ x)), -k * y, nit, ray=ray, wall_s=time.perf_counter() - t0,
                   cpu_s=time.thread_time() - c0)
 
